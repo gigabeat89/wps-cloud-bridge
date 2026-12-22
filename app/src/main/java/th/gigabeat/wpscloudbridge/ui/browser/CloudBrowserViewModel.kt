@@ -25,6 +25,7 @@ import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
 import th.gigabeat.wpscloudbridge.domain.model.FileOrder
 import th.gigabeat.wpscloudbridge.domain.model.FileSortField
 import th.gigabeat.wpscloudbridge.domain.model.NewDocumentType
+import th.gigabeat.wpscloudbridge.domain.model.SortRule
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
 
 enum class SidebarFilter {
@@ -122,6 +123,13 @@ data class BrowserUiState(
 }
 
 internal fun FileOrder.comparator(): Comparator<CloudItem> {
+    val order = rules.map { it.comparator() }.reduce { first, next -> first.then(next) }
+    // Break ties by name only after all explicitly selected levels have run.
+    if (rules.any { it.field == FileSortField.NAME }) return order
+    return order.then(SortRule(FileSortField.NAME, rules.last().ascending).comparator())
+}
+
+private fun SortRule.comparator(): Comparator<CloudItem> {
     val primary: Comparator<CloudItem> = when (field) {
         FileSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         FileSortField.MODIFIED -> compareBy { it.modifiedTimeMillis }
@@ -130,8 +138,7 @@ internal fun FileOrder.comparator(): Comparator<CloudItem> {
             resolveFileTypeLabel(it.extension, it.mimeType, it.isFolder)
         }
     }
-    val order = primary.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-    return if (ascending) order else order.reversed()
+    return if (ascending) primary else primary.reversed()
 }
 
 sealed class BrowserEvent {
@@ -267,12 +274,12 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsRepository.setGroupFolders(grouped) }
     }
 
-    fun toggleSort(field: FileSortField) {
-        viewModelScope.launch { container.settingsRepository.toggleSort(field, folders = false) }
+    fun setOrder(order: FileOrder) {
+        viewModelScope.launch { container.settingsRepository.setOrder(order, folders = false) }
     }
 
-    fun toggleFolderSort(field: FileSortField) {
-        viewModelScope.launch { container.settingsRepository.toggleSort(field, folders = true) }
+    fun setFolderOrder(order: FileOrder) {
+        viewModelScope.launch { container.settingsRepository.setOrder(order, folders = true) }
     }
 
     fun onSearchQueryChanged(query: String) {

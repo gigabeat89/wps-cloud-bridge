@@ -9,7 +9,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -26,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
@@ -64,8 +64,8 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
 internal fun BrowserFiles(
     state: BrowserUiState,
     filter: (FileTypeFilter) -> Unit,
-    sort: (FileSortField) -> Unit,
-    sortFolders: (FileSortField) -> Unit,
+    setOrder: (FileOrder) -> Unit,
+    setFolderOrder: (FileOrder) -> Unit,
     group: (Boolean) -> Unit,
     view: (FileViewMode) -> Unit,
     actions: FileActions
@@ -79,6 +79,8 @@ internal fun BrowserFiles(
     }
     var expanded by rememberSaveable(state.selectedAccountId, state.currentFolderId, state.sidebarFilter) { mutableStateOf(false) }
     val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val sort: (FileSortField) -> Unit = { setOrder(state.order.select(it)) }
     LaunchedEffect(
         state.selectedAccountId, state.currentFolderId, state.sidebarFilter,
         state.typeFilter, state.viewMode, mixed, state.folderOrder
@@ -98,23 +100,15 @@ internal fun BrowserFiles(
             FileViewMode.TILES -> (width.value / 350).toInt().coerceAtLeast(1)
             else -> 1
         }
-        val folderRows = remember(folders, columns, expanded, entries.isEmpty()) {
-            (if (expanded || entries.isEmpty()) folders else folders.take(columns)).chunked(columns)
+        val folderRows = remember(folders, columns, expanded) {
+            (if (expanded) folders else folders.take(columns)).chunked(columns)
         }
         val rows = remember(entries, perRow) { entries.chunked(perRow) }
         LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
             if (folders.isNotEmpty()) {
                 item("folders") {
                     SectionTitle("โฟลเดอร์", folders.size) {
-                        FolderSortMenu(state.folderOrder, sortFolders, width < 580.dp)
-                        if (folders.size > columns && entries.isNotEmpty()) {
-                            val label = if (expanded) "แสดงน้อยลง" else "ดูทั้งหมด"
-                            TextButton({ expanded = !expanded }, contentPadding = PaddingValues(horizontal = 5.dp)) {
-                                if (width >= 580.dp) Text(label)
-                                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                    if (width < 580.dp) label else null, Modifier.size(20.dp))
-                            }
-                        }
+                        OrderButton(state, folders = true, compact = width < 580.dp, setFolderOrder)
                         GroupSelector(state.groupFolders, group, width)
                     }
                 }
@@ -128,7 +122,7 @@ internal fun BrowserFiles(
                                     Text(entry.item.name, Modifier.padding(top = 9.dp), style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    val detail = when (state.folderOrder.field) {
+                                    val detail = when (state.folderOrder.rules.first().field) {
                                         FileSortField.MODIFIED -> remember(entry.item.modifiedTimeMillis) {
                                             formatTimestamp(entry.item.modifiedTimeMillis)
                                         }
@@ -144,6 +138,25 @@ internal fun BrowserFiles(
                         if (columns > row.size) Spacer(Modifier.weight((columns - row.size).toFloat()))
                     }
                 }
+                if (folders.size > columns) item("expand-folders") {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        FilledTonalButton(
+                            onClick = {
+                                expanded = !expanded
+                                if (!expanded) scope.launch { list.scrollToItem(0) }
+                            },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = c.primary.copy(alpha = .09f), contentColor = c.primary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
+                        ) {
+                            Text(if (expanded) "แสดงน้อยลง" else "ดูทั้งหมด ${folders.size} โฟลเดอร์",
+                                style = MaterialTheme.typography.labelMedium)
+                            Spacer(Modifier.width(6.dp))
+                            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                        }
+                    }
+                }
                 item("separator") { HorizontalDivider(Modifier.padding(top = 12.dp, bottom = 14.dp)) }
             }
             item("options") {
@@ -154,7 +167,8 @@ internal fun BrowserFiles(
                 }
                 SectionTitle(section, entries.size) {
                     if (cloud) TypeMenu(state.typeFilter, filter, width < 580.dp)
-                    OptionsMenu(state, sort, view)
+                    if (width >= 640.dp) OrderButton(state, folders = false, compact = width < 740.dp, setOrder)
+                    OptionsMenu(state, setOrder, view)
                     if (cloud && folders.isEmpty()) GroupSelector(state.groupFolders, group, width)
                 }
             }
@@ -240,26 +254,6 @@ private fun GroupSelector(grouped: Boolean, group: (Boolean) -> Unit, width: Dp)
 }
 
 @Composable
-private fun FolderSortMenu(order: FileOrder, sort: (FileSortField) -> Unit, compact: Boolean) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton({ open = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-            Icon(Icons.AutoMirrored.Outlined.Sort, "เรียงโฟลเดอร์", Modifier.size(20.dp))
-            if (!compact) Text(" ${order.field.label} ")
-            SortArrow(order.ascending)
-        }
-        DropdownMenu(open, { open = false }) {
-            Text("เรียงโฟลเดอร์ตาม", Modifier.padding(horizontal = 16.dp),
-                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            listOf(FileSortField.NAME, FileSortField.MODIFIED, FileSortField.SIZE).forEach { field ->
-                DropdownMenuItem({ Text(field.label) }, { open = false; sort(field) },
-                    trailingIcon = { if (field == order.field) SortArrow(order.ascending) })
-            }
-        }
-    }
-}
-
-@Composable
 private fun TypeMenu(selected: FileTypeFilter, filter: (FileTypeFilter) -> Unit, compact: Boolean) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -278,41 +272,27 @@ private fun TypeMenu(selected: FileTypeFilter, filter: (FileTypeFilter) -> Unit,
     }
 }
 
-private fun FileSortField.heading(state: BrowserUiState) =
-    if (this == FileSortField.MODIFIED && state.sidebarFilter != SidebarFilter.CLOUD_FILES) "เปิดล่าสุด" else label
-
 @Composable
-private fun OptionsMenu(state: BrowserUiState, sort: (FileSortField) -> Unit, view: (FileViewMode) -> Unit) {
+private fun OptionsMenu(state: BrowserUiState, setOrder: (FileOrder) -> Unit, view: (FileViewMode) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton({ open = true }) { Icon(Icons.Outlined.MoreHoriz, "จัดเรียงและมุมมอง", tint = MaterialTheme.colorScheme.primary) }
-        DropdownMenu(open, { open = false }) {
+        OrderMenu(open, { open = false }, state, folders = false, setOrder) {
             Text("มุมมอง", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             FileViewMode.entries.forEach { mode ->
                 DropdownMenuItem({ Text(mode.label) }, { open = false; view(mode) },
                     trailingIcon = { if (mode == state.viewMode) Icon(Icons.Outlined.Check, null) })
             }
             HorizontalDivider(Modifier.padding(bottom = 10.dp))
-            Text("เรียงตาม", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            FileSortField.entries.forEach { field ->
-                DropdownMenuItem({ Text(field.heading(state)) }, { open = false; sort(field) },
-                    trailingIcon = { if (field == state.order.field) SortArrow(state.order.ascending) })
-            }
         }
     }
-}
-
-@Composable
-private fun SortArrow(ascending: Boolean) {
-    Icon(if (ascending) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
-        if (ascending) "น้อยไปมาก" else "มากไปน้อย", Modifier.size(16.dp), MaterialTheme.colorScheme.primary)
 }
 
 @Composable
 private fun SortHeader(field: FileSortField, state: BrowserUiState, sort: (FileSortField) -> Unit, modifier: Modifier) {
     Row(modifier.heightIn(min = 48.dp).clickable { sort(field) }, verticalAlignment = Alignment.CenterVertically) {
         Text(field.heading(state), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (field == state.order.field) SortArrow(state.order.ascending)
+        OrderIndicator(state.order, field)
     }
 }
 

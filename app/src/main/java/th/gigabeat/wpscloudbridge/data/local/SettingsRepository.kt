@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.map
 import th.gigabeat.wpscloudbridge.data.local.SettingsDataStore.settingsDataStore
 import th.gigabeat.wpscloudbridge.domain.model.FileOrder
 import th.gigabeat.wpscloudbridge.domain.model.FileSortField
+import th.gigabeat.wpscloudbridge.domain.model.SortRule
 
 object SettingsDataStore {
     val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "wps_bridge_settings")
@@ -50,10 +51,12 @@ class SettingsRepository(private val context: Context) {
     private class SortKeys(prefix: String) {
         val field = stringPreferencesKey("${prefix}_sort_field")
         val ascending = booleanPreferencesKey("${prefix}_sort_ascending")
+        val secondary = stringPreferencesKey("${prefix}_sort_secondary")
 
         fun read(prefs: Preferences): FileOrder {
             val selected = FileSortField.entries.firstOrNull { it.name == prefs[field] } ?: return FileOrder()
-            return FileOrder(selected, prefs[ascending] ?: FileOrder(selected).ascending)
+            val primary = SortRule(selected, prefs[ascending] ?: SortRule(selected).ascending)
+            return decodeOrder(primary, prefs[secondary].orEmpty())
         }
     }
 
@@ -104,16 +107,32 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[groupFoldersKey] = grouped }
     }
 
-    suspend fun toggleSort(field: FileSortField, folders: Boolean) {
+    suspend fun setOrder(order: FileOrder, folders: Boolean) {
         val keys = if (folders) folderSort else fileSort
         context.settingsDataStore.edit { prefs ->
-            val next = keys.read(prefs).select(field)
-            prefs[keys.field] = next.field.name
-            prefs[keys.ascending] = next.ascending
+            val first = order.rules.first()
+            prefs[keys.field] = first.field.name
+            prefs[keys.ascending] = first.ascending
+            prefs[keys.secondary] = order.encodeSecondary()
         }
     }
 
     suspend fun setFileViewMode(mode: String) {
         context.settingsDataStore.edit { it[fileViewModeKey] = mode }
     }
+}
+
+// Keep the original primary keys so existing single-field preferences still work.
+internal fun FileOrder.encodeSecondary() = rules.drop(1).joinToString(",") {
+    "${it.field.name}:${it.ascending}"
+}
+
+internal fun decodeOrder(primary: SortRule, secondary: String): FileOrder {
+    val rules = secondary.split(',').mapNotNull { value ->
+        val field = FileSortField.entries.firstOrNull { it.name == value.substringBefore(':') }
+            ?: return@mapNotNull null
+        val ascending = value.substringAfter(':').toBooleanStrictOrNull() ?: return@mapNotNull null
+        SortRule(field, ascending)
+    }
+    return FileOrder((listOf(primary) + rules).distinctBy { it.field })
 }
