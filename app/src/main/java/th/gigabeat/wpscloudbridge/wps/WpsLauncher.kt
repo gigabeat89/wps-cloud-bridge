@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+import th.gigabeat.wpscloudbridge.overlay.WpsForegroundAccessibilityService
 import java.io.File
 import kotlin.coroutines.resume
 
@@ -62,6 +63,7 @@ class WpsLauncher(private val context: Context) {
         try {
             withContext(Dispatchers.Main) {
                 context.startActivity(intent)
+                WpsForegroundAccessibilityService.showOverlayIfRunning()
             }
             LaunchResult.Success(targetUri, mode)
         } catch (e: ActivityNotFoundException) {
@@ -78,6 +80,7 @@ class WpsLauncher(private val context: Context) {
             try {
                 withContext(Dispatchers.Main) {
                     context.startActivity(fallbackIntent)
+                    WpsForegroundAccessibilityService.showOverlayIfRunning()
                 }
                 LaunchResult.Success(targetUri, "$mode-PkgFallback")
             } catch (e2: Exception) {

@@ -6,11 +6,13 @@ import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
@@ -44,14 +46,17 @@ class OverlayController(
     private var drawerView: SlideOverDrawerView? = null
 
     private var dark = false
+    private var dockedOnRight = true
     private var isShowing = false
+    private var attachJob: Job? = null
+    private var lastStatus: SyncStatus? = null
     private var lastTracked: List<TrackedFileEntity> = emptyList()
     private var lastLogs: List<SyncLogEntity> = emptyList()
     private var lastAccounts: List<AccountEntity> = emptyList()
     private var activeKey: String? = null
 
     private val minimizeRunnable = Runnable {
-        pillView?.setMinimized(true)
+        pillView?.setTucked(true)
     }
 
     init {
@@ -79,58 +84,75 @@ class OverlayController(
     fun showPill() {
         mainHandler.post {
             if (!Settings.canDrawOverlays(context)) return@post
-            if (isShowing && pillView != null) return@post
+            if ((isShowing && pillView != null) || attachJob?.isActive == true) return@post
 
             val dm = context.resources.displayMetrics
-            val screenW = dm.widthPixels
             val screenH = dm.heightPixels
-            var yFrac = 45
-            var onRight = true
-            scope.launch(Dispatchers.IO) {
+            attachJob = scope.launch(Dispatchers.IO) {
                 val settings = container.settingsRepository.settingsFlow.first()
-                yFrac = settings.pillYFraction
-                onRight = settings.pillOnRight
+                val yFrac = settings.pillYFraction
+                val onRight = settings.pillOnRight
                 withContext(Dispatchers.Main) {
                     if (isShowing && pillView != null) return@withContext
                     dark = settings.darkTheme ?: ((context.resources.configuration.uiMode and
                         android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES)
-                    attachPill(screenW, screenH, yFrac, onRight)
+                    dockedOnRight = onRight
+                    attachPill(screenH, yFrac, onRight)
                 }
             }
         }
     }
 
-    private fun attachPill(screenW: Int, screenH: Int, yFraction: Int, onRight: Boolean) {
-        val margin = (12 * context.resources.displayMetrics.density).toInt()
+    private fun attachPill(screenH: Int, yFraction: Int, onRight: Boolean) {
+        val density = context.resources.displayMetrics.density
+        val minTop = (40 * density).toInt()
+        val maxTop = (screenH - (96 * density).toInt()).coerceAtLeast(minTop)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = if (onRight) screenW - (172 * context.resources.displayMetrics.density).toInt() - margin else margin
-            y = (screenH * yFraction / 100f).toInt().coerceIn(margin, screenH - margin * 8)
+            // Use absolute Gravity.RIGHT / Gravity.LEFT so HarmonyOS WindowManager always anchors flush to the edge.
+            title = "WpsCloudSyncTab"
+            gravity = Gravity.TOP or (if (onRight) Gravity.RIGHT else Gravity.LEFT)
+            x = 0
+            y = (screenH * yFraction / 100f).toInt().coerceIn(minTop, maxTop)
         }
 
         val view = FloatingPillView(
             context = context.localized(),
             dark = dark,
+            initialOnRight = onRight,
             onTap = {
                 mainHandler.removeCallbacks(minimizeRunnable)
-                pillView?.setMinimized(false)
                 openDrawer()
             },
-            onDragBy = { dx, dy ->
+            onDragStart = {
                 mainHandler.removeCallbacks(minimizeRunnable)
                 val p = pillParams ?: return@FloatingPillView
-                p.x += dx
-                p.y += dy
-                runCatching { windowManager.updateViewLayout(pillView, p) }
+                val v = pillView ?: return@FloatingPillView
+                val dm = context.resources.displayMetrics
+                val startX = if (dockedOnRight) (dm.widthPixels - v.width).coerceAtLeast(0) else 0
+                p.gravity = Gravity.TOP or Gravity.LEFT
+                p.x = startX
+                v.setDragging(true)
+                runCatching { windowManager.updateViewLayout(v, p) }
+            },
+            onDragBy = { dx, dy ->
+                val p = pillParams ?: return@FloatingPillView
+                val v = pillView ?: return@FloatingPillView
+                val dm = context.resources.displayMetrics
+                val topBound = (40 * dm.density).toInt()
+                val bottomBound = (dm.heightPixels - v.height - (24 * dm.density).toInt()).coerceAtLeast(topBound)
+                val maxX = (dm.widthPixels - v.width).coerceAtLeast(0)
+                p.x = (p.x + dx).coerceIn(0, maxX)
+                p.y = (p.y + dy).coerceIn(topBound, bottomBound)
+                runCatching { windowManager.updateViewLayout(v, p) }
             },
             onDragEnd = {
-                snapAndSavePill()
+                snapToNearestEdgeAndSave()
                 scheduleMinimize()
             }
         )
@@ -140,15 +162,20 @@ class OverlayController(
             pillView = view
             pillParams = params
             isShowing = true
+            lastStatus = null
             updatePillUi()
-            scheduleMinimize()
-        } catch (_: Exception) {
+            // Start quietly tucked at the screen edge unless attention/uploading is active
+            view.setTucked(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to attach edge sync status tab", e)
             isShowing = false
         }
     }
 
     fun hideAll() {
         mainHandler.post {
+            attachJob?.cancel()
+            attachJob = null
             mainHandler.removeCallbacks(minimizeRunnable)
             closeDrawerInternal()
             pillView?.let { v ->
@@ -166,6 +193,7 @@ class OverlayController(
         val drawer = SlideOverDrawerView(
             context = context.localized(),
             dark = dark,
+            dockOnRight = dockedOnRight,
             onClose = { closeDrawer() },
             onOpenApp = {
                 val intent = Intent(context, MainActivity::class.java).apply {
@@ -300,22 +328,34 @@ class OverlayController(
             pendingCount > 0 -> SyncStatus.PENDING_UPLOAD
             else -> SyncStatus.SYNCED
         }
+        val previous = lastStatus
+        lastStatus = status
         pill.updateState(status, active?.fileName, conflictCount + pendingCount + errorCount)
+        if (previous != null && previous != status) {
+            // Briefly peek at the edge on status transition (e.g., UPLOADING -> SYNCED), then tuck away
+            pill.setTucked(false)
+            scheduleMinimize()
+        }
     }
 
-    private fun snapAndSavePill() {
+    private fun snapToNearestEdgeAndSave() {
         val p = pillParams ?: return
         val v = pillView ?: return
         val dm = context.resources.displayMetrics
-        val margin = (12 * dm.density).toInt()
-        val onRight = (p.x + v.width / 2) >= dm.widthPixels / 2
-        p.x = if (onRight) (dm.widthPixels - v.width - margin).coerceAtLeast(margin) else margin
-        p.y = p.y.coerceIn(margin * 2, (dm.heightPixels - v.height - margin * 2).coerceAtLeast(margin * 2))
+        val topBound = (40 * dm.density).toInt()
+        val bottomBound = (dm.heightPixels - v.height - (24 * dm.density).toInt()).coerceAtLeast(topBound)
+        val centerX = p.x + v.width / 2
+        dockedOnRight = centerX >= dm.widthPixels / 2
+        p.gravity = Gravity.TOP or (if (dockedOnRight) Gravity.RIGHT else Gravity.LEFT)
+        p.x = 0
+        p.y = p.y.coerceIn(topBound, bottomBound)
+        v.setDockedSide(dockedOnRight)
+        v.setDragging(false)
         runCatching { windowManager.updateViewLayout(v, p) }
 
         val yFraction = ((p.y.toFloat() / dm.heightPixels.coerceAtLeast(1)) * 100f).toInt().coerceIn(10, 90)
         scope.launch(Dispatchers.IO) {
-            container.settingsRepository.setPillPosition(yFraction, onRight)
+            container.settingsRepository.setPillPosition(yFraction, dockedOnRight)
         }
     }
 
@@ -337,6 +377,7 @@ class OverlayController(
     )
 
     companion object {
-        private const val IDLE_MINIMIZE_DELAY_MS = 4000L
+        private const val TAG = "WpsOverlay"
+        private const val IDLE_MINIMIZE_DELAY_MS = 2500L
     }
 }

@@ -37,6 +37,7 @@ import java.util.Locale
 class SlideOverDrawerView(
     context: Context,
     dark: Boolean,
+    dockOnRight: Boolean = true,
     private val onClose: () -> Unit,
     private val onOpenApp: () -> Unit,
     private val onForceSync: (TrackedFileEntity) -> Unit,
@@ -56,15 +57,16 @@ class SlideOverDrawerView(
 
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LayoutParams(dp(410).coerceAtMost(resources.displayMetrics.widthPixels), LayoutParams.MATCH_PARENT, Gravity.END)
+            val panelGravity = if (dockOnRight) Gravity.RIGHT else Gravity.LEFT
+            layoutParams = LayoutParams(dp(410).coerceAtMost(resources.displayMetrics.widthPixels), LayoutParams.MATCH_PARENT, panelGravity)
             background = GradientDrawable().apply {
                 setColor(palette.canvas)
-                cornerRadii = floatArrayOf(
-                    dp(20).toFloat(), dp(20).toFloat(),
-                    0f, 0f,
-                    0f, 0f,
-                    dp(20).toFloat(), dp(20).toFloat()
-                )
+                val r = dp(20).toFloat()
+                cornerRadii = if (dockOnRight) {
+                    floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+                } else {
+                    floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+                }
             }
             elevation = dp(16).toFloat()
             isClickable = true
@@ -73,7 +75,9 @@ class SlideOverDrawerView(
 
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            panel.setPadding(dp(16), dp(20) + bars.top, dp(16) + bars.right, dp(16) + bars.bottom)
+            val padLeft = dp(16) + if (dockOnRight) 0 else bars.left
+            val padRight = dp(16) + if (dockOnRight) bars.right else 0
+            panel.setPadding(padLeft, dp(20) + bars.top, padRight, dp(16) + bars.bottom)
             insets
         }
 

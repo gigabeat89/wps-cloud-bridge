@@ -2,12 +2,16 @@ package th.gigabeat.wpscloudbridge.overlay
 
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import th.gigabeat.wpscloudbridge.WpsCloudBridgeApplication
 import th.gigabeat.wpscloudbridge.wps.WpsLauncher
+import java.lang.ref.WeakReference
 
 /**
  * Zero-polling foreground detector for WPS Office PC (com.huawei.hsl).
- * Survives reboot automatically once enabled in Accessibility Settings.
+ * Uses both TYPE_WINDOWS_CHANGED (interactive window stack inspection, required for HarmonyOS's
+ * native LinuxWindowActivity which often skips TYPE_WINDOW_STATE_CHANGED on resume) and
+ * TYPE_WINDOW_STATE_CHANGED as fallback.
  */
 class WpsForegroundAccessibilityService : AccessibilityService() {
 
@@ -18,30 +22,114 @@ class WpsForegroundAccessibilityService : AccessibilityService() {
         val container = (applicationContext as WpsCloudBridgeApplication).container
         container.syncCoordinator.ensureWatcherRunning()
         overlayController = OverlayController(this, container)
+        activeInstance = WeakReference(this)
         isRunning = true
+        syncOverlayWithCurrentWindows()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
+        val type = event.eventType
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) return
+
+        // Primary path: inspect the live interactive window stack so returning to WPS PC
+        // (LinuxWindowActivity) from Home / Recents / another app is always detected.
+        val windowState = inspectInteractiveWindows()
+        if (windowState != WindowStackState.UNAVAILABLE) {
+            when (windowState) {
+                WindowStackState.WPS_VISIBLE -> {
+                    val container = (applicationContext as WpsCloudBridgeApplication).container
+                    container.syncCoordinator.ensureWatcherRunning()
+                    overlayController?.showPill()
+                }
+                WindowStackState.WPS_NOT_VISIBLE -> {
+                    overlayController?.hideAll()
+                }
+                WindowStackState.UNAVAILABLE -> Unit
+            }
+            return
+        }
+
+        // Fallback path if getWindows() is unavailable
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
 
         if (pkg == WpsLauncher.HSL_PACKAGE) {
             val container = (applicationContext as WpsCloudBridgeApplication).container
             container.syncCoordinator.ensureWatcherRunning()
             overlayController?.showPill()
-        } else if (shouldKeepOverlayFor(pkg)) {
-            // Keep overlay visible during system UI / IME / our own drawer interactions
+        } else if (pkg == packageName && event.className?.toString()?.contains("MainActivity") == true) {
+            overlayController?.hideAll()
+        } else if (!event.isFullScreen || shouldKeepOverlayFor(pkg)) {
             return
         } else {
             overlayController?.hideAll()
         }
     }
 
+    private fun syncOverlayWithCurrentWindows() {
+        if (inspectInteractiveWindows() == WindowStackState.WPS_VISIBLE) {
+            overlayController?.showPill()
+        }
+    }
+
+    private fun inspectInteractiveWindows(): WindowStackState {
+        val activeWindows = runCatching { windows }.getOrNull()
+        if (activeWindows.isNullOrEmpty()) return WindowStackState.UNAVAILABLE
+
+        var wpsVisible = false
+        var ownAppFocused = false
+
+        for (window in activeWindows) {
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            if (window.isInPictureInPictureMode) continue
+
+            val title = window.title?.toString().orEmpty()
+            val rootPkg = extractRootPackage(window)
+
+            val isWpsWindow = rootPkg == WpsLauncher.HSL_PACKAGE ||
+                title == LINUX_WINDOW_ACTIVITY_TITLE
+            if (isWpsWindow) {
+                wpsVisible = true
+            }
+
+            if (rootPkg == packageName && (window.isFocused || window.isActive)) {
+                ownAppFocused = true
+            }
+        }
+
+        return if (wpsVisible && !ownAppFocused) {
+            WindowStackState.WPS_VISIBLE
+        } else {
+            WindowStackState.WPS_NOT_VISIBLE
+        }
+    }
+
+    private fun extractRootPackage(window: AccessibilityWindowInfo): String? {
+        val root = runCatching { window.root }.getOrNull() ?: return null
+        return try {
+            root.packageName?.toString()
+        } finally {
+            @Suppress("DEPRECATION")
+            runCatching { root.recycle() }
+        }
+    }
+
+    private enum class WindowStackState {
+        WPS_VISIBLE,
+        WPS_NOT_VISIBLE,
+        UNAVAILABLE
+    }
+
     private fun shouldKeepOverlayFor(pkg: String): Boolean {
         if (pkg == packageName) return true
         if (pkg == "com.android.systemui") return true
+        if (pkg == "com.huawei.hiwrite") return true
         if (pkg.contains("inputmethod", ignoreCase = true)) return true
         if (pkg.contains("keyboard", ignoreCase = true)) return true
+        if (pkg.contains("capslite", ignoreCase = true)) return true
         if (pkg.contains("celia", ignoreCase = true) && pkg.contains("input", ignoreCase = true)) return true
         return false
     }
@@ -50,14 +138,26 @@ class WpsForegroundAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         isRunning = false
+        if (activeInstance?.get() === this) {
+            activeInstance = null
+        }
         overlayController?.destroy()
         overlayController = null
         super.onDestroy()
     }
 
     companion object {
+        private const val LINUX_WINDOW_ACTIVITY_TITLE = "LinuxWindowActivity"
+
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        private var activeInstance: WeakReference<WpsForegroundAccessibilityService>? = null
+
+        fun showOverlayIfRunning() {
+            activeInstance?.get()?.overlayController?.showPill()
+        }
     }
 }
