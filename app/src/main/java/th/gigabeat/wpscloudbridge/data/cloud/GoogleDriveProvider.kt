@@ -40,6 +40,10 @@ class GoogleDriveProvider(
 
     override val type: CloudProviderType = CloudProviderType.GOOGLE_DRIVE
 
+    private val requestJson: Json = Json(from = json) {
+        explicitNulls = false
+    }
+
     override suspend fun getAccountProfile(accountId: String): CloudAccountProfile =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
@@ -172,7 +176,8 @@ class GoogleDriveProvider(
         parentFolderId: String?,
         fileName: String,
         mimeType: String,
-        sourceFile: File
+        sourceFile: File,
+        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
         val sessionUrl = "${uploadBaseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
@@ -210,7 +215,45 @@ class GoogleDriveProvider(
 
         val fileMediaType = contentType.toMediaTypeOrNull() ?: OCTET_STREAM_MEDIA_TYPE
         val putRequest = newAuthorizedRequest(token, uploadLocation)
-            .put(sourceFile.asRequestBody(fileMediaType))
+            .put(sourceFile.asProgressRequestBody(fileMediaType, onProgress))
+            .build()
+
+        val body = executeForBodyString(putRequest)
+        json.decodeFromString<DriveFileDto>(body).toCloudItem()
+    }
+
+    override suspend fun replaceFileContent(
+        accountId: String,
+        fileId: String,
+        mimeType: String,
+        sourceFile: File,
+        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val sessionUrl = "${uploadBaseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addQueryParameter("uploadType", "resumable")
+            .addQueryParameter("fields", FILE_FIELDS)
+            .addQueryParameter("supportsAllDrives", "true")
+            .build()
+
+        val contentType = mimeType.ifBlank { DEFAULT_OCTET_STREAM }
+        val initRequest = newAuthorizedRequest(token, sessionUrl)
+            .header("X-Upload-Content-Type", contentType)
+            .header("X-Upload-Content-Length", sourceFile.length().toString())
+            .patch("{}".toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val uploadLocation = httpClient.newCall(initRequest).execute().use { response ->
+            ensureSuccessful(response)
+            response.header("Location")
+                ?.takeIf { it.isNotBlank() }
+                ?: throw IOException("Missing Location header for Google Drive resumable upload")
+        }
+
+        val fileMediaType = contentType.toMediaTypeOrNull() ?: OCTET_STREAM_MEDIA_TYPE
+        val putRequest = newAuthorizedRequest(token, uploadLocation)
+            .put(sourceFile.asProgressRequestBody(fileMediaType, onProgress))
             .build()
 
         val body = executeForBodyString(putRequest)
@@ -264,6 +307,67 @@ class GoogleDriveProvider(
         json.decodeFromString<DriveFileDto>(body).toCloudItem()
     }
 
+    override suspend fun moveItem(
+        accountId: String,
+        fileId: String,
+        targetParentId: String?,
+        currentParentId: String?,
+        newName: String?
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val destParent = targetParentId?.takeIf { it.isNotBlank() } ?: "root"
+        val oldParent = currentParentId?.takeIf { it.isNotBlank() } ?: getMetadata(accountId, fileId).parentId
+        val urlBuilder = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addQueryParameter("fields", FILE_FIELDS)
+            .addQueryParameter("supportsAllDrives", "true")
+        if (oldParent != destParent) {
+            urlBuilder.addQueryParameter("addParents", destParent)
+            if (!oldParent.isNullOrBlank()) {
+                urlBuilder.addQueryParameter("removeParents", oldParent)
+            }
+        }
+        val payload = if (!newName.isNullOrBlank()) {
+            json.encodeToString(DriveRenameRequest(name = newName))
+        } else {
+            "{}"
+        }
+        val request = newAuthorizedRequest(token, urlBuilder.build())
+            .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val body = executeForBodyString(request)
+        json.decodeFromString<DriveFileDto>(body).toCloudItem()
+    }
+
+    override suspend fun copyFile(
+        accountId: String,
+        fileId: String,
+        targetParentId: String?,
+        newName: String?
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addPathSegment("copy")
+            .addQueryParameter("fields", FILE_FIELDS)
+            .addQueryParameter("supportsAllDrives", "true")
+            .build()
+        val destParent = targetParentId?.takeIf { it.isNotBlank() } ?: "root"
+        val payload = requestJson.encodeToString(
+            DriveCopyFileRequest(
+                name = newName?.takeIf { it.isNotBlank() },
+                parents = listOf(destParent)
+            )
+        )
+        val request = newAuthorizedRequest(token, url)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val body = executeForBodyString(request)
+        json.decodeFromString<DriveFileDto>(body).toCloudItem()
+    }
+
     override suspend fun moveToTrash(accountId: String, fileId: String) =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
@@ -311,7 +415,8 @@ class GoogleDriveProvider(
         accountId: String,
         fileId: String,
         targetMimeType: String,
-        destFile: File
+        destFile: File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
     ): Long = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
         val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
@@ -323,7 +428,7 @@ class GoogleDriveProvider(
         val request = newAuthorizedRequest(token, url).get().build()
         httpClient.newCall(request).execute().use { response ->
             ensureSuccessful(response)
-            streamResponseToFile(response, destFile) { _, _ -> }
+            streamResponseToFile(response, destFile, onProgress)
         }
     }
 

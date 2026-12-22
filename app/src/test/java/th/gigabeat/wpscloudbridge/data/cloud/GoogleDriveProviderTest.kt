@@ -522,6 +522,60 @@ class GoogleDriveProviderTest {
         assertEquals(targetMime, req.requestUrl?.queryParameter("mimeType"))
     }
 
+    @Test
+    fun moveItem_patchesAddAndRemoveParents() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "id": "file-1",
+                  "name": "Moved.docx",
+                  "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                  "parents": ["dest-1"]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val moved = provider.moveItem("acc-1", "file-1", "dest-1", "src-1", "Moved.docx")
+
+        assertEquals("dest-1", moved.parentId)
+        assertEquals("Moved.docx", moved.name)
+        val req = server.takeRequest()
+        assertEquals("PATCH", req.method)
+        assertEquals("/drive/v3/files/file-1", req.requestUrl?.encodedPath)
+        assertEquals("dest-1", req.requestUrl?.queryParameter("addParents"))
+        assertEquals("src-1", req.requestUrl?.queryParameter("removeParents"))
+        assertTrue(req.body.readUtf8().contains("\"name\":\"Moved.docx\""))
+    }
+
+    @Test
+    fun copyFile_postsCopyToDestinationParent() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "id": "file-copy-2",
+                  "name": "Report (1).docx",
+                  "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                  "parents": ["dest-1"]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val copied = provider.copyFile("acc-1", "file-1", "dest-1", "Report (1).docx")
+
+        assertEquals("file-copy-2", copied.id)
+        assertEquals("Report (1).docx", copied.name)
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/drive/v3/files/file-1/copy", req.requestUrl?.encodedPath)
+        val body = req.body.readUtf8()
+        assertTrue(body.contains("\"parents\":[\"dest-1\"]"))
+        assertTrue(body.contains("\"name\":\"Report (1).docx\""))
+    }
+
     private fun sampleTrackedFile(
         remoteRevisionId: String?,
         remoteMd5: String?,

@@ -49,7 +49,14 @@ private class StubConflictProvider : CloudProvider {
         lastForceOverwrite = forceOverwrite
         return UploadResult.Success(getMetadata(accountId, item.remoteFileId).copy(eTag = "etag-new"))
     }
-    override suspend fun uploadNewFile(accountId: String, parentFolderId: String?, fileName: String, mimeType: String, sourceFile: File): CloudItem {
+    override suspend fun uploadNewFile(
+        accountId: String,
+        parentFolderId: String?,
+        fileName: String,
+        mimeType: String,
+        sourceFile: File,
+        onProgress: (Long, Long) -> Unit
+    ): CloudItem {
         uploadedNewName = fileName
         return CloudItem("new-id-99", fileName, mimeType, false, parentId = parentFolderId, eTag = "etag-copy")
     }

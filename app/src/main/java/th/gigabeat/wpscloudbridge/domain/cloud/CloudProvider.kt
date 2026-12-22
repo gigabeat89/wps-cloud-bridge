@@ -37,8 +37,19 @@ interface CloudProvider {
         parentFolderId: String?,
         fileName: String,
         mimeType: String,
-        sourceFile: File
+        sourceFile: File,
+        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): CloudItem
+
+    suspend fun replaceFileContent(
+        accountId: String,
+        fileId: String,
+        mimeType: String,
+        sourceFile: File,
+        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): CloudItem {
+        throw UnsupportedOperationException("replaceFileContent not supported by $type")
+    }
 
     suspend fun createFolder(
         accountId: String,
@@ -52,6 +63,25 @@ interface CloudProvider {
         newName: String
     ): CloudItem
 
+    suspend fun moveItem(
+        accountId: String,
+        fileId: String,
+        targetParentId: String?,
+        currentParentId: String? = null,
+        newName: String? = null
+    ): CloudItem {
+        throw UnsupportedOperationException("moveItem not supported by $type")
+    }
+
+    suspend fun copyFile(
+        accountId: String,
+        fileId: String,
+        targetParentId: String?,
+        newName: String? = null
+    ): CloudItem {
+        throw UnsupportedOperationException("copyFile not supported by $type")
+    }
+
     suspend fun moveToTrash(accountId: String, fileId: String)
 
     suspend fun createShareLink(accountId: String, fileId: String): String
@@ -60,7 +90,8 @@ interface CloudProvider {
         accountId: String,
         fileId: String,
         targetMimeType: String,
-        destFile: File
+        destFile: File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): Long {
         throw UnsupportedOperationException("Export is only supported for Google Drive native files")
     }

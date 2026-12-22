@@ -10,12 +10,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -49,6 +51,8 @@ internal fun BrowserSidebar(
     add: () -> Unit,
     remove: (AccountEntity) -> Unit,
     navigate: (SidebarFilter) -> Unit,
+    openPinned: (PinnedFolder) -> Unit,
+    unpinFolder: (PinnedFolder) -> Unit,
     settings: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
@@ -76,6 +80,56 @@ internal fun BrowserSidebar(
                 }
                 SideAction(filter.title, icon, state.sidebarFilter == filter, count, filter == SidebarFilter.PENDING_SYNC) {
                     navigate(filter)
+                }
+            }
+            if (state.pinnedFolders.isNotEmpty()) {
+                val accountsById = state.accounts.associateBy { it.id }
+                Text(stringResource(R.string.pinned_folders), Modifier.padding(start = 14.dp, top = 22.dp, bottom = 8.dp),
+                    c.onSurfaceVariant, style = t.labelMedium)
+                state.pinnedFolders.forEach { folder ->
+                    key(folder.key) {
+                        val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES &&
+                            state.selectedAccountId == folder.accountId &&
+                            state.currentFolderId == folder.folderId
+                        val account = accountsById[folder.accountId]
+                        val parentNames = folder.breadcrumbs.drop(1).dropLast(1).map { it.name }.filter { it.isNotBlank() }
+                        val subtitle = buildList {
+                            account?.provider?.displayName?.let(::add)
+                            if (parentNames.isNotEmpty()) add(parentNames.joinToString(" / "))
+                        }.joinToString(" · ")
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
+                                .background(if (active) c.primaryContainer else Color.Transparent)
+                                .semantics { selected = active }.clickable { openPinned(folder) }
+                                .padding(start = 12.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FolderArt(folder.name, 26.dp)
+                            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                                Text(folder.name, color = if (active) c.onPrimaryContainer else c.onSurface,
+                                    style = t.bodyLarge, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (subtitle.isNotEmpty()) {
+                                    Text(subtitle, style = t.labelSmall, color = c.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            var options by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton({ options = true }, Modifier.size(36.dp)) {
+                                    Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.more_options),
+                                        tint = c.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                }
+                                DropdownMenu(options, { options = false }) {
+                                    DropdownMenuItem(
+                                        { Text(stringResource(R.string.unpin)) },
+                                        { options = false; unpinFolder(folder) },
+                                        leadingIcon = { Icon(Icons.Outlined.PushPin, null) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Text(stringResource(R.string.accounts), Modifier.padding(start = 14.dp, top = 24.dp, bottom = 9.dp),
@@ -160,7 +214,8 @@ private fun SideAction(title: String, icon: ImageVector, active: Boolean = false
 internal fun BrowserHeader(
     state: BrowserUiState, toggle: () -> Unit, allFiles: () -> Unit, navigate: (Int) -> Unit,
     change: (String) -> Unit, submit: () -> Unit, refresh: () -> Unit,
-    view: (FileViewMode) -> Unit, folder: () -> Unit, create: (NewDocumentType) -> Unit
+    view: (FileViewMode) -> Unit, folder: () -> Unit, create: (NewDocumentType) -> Unit,
+    togglePinCurrent: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES && state.selectedAccount != null
@@ -184,6 +239,17 @@ internal fun BrowserHeader(
                 }
                 Text(title, Modifier.weight(1f), style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (nested) {
+                    val pinnedNow = state.isCurrentFolderPinned
+                    IconButton(togglePinCurrent) {
+                        Icon(
+                            imageVector = if (pinnedNow) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = stringResource(if (pinnedNow) R.string.unpin_folder else R.string.pin_folder),
+                            modifier = Modifier.size(21.dp).rotate(if (pinnedNow) 28f else 0f),
+                            tint = if (pinnedNow) c.primary else c.onSurfaceVariant
+                        )
+                    }
+                }
                 if (cloud && !compact) {
                     SearchBox(state.searchQuery, change, submit, Modifier.width((this@BoxWithConstraints.maxWidth * .27f).coerceAtMost(300.dp)))
                     IconButton(refresh) { Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh), tint = c.primary) }

@@ -21,12 +21,21 @@ import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.model.Breadcrumb
+import th.gigabeat.wpscloudbridge.domain.model.ClipboardItem
+import th.gigabeat.wpscloudbridge.domain.model.ClipboardMode
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
+import th.gigabeat.wpscloudbridge.domain.model.DuplicateResolution
+import th.gigabeat.wpscloudbridge.domain.model.FileClipboard
 import th.gigabeat.wpscloudbridge.domain.model.FileOrder
 import th.gigabeat.wpscloudbridge.domain.model.FileSortField
+import th.gigabeat.wpscloudbridge.domain.model.GoogleNativeCrossCloudChoice
 import th.gigabeat.wpscloudbridge.domain.model.NewDocumentType
+import th.gigabeat.wpscloudbridge.domain.model.PinnedFolder
 import th.gigabeat.wpscloudbridge.domain.model.SortRule
+import th.gigabeat.wpscloudbridge.domain.model.TransferOperation
+import th.gigabeat.wpscloudbridge.domain.model.TransferState
+import th.gigabeat.wpscloudbridge.domain.model.TransferSummary
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
 
 enum class SidebarFilter {
@@ -84,18 +93,43 @@ data class BrowserUiState(
     val groupFolders: Boolean = true,
     val order: FileOrder = FileOrder(),
     val folderOrder: FileOrder = FileOrder(),
+    val pinnedFolders: List<PinnedFolder> = emptyList(),
     val isLoading: Boolean = false,
     val isWorking: Boolean = false,
     val workingMessage: String? = null,
     val errorMessage: String? = null,
     val conflictPrompt: ConflictPrompt? = null,
-    val attentionCount: Int = 0
+    val attentionCount: Int = 0,
+    val selectedItemIds: Set<String> = emptySet(),
+    val clipboard: FileClipboard? = null,
+    val transferState: TransferState = TransferState()
 ) {
     val selectedAccount: AccountEntity?
         get() = accounts.firstOrNull { it.id == selectedAccountId } ?: accounts.firstOrNull()
 
+    val isSelectionMode: Boolean
+        get() = sidebarFilter == SidebarFilter.CLOUD_FILES && selectedItemIds.isNotEmpty()
+
+    val selectedItems: List<CloudItem>
+        get() = items.filter { it.id in selectedItemIds }
+
     val currentFolderId: String?
         get() = breadcrumbs.lastOrNull()?.id
+
+    val pinnedFolderIdsForAccount: Set<String>
+        get() {
+            val accountId = selectedAccount?.id ?: selectedAccountId ?: return emptySet()
+            return pinnedFolders.asSequence()
+                .filter { it.accountId == accountId }
+                .map { it.folderId }
+                .toSet()
+        }
+
+    val isCurrentFolderPinned: Boolean
+        get() {
+            val folderId = currentFolderId ?: return false
+            return folderId in pinnedFolderIdsForAccount
+        }
 
     val filteredItems: List<CloudItem>
         get() {
@@ -110,13 +144,24 @@ data class BrowserUiState(
                     FileTypeFilter.GOOGLE_DOCS -> item.isGoogleNativeDoc
                 }
             }
+            val pinnedIds = pinnedFolderIdsForAccount
             val main = order.comparator()
-            if (!groupFolders) return filtered.sortedWith(main)
+            if (!groupFolders) {
+                return filtered.sortedWith { a, b ->
+                    val aPinned = a.isFolder && a.id in pinnedIds
+                    val bPinned = b.isFolder && b.id in pinnedIds
+                    if (aPinned != bPinned) if (aPinned) -1 else 1 else main.compare(a, b)
+                }
+            }
             val folders = folderOrder.comparator()
             return filtered.sortedWith { a, b ->
                 when {
                     a.isFolder != b.isFolder -> if (a.isFolder) -1 else 1
-                    a.isFolder -> folders.compare(a, b)
+                    a.isFolder -> {
+                        val aPinned = a.id in pinnedIds
+                        val bPinned = b.id in pinnedIds
+                        if (aPinned != bPinned) if (aPinned) -1 else 1 else folders.compare(a, b)
+                    }
                     else -> main.compare(a, b)
                 }
             }
@@ -162,6 +207,8 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private val _workingMessage = MutableStateFlow<String?>(null)
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _conflictPrompt = MutableStateFlow<ConflictPrompt?>(null)
+    private val _selectedItemIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _clipboard = MutableStateFlow<FileClipboard?>(null)
 
     private val _events = MutableSharedFlow<BrowserEvent>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
@@ -194,18 +241,34 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         Triple(working, msg, conflict)
     }
 
+    private val transferFlow = combine(
+        _selectedItemIds,
+        _clipboard,
+        container.transferManager.state
+    ) { selectedIds, clipboard, transferState ->
+        Triple(selectedIds, clipboard, transferState)
+    }
+
     val uiState: StateFlow<BrowserUiState> = combine(
-        baseFlow, filterFlow, container.settingsRepository.settingsFlow, workFlow
-    ) { base, filt, settings, work ->
+        baseFlow, filterFlow, container.settingsRepository.settingsFlow, workFlow, transferFlow
+    ) { base, filt, settings, work, transfer ->
         val (accounts, tracked, selectedId, sidebar, crumbs) = base
         val (items, query, type, loading, error) = filt
         val (working, msg, conflict) = work
+        val (rawSelectedIds, clipboard, transferState) = transfer
         val effectiveAccountId = selectedId?.takeIf { id -> accounts.any { it.id == id } }
             ?: accounts.firstOrNull()?.id
         val trackedMap = tracked
             .filter { it.accountId == effectiveAccountId }
             .associateBy { it.remoteFileId }
         val attentionCount = tracked.count { it.syncStatus.name != "SYNCED" }
+        val validAccountIds = accounts.map { it.id }.toSet()
+        val activePinnedFolders = settings.pinnedFolders.filter { it.accountId in validAccountIds }
+        val itemIdsInFolder = items.mapTo(mutableSetOf()) { it.id }
+        val validSelectedIds = if (sidebar == SidebarFilter.CLOUD_FILES) {
+            rawSelectedIds.filterTo(mutableSetOf()) { it in itemIdsInFolder }
+        } else emptySet()
+        val activeClipboard = clipboard?.takeIf { it.sourceAccountId in validAccountIds }
 
         BrowserUiState(
             accounts = accounts,
@@ -221,12 +284,16 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             groupFolders = settings.groupFolders,
             order = settings.order,
             folderOrder = settings.folderOrder,
+            pinnedFolders = activePinnedFolders,
             isLoading = loading,
             isWorking = working,
             workingMessage = msg,
             errorMessage = error,
             conflictPrompt = conflict,
-            attentionCount = attentionCount
+            attentionCount = attentionCount,
+            selectedItemIds = validSelectedIds,
+            clipboard = activeClipboard,
+            transferState = transferState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -244,9 +311,21 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
+        viewModelScope.launch {
+            container.transferManager.events.collect { summary ->
+                if (summary.clearClipboard) {
+                    _clipboard.value = null
+                }
+                if (_sidebarFilter.value == SidebarFilter.CLOUD_FILES) {
+                    refresh()
+                }
+                _events.emit(BrowserEvent.Toast(formatTransferSummary(summary)))
+            }
+        }
     }
 
     fun selectAccount(account: AccountEntity) {
+        _selectedItemIds.value = emptySet()
         _selectedAccountId.value = account.id
         _sidebarFilter.value = SidebarFilter.CLOUD_FILES
         _searchQuery.value = ""
@@ -255,6 +334,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun selectSidebarFilter(filter: SidebarFilter) {
+        _selectedItemIds.value = emptySet()
         _sidebarFilter.value = filter
         if (filter == SidebarFilter.CLOUD_FILES) {
             refresh()
@@ -289,6 +369,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     fun submitSearch() {
         val account = uiState.value.selectedAccount ?: return
+        _selectedItemIds.value = emptySet()
         val q = _searchQuery.value.trim()
         if (q.isBlank()) {
             loadFolder(account, uiState.value.currentFolderId, resetCrumbs = false)
@@ -301,6 +382,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     fun openFolder(folder: CloudItem) {
         val account = uiState.value.selectedAccount ?: return
+        _selectedItemIds.value = emptySet()
         _searchQuery.value = ""
         _breadcrumbs.value = _breadcrumbs.value + Breadcrumb(folder.id, folder.name)
         loadFolder(account, folder.id, resetCrumbs = false)
@@ -310,6 +392,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         val account = uiState.value.selectedAccount ?: return
         val current = _breadcrumbs.value
         if (index < 0 || index >= current.size) return
+        _selectedItemIds.value = emptySet()
         val sliced = current.take(index + 1)
         _breadcrumbs.value = sliced
         _searchQuery.value = ""
@@ -399,11 +482,126 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     fun removeAccount(account: AccountEntity) {
         viewModelScope.launch {
+            if (_clipboard.value?.sourceAccountId == account.id) {
+                _clipboard.value = null
+            }
+            _selectedItemIds.value = emptySet()
             container.oauthManager.removeAccountToken(account.id)
             container.database.trackedFileDao().deleteByAccount(account.id)
             container.database.accountDao().deleteById(account.id)
+            container.settingsRepository.removePinnedFoldersForAccount(account.id)
             _events.emit(BrowserEvent.Toast(container.appString(R.string.removed_account, account.email)))
         }
+    }
+
+    fun toggleSelectItem(item: CloudItem) {
+        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
+        val current = _selectedItemIds.value
+        _selectedItemIds.value = if (item.id in current) current - item.id else current + item.id
+    }
+
+    fun toggleSelectAllVisible() {
+        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
+        val visibleIds = uiState.value.filteredItems.mapTo(mutableSetOf()) { it.id }
+        if (visibleIds.isEmpty()) return
+        val current = _selectedItemIds.value
+        _selectedItemIds.value = if (visibleIds.all { it in current }) emptySet() else visibleIds
+    }
+
+    fun clearSelection() {
+        _selectedItemIds.value = emptySet()
+    }
+
+    fun stageClipboard(mode: ClipboardMode, items: List<CloudItem>) {
+        val account = uiState.value.selectedAccount ?: return
+        if (items.isEmpty()) return
+        val currentFolderId = uiState.value.currentFolderId
+        val clipItems = items.map { ClipboardItem(it, it.parentId ?: currentFolderId) }
+        _clipboard.value = FileClipboard(
+            mode = mode,
+            sourceAccountId = account.id,
+            sourceProvider = account.provider,
+            sourceFolderId = currentFolderId,
+            items = clipItems
+        )
+        _selectedItemIds.value = emptySet()
+        viewModelScope.launch {
+            val resId = if (mode == ClipboardMode.MOVE) R.string.cut_ready else R.string.copy_ready
+            _events.emit(BrowserEvent.Toast(container.appString(resId, clipItems.size)))
+        }
+    }
+
+    fun cutSelected() {
+        stageClipboard(ClipboardMode.MOVE, uiState.value.selectedItems)
+    }
+
+    fun copySelected() {
+        stageClipboard(ClipboardMode.COPY, uiState.value.selectedItems)
+    }
+
+    fun clearClipboard() {
+        _clipboard.value = null
+    }
+
+    fun pasteClipboard() {
+        val state = uiState.value
+        val clipboard = state.clipboard ?: return
+        val destAccount = state.selectedAccount ?: return
+        if (state.sidebarFilter != SidebarFilter.CLOUD_FILES || state.transferState.isRunning) return
+        val destFolderId = state.currentFolderId
+        if (clipboard.mode == ClipboardMode.MOVE &&
+            clipboard.sourceAccountId == destAccount.id &&
+            clipboard.items.all { (it.item.parentId ?: it.sourceParentId) == destFolderId }
+        ) {
+            viewModelScope.launch {
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.already_in_folder)))
+            }
+            return
+        }
+        container.transferManager.startPaste(
+            clipboard = clipboard,
+            destAccount = destAccount,
+            destFolderId = destFolderId,
+            destBreadcrumbs = state.breadcrumbs
+        )
+    }
+
+    fun moveItemsToTrash(items: List<CloudItem>) {
+        val account = uiState.value.selectedAccount ?: return
+        if (items.isEmpty()) return
+        _selectedItemIds.value = emptySet()
+        container.transferManager.startDelete(account, items)
+    }
+
+    fun resolveGoogleNativeChoice(choice: GoogleNativeCrossCloudChoice?) {
+        container.transferManager.resolveGoogleNativePrompt(choice)
+    }
+
+    fun resolveDuplicateChoice(resolution: DuplicateResolution?, applyToAll: Boolean) {
+        container.transferManager.resolveDuplicatePrompt(resolution, applyToAll)
+    }
+
+    fun setTransferMinimized(minimized: Boolean) {
+        container.transferManager.setMinimized(minimized)
+    }
+
+    fun cancelTransfer() {
+        container.transferManager.cancel()
+    }
+
+    private fun formatTransferSummary(summary: TransferSummary): String {
+        if (summary.cancelled) {
+            return container.appString(R.string.transfer_done_cancelled, summary.succeeded)
+        }
+        val base = when (summary.operation) {
+            TransferOperation.MOVE -> container.appString(R.string.transfer_done_moved, summary.succeeded)
+            TransferOperation.COPY -> container.appString(R.string.transfer_done_copied, summary.succeeded)
+            TransferOperation.DELETE -> container.appString(R.string.transfer_done_deleted, summary.succeeded)
+        }
+        return if (summary.skipped > 0 || summary.failed > 0) {
+            val detail = container.appString(R.string.transfer_done_with_issues, base, summary.skipped, summary.failed)
+            if (summary.firstError != null) "$detail (${summary.firstError})" else detail
+        } else base
     }
 
     fun onItemClick(item: CloudItem) {
@@ -517,7 +715,11 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             _isWorking.value = true
             _workingMessage.value = container.appString(R.string.renaming)
             try {
-                container.providerFor(account.provider).renameItem(account.id, item.id, newName.trim())
+                val trimmed = newName.trim()
+                container.providerFor(account.provider).renameItem(account.id, item.id, trimmed)
+                if (item.isFolder) {
+                    container.settingsRepository.renamePinnedFolder(account.id, item.id, trimmed)
+                }
                 refresh()
                 _events.emit(BrowserEvent.Toast(container.appString(R.string.renamed)))
             } catch (e: Exception) {
@@ -536,6 +738,9 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             _workingMessage.value = container.appString(R.string.trashing)
             try {
                 container.providerFor(account.provider).moveToTrash(account.id, item.id)
+                if (item.isFolder) {
+                    container.settingsRepository.unpinFolder(account.id, item.id)
+                }
                 refresh()
                 _events.emit(BrowserEvent.Toast(container.appString(R.string.trashed, item.name)))
             } catch (e: Exception) {
@@ -561,6 +766,92 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 _isWorking.value = false
                 _workingMessage.value = null
             }
+        }
+    }
+
+    fun togglePinFolder(folder: CloudItem) {
+        if (!folder.isFolder) return
+        val account = uiState.value.selectedAccount ?: return
+        val currentCrumbs = _breadcrumbs.value
+        val baseCrumbs = if (currentCrumbs.isEmpty()) {
+            listOf(Breadcrumb(null, account.provider.displayName))
+        } else {
+            currentCrumbs
+        }
+        val crumbs = if (baseCrumbs.lastOrNull()?.id == folder.id) {
+            baseCrumbs
+        } else {
+            baseCrumbs + Breadcrumb(folder.id, folder.name)
+        }
+        val entry = PinnedFolder(
+            accountId = account.id,
+            folderId = folder.id,
+            name = folder.name,
+            breadcrumbs = crumbs,
+            pinnedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            val pinnedNow = container.settingsRepository.togglePinnedFolder(entry)
+            _events.emit(
+                BrowserEvent.Toast(
+                    container.appString(if (pinnedNow) R.string.folder_pinned else R.string.unpinned)
+                )
+            )
+        }
+    }
+
+    fun togglePinCurrentFolder() {
+        val account = uiState.value.selectedAccount ?: return
+        val crumbs = _breadcrumbs.value
+        val current = crumbs.lastOrNull() ?: return
+        val folderId = current.id ?: return
+        val entry = PinnedFolder(
+            accountId = account.id,
+            folderId = folderId,
+            name = current.name,
+            breadcrumbs = crumbs,
+            pinnedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            val pinnedNow = container.settingsRepository.togglePinnedFolder(entry)
+            _events.emit(
+                BrowserEvent.Toast(
+                    container.appString(if (pinnedNow) R.string.folder_pinned else R.string.unpinned)
+                )
+            )
+        }
+    }
+
+    fun openPinnedFolder(pinned: PinnedFolder) {
+        val account = uiState.value.accounts.firstOrNull { it.id == pinned.accountId }
+        if (account == null) {
+            viewModelScope.launch {
+                container.settingsRepository.unpinFolder(pinned.accountId, pinned.folderId)
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.missing_account)))
+            }
+            return
+        }
+        _selectedItemIds.value = emptySet()
+        _selectedAccountId.value = account.id
+        _sidebarFilter.value = SidebarFilter.CLOUD_FILES
+        _searchQuery.value = ""
+        _typeFilter.value = FileTypeFilter.ALL
+        val restoredCrumbs = if (pinned.breadcrumbs.isNotEmpty() && pinned.breadcrumbs.last().id == pinned.folderId) {
+            pinned.breadcrumbs
+        } else {
+            listOf(
+                Breadcrumb(null, account.provider.displayName),
+                Breadcrumb(pinned.folderId, pinned.name)
+            )
+        }
+        _breadcrumbs.value = restoredCrumbs
+        loadFolder(account, pinned.folderId, resetCrumbs = false)
+    }
+
+    fun unpinFolder(pinned: PinnedFolder) {
+        viewModelScope.launch {
+            container.settingsRepository.unpinFolder(pinned.accountId, pinned.folderId)
+            _events.emit(BrowserEvent.Toast(container.appString(R.string.unpinned)))
         }
     }
 

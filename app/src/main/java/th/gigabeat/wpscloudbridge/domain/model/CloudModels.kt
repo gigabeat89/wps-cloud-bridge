@@ -1,5 +1,6 @@
 package th.gigabeat.wpscloudbridge.domain.model
 
+import kotlinx.serialization.Serializable
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 
 data class CloudAccountProfile(
@@ -129,10 +130,26 @@ sealed class UploadResult {
     data class RetryableError(val cause: Throwable, val message: String = cause.message ?: "Upload failed") : UploadResult()
 }
 
+@Serializable
 data class Breadcrumb(
     val id: String?,
     val name: String
 )
+
+@Serializable
+data class PinnedFolder(
+    val accountId: String,
+    val folderId: String,
+    val name: String,
+    val breadcrumbs: List<Breadcrumb> = emptyList(),
+    val pinnedAt: Long = 0L
+) {
+    val key: String get() = keyOf(accountId, folderId)
+
+    companion object {
+        fun keyOf(accountId: String, folderId: String): String = "$accountId|$folderId"
+    }
+}
 
 data class AccountSummary(
     val id: String,

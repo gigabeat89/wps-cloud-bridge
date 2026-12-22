@@ -11,9 +11,13 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import th.gigabeat.wpscloudbridge.data.local.SettingsDataStore.settingsDataStore
+import th.gigabeat.wpscloudbridge.domain.model.Breadcrumb
 import th.gigabeat.wpscloudbridge.domain.model.FileOrder
 import th.gigabeat.wpscloudbridge.domain.model.FileSortField
+import th.gigabeat.wpscloudbridge.domain.model.PinnedFolder
 import th.gigabeat.wpscloudbridge.domain.model.SortRule
 
 object SettingsDataStore {
@@ -31,7 +35,8 @@ data class AppSettings(
     val darkTheme: Boolean? = null,
     val groupFolders: Boolean = true,
     val order: FileOrder = FileOrder(),
-    val folderOrder: FileOrder = FileOrder()
+    val folderOrder: FileOrder = FileOrder(),
+    val pinnedFolders: List<PinnedFolder> = emptyList()
 )
 
 class SettingsRepository(private val context: Context) {
@@ -43,6 +48,7 @@ class SettingsRepository(private val context: Context) {
     private val onboardingKey = booleanPreferencesKey("onboarding_done")
     private val darkKey = booleanPreferencesKey("dark_theme")
     private val fileViewModeKey = stringPreferencesKey("file_view_mode")
+    private val pinnedFoldersKey = stringPreferencesKey("pinned_folders_json")
 
     private val groupFoldersKey = booleanPreferencesKey("group_folders")
     private val fileSort = SortKeys("file")
@@ -72,7 +78,8 @@ class SettingsRepository(private val context: Context) {
             groupFolders = prefs[groupFoldersKey] ?: true,
             order = fileSort.read(prefs),
             folderOrder = folderSort.read(prefs),
-            fileViewMode = prefs[fileViewModeKey] ?: "DETAILS"
+            fileViewMode = prefs[fileViewModeKey] ?: "DETAILS",
+            pinnedFolders = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
         )
     }
 
@@ -120,6 +127,109 @@ class SettingsRepository(private val context: Context) {
     suspend fun setFileViewMode(mode: String) {
         context.settingsDataStore.edit { it[fileViewModeKey] = mode }
     }
+
+    suspend fun togglePinnedFolder(folder: PinnedFolder): Boolean {
+        var nowPinned = false
+        context.settingsDataStore.edit { prefs ->
+            val current = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
+            val exists = current.any { it.accountId == folder.accountId && it.folderId == folder.folderId }
+            val updated = if (exists) {
+                nowPinned = false
+                current.filterNot { it.accountId == folder.accountId && it.folderId == folder.folderId }
+            } else {
+                nowPinned = true
+                current + folder
+            }
+            prefs[pinnedFoldersKey] = encodePinnedFolders(updated)
+        }
+        return nowPinned
+    }
+
+    suspend fun unpinFolder(accountId: String, folderId: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
+            val updated = current.filterNot { it.accountId == accountId && it.folderId == folderId }
+            if (updated.size != current.size) {
+                prefs[pinnedFoldersKey] = encodePinnedFolders(updated)
+            }
+        }
+    }
+
+    suspend fun renamePinnedFolder(accountId: String, folderId: String, newName: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
+            var changed = false
+            val updated = current.map { pf ->
+                if (pf.accountId != accountId) return@map pf
+                val updatedCrumbs = pf.breadcrumbs.map { crumb ->
+                    if (crumb.id == folderId) {
+                        changed = true
+                        crumb.copy(name = newName)
+                    } else crumb
+                }
+                if (pf.folderId == folderId) {
+                    changed = true
+                    pf.copy(name = newName, breadcrumbs = updatedCrumbs)
+                } else if (updatedCrumbs != pf.breadcrumbs) {
+                    pf.copy(breadcrumbs = updatedCrumbs)
+                } else pf
+            }
+            if (changed) {
+                prefs[pinnedFoldersKey] = encodePinnedFolders(updated)
+            }
+        }
+    }
+
+    suspend fun removePinnedFoldersForAccount(accountId: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
+            val updated = current.filterNot { it.accountId == accountId }
+            if (updated.size != current.size) {
+                prefs[pinnedFoldersKey] = encodePinnedFolders(updated)
+            }
+        }
+    }
+
+    suspend fun movePinnedFolder(
+        accountId: String,
+        folderId: String,
+        newName: String,
+        newParentBreadcrumbs: List<Breadcrumb>
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            val current = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
+            var changed = false
+            val newBase = newParentBreadcrumbs + Breadcrumb(folderId, newName)
+            val updated = current.map { pf ->
+                if (pf.accountId != accountId) return@map pf
+                val idx = pf.breadcrumbs.indexOfFirst { it.id == folderId }
+                if (pf.folderId == folderId) {
+                    changed = true
+                    pf.copy(name = newName, breadcrumbs = newBase)
+                } else if (idx >= 0) {
+                    changed = true
+                    val tail = pf.breadcrumbs.drop(idx + 1)
+                    pf.copy(breadcrumbs = newBase + tail)
+                } else pf
+            }
+            if (changed) {
+                prefs[pinnedFoldersKey] = encodePinnedFolders(updated)
+            }
+        }
+    }
+}
+
+private val settingsJson = Json { ignoreUnknownKeys = true }
+
+internal fun encodePinnedFolders(folders: List<PinnedFolder>): String =
+    settingsJson.encodeToString(folders)
+
+internal fun decodePinnedFolders(raw: String): List<PinnedFolder> {
+    if (raw.isBlank()) return emptyList()
+    return runCatching {
+        settingsJson.decodeFromString<List<PinnedFolder>>(raw)
+    }.getOrDefault(emptyList())
+        .distinctBy { it.key }
 }
 
 // Keep the original primary keys so existing single-field preferences still work.

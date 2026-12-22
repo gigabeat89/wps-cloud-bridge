@@ -13,8 +13,10 @@ import th.gigabeat.wpscloudbridge.data.local.db.AppDatabase
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.domain.cloud.CloudProvider
 import th.gigabeat.wpscloudbridge.sync.CacheManager
+import th.gigabeat.wpscloudbridge.sync.CloudTransferManager
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
 import th.gigabeat.wpscloudbridge.sync.SyncForegroundService
+import th.gigabeat.wpscloudbridge.sync.TransferForegroundService
 import th.gigabeat.wpscloudbridge.wps.TemplateProvider
 import th.gigabeat.wpscloudbridge.wps.WpsLauncher
 import java.util.concurrent.TimeUnit
@@ -69,6 +71,13 @@ class AppContainer(private val application: Application) {
         settingsRepository = settingsRepository,
         providerByType = ::providerFor
     )
+
+    val transferManager = CloudTransferManager(
+        context = application,
+        trackedFileDao = database.trackedFileDao(),
+        settingsRepository = settingsRepository,
+        providerByType = ::providerFor
+    )
 }
 
 class WpsCloudBridgeApplication : Application() {
@@ -78,6 +87,7 @@ class WpsCloudBridgeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         SyncForegroundService.ensureNotificationChannel(this)
+        TransferForegroundService.ensureNotificationChannel(this)
         container = AppContainer(this)
     }
 }

@@ -87,6 +87,32 @@ data class GraphRenameRequest(
 )
 
 @Serializable
+data class GraphMoveRequest(
+    val parentReference: GraphParentReferenceDto,
+    val name: String? = null
+)
+
+@Serializable
+data class GraphCopyRequest(
+    val parentReference: GraphParentReferenceDto,
+    val name: String? = null
+)
+
+@Serializable
+data class GraphCopyMonitorErrorDto(
+    val code: String? = null,
+    val message: String? = null
+)
+
+@Serializable
+data class GraphCopyMonitorDto(
+    val status: String = "",
+    val percentageComplete: Double? = null,
+    val resourceId: String? = null,
+    val error: GraphCopyMonitorErrorDto? = null
+)
+
+@Serializable
 data class GraphCreateLinkRequest(
     val type: String = "view",
     val scope: String = "anonymous"

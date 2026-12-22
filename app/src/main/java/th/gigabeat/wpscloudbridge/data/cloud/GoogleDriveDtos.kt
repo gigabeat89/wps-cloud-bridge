@@ -55,6 +55,12 @@ data class DriveRenameRequest(
 )
 
 @Serializable
+data class DriveCopyFileRequest(
+    val name: String? = null,
+    val parents: List<String>? = null
+)
+
+@Serializable
 data class DriveTrashRequest(
     val trashed: Boolean
 )

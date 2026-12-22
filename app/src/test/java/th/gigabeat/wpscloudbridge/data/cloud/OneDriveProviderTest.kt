@@ -523,6 +523,74 @@ class OneDriveProviderTest {
         assertTrue(body.contains("\"scope\":\"anonymous\""))
     }
 
+    @Test
+    fun moveItem_patchesParentReferenceAndOptionalName() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "id": "item-1",
+                      "name": "Moved.docx",
+                      "size": 123,
+                      "file": { "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+                      "parentReference": { "id": "dest-folder", "path": "/drive/root:/Archive" }
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val moved = provider.moveItem("acc-1", "item-1", "dest-folder", "src-folder", "Moved.docx")
+
+        assertEquals("Moved.docx", moved.name)
+        assertEquals("dest-folder", moved.parentId)
+        val req = server.takeRequest()
+        assertEquals("PATCH", req.method)
+        assertEquals("/v1.0/me/drive/items/item-1", req.path)
+        val body = req.body.readUtf8()
+        assertTrue(body.contains("\"id\":\"dest-folder\""))
+        assertTrue(body.contains("\"name\":\"Moved.docx\""))
+    }
+
+    @Test
+    fun copyFile_pollsMonitorLocationAndReturnsCopiedItem() = runTest {
+        val monitorUrl = server.url("/copy-monitor/123").toString()
+        server.enqueue(MockResponse().setResponseCode(202).addHeader("Location", monitorUrl))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"status":"completed","resourceId":"copied-99"}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "id": "copied-99",
+                      "name": "Report (1).docx",
+                      "size": 512,
+                      "file": { "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+                      "parentReference": { "id": "dest-folder" }
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val copied = provider.copyFile("acc-1", "item-1", "dest-folder", "Report (1).docx")
+
+        assertEquals("copied-99", copied.id)
+        assertEquals("Report (1).docx", copied.name)
+        val copyReq = server.takeRequest()
+        assertEquals("POST", copyReq.method)
+        assertEquals("/v1.0/me/drive/items/item-1/copy", copyReq.path)
+        val monitorReq = server.takeRequest()
+        assertEquals("GET", monitorReq.method)
+        assertEquals("/copy-monitor/123", monitorReq.path)
+        val metaReq = server.takeRequest()
+        assertEquals("GET", metaReq.method)
+        assertEquals("/v1.0/me/drive/items/copied-99", metaReq.path)
+    }
+
     private fun trackedFile(
         remoteFileId: String,
         remoteEtag: String?,

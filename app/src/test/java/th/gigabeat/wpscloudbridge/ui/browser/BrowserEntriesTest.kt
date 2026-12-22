@@ -1,13 +1,20 @@
 package th.gigabeat.wpscloudbridge.ui.browser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import th.gigabeat.wpscloudbridge.data.local.decodePinnedFolders
+import th.gigabeat.wpscloudbridge.data.local.encodePinnedFolders
+import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
+import th.gigabeat.wpscloudbridge.domain.model.Breadcrumb
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.FileOrder
 import th.gigabeat.wpscloudbridge.domain.model.FileSortField
+import th.gigabeat.wpscloudbridge.domain.model.PinnedFolder
 
 class BrowserEntriesTest {
     private val pinned = TrackedFileEntity(
@@ -99,5 +106,59 @@ class BrowserEntriesTest {
         assertEquals("AC", directory.copy(items = folders, folderOrder = FileOrder(FileSortField.SIZE, true)).ids())
         val recent = state.copy(sidebarFilter = SidebarFilter.RECENT_OPENED)
         assertEquals(recent.browserEntries(), recent.copy(groupFolders = false).browserEntries())
+    }
+
+    @Test fun pinnedFoldersFloatToTopInGroupedAndMixedModesPerAccount() {
+        val accA = AccountEntity("accountA", CloudProviderType.ONEDRIVE, "a@example.com", "A")
+        val accB = AccountEntity("accountB", CloudProviderType.GOOGLE_DRIVE, "b@example.com", "B")
+        val pinA = PinnedFolder(
+            accountId = "accountA",
+            folderId = "A",
+            name = "apple",
+            breadcrumbs = listOf(Breadcrumb(null, "OneDrive"), Breadcrumb("A", "apple"))
+        )
+        val base = directory.copy(
+            accounts = listOf(accA, accB),
+            selectedAccountId = "accountA",
+            pinnedFolders = listOf(pinA)
+        )
+        // Grouped: folder A (older) floats ahead of folder C (newer), files stay after folders
+        assertEquals("ACBD", base.ids())
+        assertTrue(base.browserEntries().first().pinned)
+        assertFalse(base.browserEntries()[1].pinned)
+
+        // Mixed: pinned folder A floats ahead of newest file B and unpinned folder C
+        val mixed = base.copy(groupFolders = false)
+        assertEquals("ABCD", mixed.ids())
+
+        // Account scoping: switching to accountB does not pin folder A
+        val otherAccount = base.copy(selectedAccountId = "accountB")
+        assertEquals("CABD", otherAccount.ids())
+        assertFalse(otherAccount.browserEntries().any { it.pinned })
+    }
+
+    @Test fun pinnedFoldersEncodeAndDecodeSafely() {
+        val sample = listOf(
+            PinnedFolder(
+                accountId = "onedrive_1",
+                folderId = "f1",
+                name = "Work",
+                breadcrumbs = listOf(Breadcrumb(null, "OneDrive"), Breadcrumb("f1", "Work")),
+                pinnedAt = 1234L
+            ),
+            PinnedFolder(
+                accountId = "onedrive_1",
+                folderId = "f1",
+                name = "Duplicate",
+                pinnedAt = 5678L
+            )
+        )
+        val encoded = encodePinnedFolders(sample)
+        val decoded = decodePinnedFolders(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("Work", decoded.single().name)
+        assertEquals(listOf(Breadcrumb(null, "OneDrive"), Breadcrumb("f1", "Work")), decoded.single().breadcrumbs)
+        assertEquals(emptyList<PinnedFolder>(), decodePinnedFolders(""))
+        assertEquals(emptyList<PinnedFolder>(), decodePinnedFolders("{not valid json"))
     }
 }

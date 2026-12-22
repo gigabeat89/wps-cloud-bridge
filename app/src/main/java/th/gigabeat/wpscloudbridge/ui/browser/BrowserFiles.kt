@@ -16,11 +16,16 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,20 +43,35 @@ internal class FileActions(
     val openTracked: (TrackedFileEntity) -> Unit,
     val export: (CloudItem) -> Unit,
     val pin: (CloudItem) -> Unit,
+    val pinFolder: (CloudItem) -> Unit,
     val pinTracked: (TrackedFileEntity) -> Unit,
     val sync: (TrackedFileEntity) -> Unit,
     val conflict: (TrackedFileEntity) -> Unit,
     val share: (CloudItem) -> Unit,
     val rename: (CloudItem) -> Unit,
-    val trash: (CloudItem) -> Unit
+    val cut: (CloudItem) -> Unit,
+    val copy: (CloudItem) -> Unit,
+    val trash: (CloudItem) -> Unit,
+    val toggleSelect: (CloudItem) -> Unit
 )
 
-internal data class BrowserEntry(val item: CloudItem, val tracked: TrackedFileEntity?, val shortcut: Boolean = false) {
+internal data class BrowserEntry(
+    val item: CloudItem,
+    val tracked: TrackedFileEntity?,
+    val shortcut: Boolean = false,
+    val pinned: Boolean = false
+) {
     val key get() = if (shortcut) tracked!!.localKey else item.id
+    val isPinned get() = pinned || tracked?.isPinned == true
 }
 
 internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
-    if (sidebarFilter == SidebarFilter.CLOUD_FILES) return filteredItems.map { BrowserEntry(it, trackedByRemoteId[it.id]) }
+    if (sidebarFilter == SidebarFilter.CLOUD_FILES) {
+        val pinnedIds = pinnedFolderIdsForAccount
+        return filteredItems.map {
+            BrowserEntry(it, trackedByRemoteId[it.id], pinned = it.isFolder && it.id in pinnedIds)
+        }
+    }
     val files = when (sidebarFilter) {
         SidebarFilter.PINNED_OFFLINE -> trackedFiles.filter { it.isPinned }
         SidebarFilter.PENDING_SYNC -> trackedFiles.filter { it.syncStatus != SyncStatus.SYNCED }
@@ -62,6 +82,7 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
     }.sortedWith(compareBy(order.comparator()) { it.item })
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BrowserFiles(
     state: BrowserUiState,
@@ -74,14 +95,23 @@ internal fun BrowserFiles(
 ) {
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES
     val mixed = cloud && !state.groupFolders
+    val selectionMode = state.isSelectionMode
+    val cutIds = remember(state.clipboard, state.selectedAccountId) {
+        val clip = state.clipboard
+        if (clip != null && clip.mode == ClipboardMode.MOVE && clip.sourceAccountId == state.selectedAccountId) {
+            clip.itemIds
+        } else emptySet()
+    }
     val (folders, entries) = remember(state.items, state.trackedFiles, state.selectedAccountId, state.sidebarFilter,
-        state.typeFilter, state.order, state.folderOrder, mixed) {
+        state.typeFilter, state.order, state.folderOrder, state.pinnedFolders, mixed) {
         val sorted = state.browserEntries()
         if (mixed) emptyList<BrowserEntry>() to sorted else sorted.partition { it.item.isFolder }
     }
     var expanded by rememberSaveable(state.selectedAccountId, state.currentFolderId, state.sidebarFilter) { mutableStateOf(false) }
+    var focusedKey by rememberSaveable(state.selectedAccountId, state.currentFolderId, state.sidebarFilter) { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     val sort: (FileSortField) -> Unit = { setOrder(state.order.select(it)) }
     LaunchedEffect(
         state.selectedAccountId, state.currentFolderId, state.sidebarFilter,
@@ -106,7 +136,8 @@ internal fun BrowserFiles(
             (if (expanded) folders else folders.take(columns)).chunked(columns)
         }
         val rows = remember(entries, perRow) { entries.chunked(perRow) }
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
+        val bottomPadding = if (state.clipboard != null) 96.dp else 28.dp
+        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPadding)) {
             if (folders.isNotEmpty()) {
                 item("folders") {
                     SectionTitle(stringResource(R.string.folders), folders.size) {
@@ -115,24 +146,97 @@ internal fun BrowserFiles(
                     }
                 }
                 items(folderRows, key = { "dir-" + it.first().key }) { row ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { entry ->
-                            Box(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { actions.open(entry.item) }) {
-                                Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                            val isSelected = selectionMode && entry.item.id in state.selectedItemIds
+                            val isFocused = !selectionMode && focusedKey == entry.key
+                            val highlighted = isSelected || isFocused
+                            val isCut = entry.item.id in cutIds
+                            val canSelect = cloud && !entry.shortcut
+                            val shape = RoundedCornerShape(16.dp)
+                            val onLongSelect: (() -> Unit)? = if (canSelect) {
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actions.toggleSelect(entry.item)
+                                }
+                            } else null
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .alpha(if (isCut) 0.55f else 1f)
+                                    .clip(shape)
+                                    .background(if (highlighted) c.primaryContainer.copy(alpha = .68f) else Color.Transparent)
+                                    .then(if (highlighted) Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape) else Modifier)
+                                    .semantics { selected = highlighted }
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (selectionMode) actions.toggleSelect(entry.item)
+                                            else focusedKey = entry.key
+                                        },
+                                        onDoubleClick = if (selectionMode) null else {
+                                            {
+                                                focusedKey = entry.key
+                                                entry.openWith(actions)
+                                            }
+                                        },
+                                        onLongClick = onLongSelect
+                                    )
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
                                     FolderArt(entry.item.name, folderWidth)
-                                    Text(entry.item.name, Modifier.padding(top = 9.dp), style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    val nameModifier = Modifier
+                                        .padding(top = 6.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .then(
+                                            if (selectionMode) Modifier
+                                            else Modifier.combinedClickable(
+                                                onClick = {
+                                                    focusedKey = entry.key
+                                                    entry.openWith(actions)
+                                                },
+                                                onLongClick = onLongSelect
+                                            )
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                    Text(
+                                        entry.item.name,
+                                        nameModifier,
+                                        color = if (highlighted) c.primary else c.onSurface,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     val detail = when (state.folderOrder.rules.first().field) {
                                         FileSortField.MODIFIED -> formatTimestamp(entry.item.modifiedTimeMillis)
                                         FileSortField.SIZE -> entry.sizeLabel
                                         else -> ""
                                     }
-                                    if (detail.isNotEmpty()) Text(detail, color = c.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    if (detail.isNotEmpty()) Text(
+                                        detail, color = c.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall, maxLines = 1
+                                    )
                                 }
-                                Box(Modifier.align(Alignment.TopEnd)) { FileMenu(entry, actions) }
+                                if (!selectionMode) {
+                                    Box(Modifier.align(Alignment.TopEnd)) {
+                                        FileMenu(entry, actions, onOpenMenu = { focusedKey = entry.key })
+                                    }
+                                }
+                                if (selectionMode) {
+                                    SelectionBadge(
+                                        checked = isSelected,
+                                        onToggle = { actions.toggleSelect(entry.item) },
+                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                                    )
+                                } else if (entry.isPinned) {
+                                    Box(Modifier.align(Alignment.TopStart).padding(top = 12.dp, start = 4.dp)) {
+                                        PinMark(stringResource(R.string.pinned))
+                                    }
+                                }
                             }
                         }
                         if (columns > row.size) Spacer(Modifier.weight((columns - row.size).toFloat()))
@@ -193,7 +297,8 @@ internal fun BrowserFiles(
                 }
             }
             if (details && entries.isNotEmpty()) item("head") {
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (selectionMode) Spacer(Modifier.width(44.dp))
                     SortHeader(FileSortField.NAME, state, sort, Modifier.weight(1f))
                     SortHeader(FileSortField.MODIFIED, state, sort, Modifier.width(150.dp))
                     if (wide) SortHeader(FileSortField.TYPE, state, sort, Modifier.width(120.dp))
@@ -206,9 +311,42 @@ internal fun BrowserFiles(
             items(rows, key = { "file-" + it.first().key }) { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { entry ->
+                        val isSelected = selectionMode && entry.item.id in state.selectedItemIds
+                        val isFocused = !selectionMode && focusedKey == entry.key
+                        val isCut = entry.item.id in cutIds
+                        val canSelect = cloud && !entry.shortcut
+                        val focusEntry = { focusedKey = entry.key }
+                        val toggleEntry = { actions.toggleSelect(entry.item) }
                         Box(Modifier.weight(1f)) {
-                            if (mode == FileViewMode.GRID) GridFile(entry, actions)
-                            else FileRow(entry, actions, details, wide, mode == FileViewMode.TILES, width)
+                            if (mode == FileViewMode.GRID) {
+                                GridFile(
+                                    entry = entry,
+                                    focused = isFocused,
+                                    selected = isSelected,
+                                    selectionMode = selectionMode,
+                                    canSelect = canSelect,
+                                    isCut = isCut,
+                                    onFocus = focusEntry,
+                                    onToggleSelect = toggleEntry,
+                                    actions = actions
+                                )
+                            } else {
+                                FileRow(
+                                    entry = entry,
+                                    focused = isFocused,
+                                    selected = isSelected,
+                                    selectionMode = selectionMode,
+                                    canSelect = canSelect,
+                                    isCut = isCut,
+                                    onFocus = focusEntry,
+                                    onToggleSelect = toggleEntry,
+                                    actions = actions,
+                                    details = details,
+                                    wide = wide,
+                                    tile = mode == FileViewMode.TILES,
+                                    width = width
+                                )
+                            }
                         }
                     }
                     repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
@@ -217,6 +355,19 @@ internal fun BrowserFiles(
             }
         }
     }
+}
+
+@Composable
+private fun SelectionBadge(
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Checkbox(
+        checked = checked,
+        onCheckedChange = { onToggle() },
+        modifier = modifier.size(32.dp)
+    )
 }
 
 @Composable
@@ -306,24 +457,100 @@ private val BrowserEntry.sizeLabel: String @Composable get() = when {
     else -> "—"
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileRow(entry: BrowserEntry, actions: FileActions, details: Boolean, wide: Boolean, tile: Boolean, width: Dp) {
+private fun FileRow(
+    entry: BrowserEntry,
+    focused: Boolean,
+    selected: Boolean,
+    selectionMode: Boolean,
+    canSelect: Boolean,
+    isCut: Boolean,
+    onFocus: () -> Unit,
+    onToggleSelect: () -> Unit,
+    actions: FileActions,
+    details: Boolean,
+    wide: Boolean,
+    tile: Boolean,
+    width: Dp
+) {
     val item = entry.item
     val tracked = entry.tracked
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
+    val haptic = LocalHapticFeedback.current
     val date = formatTimestamp(item.modifiedTimeMillis).ifEmpty { "—" }
     val thin = tile || width < 510.dp
-    val card = if (tile) Modifier.padding(vertical = 6.dp).clip(RoundedCornerShape(16.dp)).background(c.surfaceVariant) else Modifier
-    Row(card.fillMaxWidth().heightIn(min = 70.dp).clickable { entry.openWith(actions) }
-        .padding(start = if (tile) 13.dp else 0.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
+    val highlighted = selected || focused
+    val shape = RoundedCornerShape(if (tile) 16.dp else 12.dp)
+    val containerColor = when {
+        highlighted -> c.primaryContainer.copy(alpha = if (tile) .68f else .55f)
+        tile -> c.surfaceVariant
+        else -> Color.Transparent
+    }
+    val onLongSelect: (() -> Unit)? = if (canSelect) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onToggleSelect()
+        }
+    } else null
+    val card = Modifier
+        .padding(vertical = if (tile) 6.dp else 2.dp)
+        .alpha(if (isCut) 0.55f else 1f)
+        .clip(shape)
+        .background(containerColor)
+        .then(if (highlighted) Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape) else Modifier)
+        .semantics { this.selected = highlighted }
+    Row(
+        card.fillMaxWidth().heightIn(min = 70.dp).combinedClickable(
+            onClick = {
+                if (selectionMode) onToggleSelect() else onFocus()
+            },
+            onDoubleClick = if (selectionMode) null else {
+                {
+                    onFocus()
+                    entry.openWith(actions)
+                }
+            },
+            onLongClick = onLongSelect
+        ).padding(start = if (tile) 13.dp else 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (selectionMode) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onToggleSelect() },
+                modifier = Modifier.padding(end = 4.dp)
+            )
+        }
         if (item.isFolder) FolderArt(item.name, 40.dp) else Paper(item.extension, item.mimeType)
         Column(Modifier.weight(1f).padding(horizontal = if (thin) 8.dp else 15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(item.name, Modifier.weight(1f, fill = false), style = t.bodyLarge, fontWeight = FontWeight.Medium,
-                    minLines = if (tile) 2 else 1, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (tracked?.isPinned == true) PinMark()
+                val nameModifier = Modifier
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                        if (selectionMode) Modifier
+                        else Modifier.combinedClickable(
+                            onClick = {
+                                onFocus()
+                                entry.openWith(actions)
+                            },
+                            onLongClick = onLongSelect
+                        )
+                    )
+                    .padding(horizontal = 4.dp, vertical = 3.dp)
+                Text(
+                    item.name,
+                    nameModifier,
+                    color = if (highlighted) c.primary else c.onSurface,
+                    style = t.bodyLarge,
+                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                    minLines = if (tile) 2 else 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (entry.isPinned) PinMark(stringResource(if (item.isFolder) R.string.pinned else R.string.offline))
             }
             if (entry.shortcut && tracked != null) {
                 Text(listOf(tracked.provider.displayName, tracked.remotePathDisplay).filter { it.isNotBlank() }.joinToString(" / "),
@@ -345,29 +572,111 @@ private fun FileRow(entry: BrowserEntry, actions: FileActions, details: Boolean,
             Text(entry.sizeLabel, Modifier.width(100.dp), c.onSurfaceVariant, style = t.bodySmall)
         }
         if (!thin) Box(Modifier.width(144.dp)) { Status(entry, actions) }
-        FileMenu(entry, actions)
+        if (!selectionMode) {
+            FileMenu(entry, actions, onOpenMenu = onFocus)
+        } else {
+            Spacer(Modifier.width(48.dp))
+        }
     }
 }
 
 @Composable
-private fun PinMark() {
-    Icon(Icons.Outlined.PushPin, stringResource(R.string.offline), Modifier.padding(start = 7.dp).size(16.dp).rotate(28f), MaterialTheme.colorScheme.primary)
+private fun PinMark(description: String = stringResource(R.string.offline)) {
+    Icon(Icons.Outlined.PushPin, description, Modifier.padding(start = 7.dp).size(16.dp).rotate(28f), MaterialTheme.colorScheme.primary)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GridFile(entry: BrowserEntry, actions: FileActions) {
-    Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
-        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .66f)).clickable { entry.openWith(actions) }) {
+private fun GridFile(
+    entry: BrowserEntry,
+    focused: Boolean,
+    selected: Boolean,
+    selectionMode: Boolean,
+    canSelect: Boolean,
+    isCut: Boolean,
+    onFocus: () -> Unit,
+    onToggleSelect: () -> Unit,
+    actions: FileActions
+) {
+    val c = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val highlighted = selected || focused
+    val shape = RoundedCornerShape(16.dp)
+    val onLongSelect: (() -> Unit)? = if (canSelect) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onToggleSelect()
+        }
+    } else null
+    Box(
+        Modifier
+            .padding(vertical = 6.dp)
+            .fillMaxWidth()
+            .alpha(if (isCut) 0.55f else 1f)
+            .clip(shape)
+            .background(if (highlighted) c.primaryContainer.copy(alpha = .68f) else c.surfaceVariant.copy(alpha = .66f))
+            .then(if (highlighted) Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape) else Modifier)
+            .semantics { this.selected = highlighted }
+            .combinedClickable(
+                onClick = {
+                    if (selectionMode) onToggleSelect() else onFocus()
+                },
+                onDoubleClick = if (selectionMode) null else {
+                    {
+                        onFocus()
+                        entry.openWith(actions)
+                    }
+                },
+                onLongClick = onLongSelect
+            )
+    ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (entry.item.isFolder) FolderArt(entry.item.name, 80.dp)
             else Paper(entry.item.extension, entry.item.mimeType, large = true)
-            Text(entry.item.name, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center,
-                minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(entry.sizeLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val nameModifier = Modifier
+                .padding(top = 8.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .then(
+                    if (selectionMode) Modifier
+                    else Modifier.combinedClickable(
+                        onClick = {
+                            onFocus()
+                            entry.openWith(actions)
+                        },
+                        onLongClick = onLongSelect
+                    )
+                )
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+            Text(
+                entry.item.name,
+                nameModifier,
+                color = if (highlighted) c.primary else c.onSurface,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                minLines = 2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(entry.sizeLabel, style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
             Status(entry, actions)
         }
-        Box(Modifier.align(Alignment.TopEnd)) { FileMenu(entry, actions) }
-        if (entry.tracked?.isPinned == true) Box(Modifier.padding(top = 16.dp)) { PinMark() }
+        if (!selectionMode) {
+            Box(Modifier.align(Alignment.TopEnd)) {
+                FileMenu(entry, actions, onOpenMenu = onFocus)
+            }
+        }
+        if (selectionMode) {
+            SelectionBadge(
+                checked = selected,
+                onToggle = onToggleSelect,
+                modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+            )
+        } else if (entry.isPinned) {
+            Box(Modifier.padding(top = 16.dp)) {
+                PinMark(stringResource(if (entry.item.isFolder) R.string.pinned else R.string.offline))
+            }
+        }
     }
 }
 
@@ -393,14 +702,14 @@ private fun Status(entry: BrowserEntry, actions: FileActions) {
 }
 
 @Composable
-private fun FileMenu(entry: BrowserEntry, actions: FileActions) {
+private fun FileMenu(entry: BrowserEntry, actions: FileActions, onOpenMenu: (() -> Unit)? = null) {
     val folder = entry.item.isFolder
     var open by remember(entry.key) { mutableStateOf(false) }
     val c = MaterialTheme.colorScheme
     val file = entry.item
     val tracked = entry.tracked
     Box {
-        IconButton({ open = true }) {
+        IconButton({ onOpenMenu?.invoke(); open = true }) {
             Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.more_options), Modifier.size(if (folder) 18.dp else 23.dp),
                 c.onSurfaceVariant.copy(alpha = if (folder) .72f else 1f))
         }
@@ -409,6 +718,11 @@ private fun FileMenu(entry: BrowserEntry, actions: FileActions) {
                 val tint = if (danger) c.error else c.onSurface
                 DropdownMenuItem({ Text(text, color = tint) }, { open = false; run() },
                     leadingIcon = { Icon(icon, null, tint = tint) })
+            }
+            if (folder && !entry.shortcut) {
+                action(if (entry.pinned) stringResource(R.string.unpin) else stringResource(R.string.pin_folder), Icons.Outlined.PushPin) {
+                    actions.pinFolder(file)
+                }
             }
             if (!folder) {
                 action(if (file.isGoogleNativeDoc) stringResource(R.string.open_docs) else stringResource(R.string.open_wps), Icons.AutoMirrored.Outlined.OpenInNew) { entry.openWith(actions) }
@@ -422,6 +736,9 @@ private fun FileMenu(entry: BrowserEntry, actions: FileActions) {
                 else if (tracked != null) action(stringResource(R.string.sync_now), Icons.Outlined.Sync) { actions.sync(tracked) }
             }
             if (!entry.shortcut) {
+                HorizontalDivider()
+                action(stringResource(R.string.move), Icons.Outlined.ContentCut) { actions.cut(file) }
+                action(stringResource(R.string.copy), Icons.Outlined.ContentCopy) { actions.copy(file) }
                 action(stringResource(R.string.share_link), Icons.Outlined.Link) { actions.share(file) }
                 action(stringResource(R.string.rename), Icons.Outlined.DriveFileRenameOutline) { actions.rename(file) }
                 HorizontalDivider()

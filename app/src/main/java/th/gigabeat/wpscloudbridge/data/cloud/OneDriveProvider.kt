@@ -1,7 +1,11 @@
 package th.gigabeat.wpscloudbridge.data.cloud
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -34,6 +38,7 @@ class OneDriveProvider(
     override val type: CloudProviderType = CloudProviderType.ONEDRIVE
 
     private val normalizedBaseUrl: String = baseUrl.trimEnd('/')
+    private val rootFolderIdCache = ConcurrentHashMap<String, String>()
     private val requestJson: Json = Json(from = json) {
         encodeDefaults = true
         explicitNulls = false
@@ -237,7 +242,8 @@ class OneDriveProvider(
         parentFolderId: String?,
         fileName: String,
         mimeType: String,
-        sourceFile: File
+        sourceFile: File,
+        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
         val encodedName = encodePathSegment(fileName)
@@ -252,7 +258,7 @@ class OneDriveProvider(
             val request = Request.Builder()
                 .url("$itemPathPrefix/content")
                 .header("Authorization", "Bearer $token")
-                .put(sourceFile.asRequestBody(mediaType))
+                .put(sourceFile.asProgressRequestBody(mediaType, onProgress))
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
@@ -264,9 +270,45 @@ class OneDriveProvider(
             }
         }
 
-        when (val result = uploadViaSession("$itemPathPrefix/createUploadSession", token, sourceFile)) {
+        when (val result = uploadViaSession("$itemPathPrefix/createUploadSession", token, sourceFile, onProgress)) {
             is UploadResult.Success -> result.updatedItem
             is UploadResult.Conflict -> throw IOException("Upload conflict for new file: ${result.remoteItem.name}")
+            is UploadResult.RetryableError -> throw result.cause
+        }
+    }
+
+    override suspend fun replaceFileContent(
+        accountId: String,
+        fileId: String,
+        mimeType: String,
+        sourceFile: File,
+        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val encodedId = encodePathSegment(fileId)
+        if (sourceFile.length() <= SIMPLE_UPLOAD_MAX_BYTES) {
+            val mediaType = mimeType.ifBlank { DEFAULT_MIME_TYPE }.toMediaType()
+            val request = Request.Builder()
+                .url("$normalizedBaseUrl/me/drive/items/$encodedId/content")
+                .header("Authorization", "Bearer $token")
+                .put(sourceFile.asProgressRequestBody(mediaType, onProgress))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val bodyText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException("OneDrive replaceFileContent failed (HTTP ${response.code}): $bodyText")
+                }
+                return@withContext json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+            }
+        }
+        when (val result = uploadViaSession(
+            "$normalizedBaseUrl/me/drive/items/$encodedId/createUploadSession",
+            token,
+            sourceFile,
+            onProgress
+        )) {
+            is UploadResult.Success -> result.updatedItem
+            is UploadResult.Conflict -> throw IOException("Upload conflict replacing file: ${result.remoteItem.name}")
             is UploadResult.RetryableError -> throw result.cause
         }
     }
@@ -320,6 +362,122 @@ class OneDriveProvider(
         }
     }
 
+    override suspend fun moveItem(
+        accountId: String,
+        fileId: String,
+        targetParentId: String?,
+        currentParentId: String?,
+        newName: String?
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val destParentId = resolveTargetParentId(accountId, targetParentId, token)
+        val payload = requestJson.encodeToString(
+            GraphMoveRequest(
+                parentReference = GraphParentReferenceDto(id = destParentId),
+                name = newName?.takeIf { it.isNotBlank() }
+            )
+        )
+        val request = Request.Builder()
+            .url("$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}")
+            .header("Authorization", "Bearer $token")
+            .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val bodyText = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("OneDrive moveItem failed (HTTP ${response.code}): $bodyText")
+            }
+            json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+        }
+    }
+
+    override suspend fun copyFile(
+        accountId: String,
+        fileId: String,
+        targetParentId: String?,
+        newName: String?
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val destParentId = resolveTargetParentId(accountId, targetParentId, token)
+        val payload = requestJson.encodeToString(
+            GraphCopyRequest(
+                parentReference = GraphParentReferenceDto(id = destParentId),
+                name = newName?.takeIf { it.isNotBlank() }
+            )
+        )
+        val request = Request.Builder()
+            .url("$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}/copy")
+            .header("Authorization", "Bearer $token")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        var monitorUrl: String? = null
+        var immediateItem: CloudItem? = null
+        httpClient.newCall(request).execute().use { response ->
+            val bodyText = response.body?.string().orEmpty()
+            when {
+                response.code == 202 -> {
+                    monitorUrl = response.header("Location")?.takeIf { it.isNotBlank() }
+                        ?: throw IOException("OneDrive copy accepted without monitor Location header")
+                }
+                response.isSuccessful && bodyText.isNotBlank() -> {
+                    immediateItem = json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+                }
+                else -> {
+                    throw IOException("OneDrive copyFile failed (HTTP ${response.code}): $bodyText")
+                }
+            }
+        }
+
+        if (immediateItem != null) return@withContext immediateItem!!
+
+        val pollUrl = monitorUrl!!
+        repeat(COPY_MONITOR_MAX_ATTEMPTS) {
+            coroutineContext.ensureActive()
+            val pollRequest = Request.Builder().url(pollUrl).get().build()
+            val monitor = httpClient.newCall(pollRequest).execute().use { response ->
+                val bodyText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException("OneDrive copy monitor failed (HTTP ${response.code}): $bodyText")
+                }
+                json.decodeFromString<GraphCopyMonitorDto>(bodyText)
+            }
+            when (monitor.status.lowercase(Locale.ROOT)) {
+                "completed" -> {
+                    val createdId = monitor.resourceId?.takeIf { it.isNotBlank() }
+                    return@withContext if (createdId != null) {
+                        getMetadata(accountId, createdId)
+                    } else {
+                        CloudItem(
+                            id = "",
+                            name = newName.orEmpty(),
+                            mimeType = DEFAULT_MIME_TYPE,
+                            isFolder = false,
+                            parentId = destParentId
+                        )
+                    }
+                }
+                "failed" -> {
+                    val reason = monitor.error?.message ?: monitor.error?.code ?: "Unknown error"
+                    throw IOException("OneDrive copy failed: $reason")
+                }
+                else -> delay(COPY_MONITOR_POLL_MS)
+            }
+        }
+        throw IOException("OneDrive copy timed out waiting for completion")
+    }
+
+    private fun resolveTargetParentId(accountId: String, targetParentId: String?, token: String): String {
+        if (!targetParentId.isNullOrBlank()) return targetParentId
+        rootFolderIdCache[accountId]?.let { return it }
+        val root = executeJsonGet<GraphDriveItemDto>("$normalizedBaseUrl/me/drive/root", token)
+        val rootId = root.id.takeIf { it.isNotBlank() }
+            ?: throw IOException("OneDrive root folder ID missing")
+        rootFolderIdCache[accountId] = rootId
+        return rootId
+    }
+
     override suspend fun moveToTrash(accountId: String, fileId: String) {
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
@@ -362,7 +520,8 @@ class OneDriveProvider(
     private fun uploadViaSession(
         createSessionUrl: String,
         token: String,
-        sourceFile: File
+        sourceFile: File,
+        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): UploadResult {
         val uploadUrl = try {
             val sessionBody = requestJson.encodeToString(GraphCreateUploadSessionRequest())
@@ -430,6 +589,7 @@ class OneDriveProvider(
                     }
 
                     offset += read
+                    onProgress(offset, totalSize)
                 }
 
                 val item = finalItem
@@ -535,6 +695,8 @@ class OneDriveProvider(
     companion object {
         const val SIMPLE_UPLOAD_MAX_BYTES: Long = 4L * 1024L * 1024L
         const val UPLOAD_CHUNK_SIZE_BYTES: Int = 327680 * 10 // 3,276,800 bytes (multiple of 320 KiB)
+        private const val COPY_MONITOR_MAX_ATTEMPTS: Int = 180
+        private const val COPY_MONITOR_POLL_MS: Long = 500L
         private const val DOWNLOAD_BUFFER_SIZE: Int = 8 * 1024
         private const val FOLDER_MIME_TYPE = "inode/directory"
         private const val DEFAULT_MIME_TYPE = "application/octet-stream"
