@@ -55,7 +55,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="th.gigabeat.wpscloudbridge"
-                    android:pathPrefix="/oauth2redirect" />
+                    android:sspPrefix="/oauth2redirect/google" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

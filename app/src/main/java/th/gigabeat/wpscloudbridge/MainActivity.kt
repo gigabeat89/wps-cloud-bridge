@@ -20,17 +20,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
@@ -53,6 +57,7 @@ import th.gigabeat.wpscloudbridge.overlay.WpsForegroundAccessibilityService
 import th.gigabeat.wpscloudbridge.ui.browser.BrowserEvent
 import th.gigabeat.wpscloudbridge.ui.browser.CloudBrowserScreen
 import th.gigabeat.wpscloudbridge.ui.browser.CloudBrowserViewModel
+import th.gigabeat.wpscloudbridge.ui.onboarding.AccessOption
 import th.gigabeat.wpscloudbridge.ui.onboarding.OnboardingScreen
 import th.gigabeat.wpscloudbridge.ui.settings.SettingsAndLogsScreen
 import th.gigabeat.wpscloudbridge.ui.settings.SettingsViewModel
@@ -66,10 +71,21 @@ class MainActivity : ComponentActivity() {
         val container = (application as WpsCloudBridgeApplication).container
 
         setContent {
-            WpsCloudBridgeTheme {
+            val settings by container.settingsRepository.settingsFlow.collectAsState(initial = null)
+            val dark = settings?.darkTheme ?: isSystemInDarkTheme()
+            val scope = rememberCoroutineScope()
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            WpsCloudBridgeTheme(dark, toggle = {
+                scope.launch { container.settingsRepository.setDarkTheme(!dark) }
+            }) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.surface
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.surface
                 ) {
                     WpsCloudBridgeRoot(
                         activity = this,
@@ -161,6 +177,21 @@ private fun WpsCloudBridgeRoot(
     val currentSettings = settings ?: return
     val startDestination = if (currentSettings.onboardingCompleted) "browser" else "onboarding"
 
+    val access = listOf(
+        AccessOption("เข้าถึงไฟล์ทั้งหมด", "ดาวน์โหลดและตรวจจับการบันทึกเอกสารใน WPS",
+            Icons.Outlined.FolderOpen, hasAllFiles) { openAllFilesAccessSettings(activity) },
+        AccessOption("แสดงปุ่มลอย", "ดูสถานะซิงก์และสลับไฟล์ขณะใช้ WPS",
+            Icons.Outlined.Layers, hasOverlay) { openOverlaySettings(activity) },
+        AccessOption("บริการช่วยเหลือ", "ตรวจจับเมื่อเข้าและออกจาก WPS เพื่อแสดงหรือซ่อนปุ่มลอยอัตโนมัติ",
+            Icons.Outlined.AccessibilityNew, hasA11y) { openAccessibilitySettings(activity) },
+        AccessOption("การแจ้งเตือน", "รับผลการอัปโหลดและการแจ้งเตือนเมื่อไฟล์มีหลายเวอร์ชัน",
+            Icons.Outlined.NotificationsNone, hasNotif) {
+            if (!hasNotif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else openAppDetailsSettings(activity)
+        }
+    )
+
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -170,21 +201,8 @@ private fun WpsCloudBridgeRoot(
     ) {
         composable("onboarding") {
             OnboardingScreen(
-                hasAllFilesAccess = hasAllFiles,
-                hasOverlayPermission = hasOverlay,
-                hasAccessibilityEnabled = hasA11y,
-                hasNotificationPermission = hasNotif,
-                onRequestAllFilesAccess = { openAllFilesAccessSettings(activity) },
-                onRequestOverlayPermission = { openOverlaySettings(activity) },
-                onOpenAccessibilitySettings = { openAccessibilitySettings(activity) },
-                onRequestNotificationPermission = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        hasNotif = true
-                    }
-                },
-                onOpenBatteryOptimizationSettings = { openAppDetailsSettings(activity) },
+                options = access,
+                battery = { openAppDetailsSettings(activity) },
                 onContinue = {
                     scope.launch {
                         container.settingsRepository.setOnboardingCompleted(true)
@@ -233,8 +251,9 @@ private fun WpsCloudBridgeRoot(
             val settingsState by settingsViewModel.uiState.collectAsState()
             SettingsAndLogsScreen(
                 state = settingsState,
-                isAccessibilityEnabled = hasA11y,
-                hasOverlayPermission = hasOverlay,
+                options = access,
+                battery = { openAppDetailsSettings(activity) },
+                onTheme = { dark -> scope.launch { container.settingsRepository.setDarkTheme(dark) } },
                 onBack = { navController.popBackStack() },
                 onDebounceSecondsChange = settingsViewModel::setDebounceSeconds,
                 onCacheMaxAgeDaysChange = settingsViewModel::setCacheMaxAgeDays,
@@ -243,8 +262,6 @@ private fun WpsCloudBridgeRoot(
                 onRetryUpload = settingsViewModel::retryUpload,
                 onSaveCustomOAuthClientIds = settingsViewModel::saveCustomOAuthClientIds,
                 onResetCustomOAuthClientIds = settingsViewModel::resetCustomOAuthClientIds,
-                onOpenAccessibilitySettings = { openAccessibilitySettings(activity) },
-                onOpenOverlaySettings = { openOverlaySettings(activity) },
                 onCopyText = { label, text ->
                     copyToClipboard(activity, label, text)
                     Toast.makeText(activity, "คัดลอก $label แล้ว", Toast.LENGTH_SHORT).show()

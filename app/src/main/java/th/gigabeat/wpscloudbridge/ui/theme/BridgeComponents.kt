@@ -1,0 +1,70 @@
+package th.gigabeat.wpscloudbridge.ui.theme
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+
+@Composable
+fun BridgeMark(size: Dp = 44.dp) {
+    Image(painterResource(R.drawable.ic_launcher_foreground), null,
+        Modifier.size(size).shadow(4.dp, RoundedCornerShape(26), ambientColor = RoyalBlue, spotColor = RoyalBlue))
+}
+
+@Composable
+fun ProviderIcon(provider: CloudProviderType) {
+    val logo = if (provider == CloudProviderType.ONEDRIVE) R.drawable.ic_onedrive else R.drawable.ic_gdrive
+    Image(painterResource(logo), null, Modifier.size(25.dp))
+}
+
+@Composable
+fun sideGradient(): Brush = Brush.verticalGradient(
+    if (LocalDark.current) listOf(Color(0xFF21242B), Color(0xFF191D25))
+    else listOf(Color(0xFFF6F8FC), Color(0xFFEAF0FA))
+)
+
+@Composable
+fun <T> Segments(
+    options: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    equalWidth: Boolean = true,
+    label: @Composable (T) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier.selectableGroup().background(colors.surfaceVariant, CircleShape).padding(4.dp)) {
+        options.forEach { value ->
+            val active = value == selected
+            val fill = if (LocalDark.current) colors.surfaceContainerHighest else colors.surface
+            Box(
+                (if (equalWidth) Modifier.weight(1f) else Modifier.width(48.dp))
+                    .heightIn(min = 40.dp)
+                    .then(if (active) Modifier.shadow(3.dp, CircleShape).background(fill, CircleShape) else Modifier)
+                    .clip(CircleShape).selectable(active, role = Role.RadioButton) { onSelect(value) },
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalContentColor provides if (active) colors.primary else colors.onSurfaceVariant
+                ) { label(value) }
+            }
+        }
+    }
+}

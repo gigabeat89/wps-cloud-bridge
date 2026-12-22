@@ -1,0 +1,95 @@
+package th.gigabeat.wpscloudbridge.ui.browser
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.*
+import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+
+@Composable
+internal fun FolderArt(name: String, width: Dp) {
+    val symbol = with(Icons.Outlined) {
+        when (name.lowercase()) {
+            "documents", "เอกสาร" -> Description
+            "pictures", "photos", "รูปภาพ" -> Photo
+            "desktop", "เดสก์ท็อป" -> DesktopWindows
+            "business", "projects", "work", "งาน" -> WorkOutline
+            "scans", "scan" -> CropFree
+            "shared", "team", "แชร์" -> People
+            "music", "เพลง" -> MusicNote
+            "downloads", "ดาวน์โหลด" -> FileDownload
+            "videos", "วิดีโอ" -> Videocam
+            "attachments" -> AttachFile
+            "backup" -> CloudQueue
+            else -> null
+        }
+    }
+    Box(Modifier.width(width).aspectRatio(108f / 88), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth(.9f).fillMaxHeight(.48f).offset(y = width * .18f)
+            .shadow(6.dp, RoundedCornerShape(10.dp), ambientColor = Color(0xFF0063B6), spotColor = Color(0xFF0063B6))
+            .background(Color(0xFF45B6FF), RoundedCornerShape(10.dp)))
+        Image(painterResource(R.drawable.ic_directory), null, Modifier.fillMaxSize())
+        if (symbol != null) {
+            Icon(symbol, null, Modifier.size(width * .31f).offset(y = width * .1f), Color(0x990376B4))
+        }
+    }
+}
+
+@Composable
+internal fun Paper(ext: String, mime: String = "", large: Boolean = false) {
+    val tag = when (mime) {
+        CloudItem.GOOGLE_DOC_MIME -> "GDOC"
+        CloudItem.GOOGLE_SHEET_MIME -> "GSHT"
+        CloudItem.GOOGLE_SLIDE_MIME -> "GSLD"
+        else -> ext.uppercase().take(4).ifBlank { "FILE" }
+    }
+    val tint = when (resolveFileTypeLabel(ext, mime, false)) {
+        "Word", "Google Docs" -> Color(0xFF1D70EE)
+        "Excel", "Google Sheets" -> Color(0xFF008A5A)
+        "PowerPoint", "Google Slides" -> Color(0xFFE55619)
+        "PDF" -> Color(0xFFDF333D)
+        else -> Color(0xFF657790)
+    }
+    val factor = if (large) 1.48f else 1f
+    Box(Modifier.size(40.dp * factor, 44.dp * factor)) {
+        Canvas(Modifier.fillMaxSize()) {
+            scale(size.width / 40, pivot = Offset.Zero) {
+                val page = Path().apply {
+                    moveTo(8f, 2f); lineTo(27f, 2f); lineTo(37f, 12f); lineTo(37f, 39f)
+                    quadraticTo(37f, 42f, 34f, 42f); lineTo(8f, 42f)
+                    quadraticTo(5f, 42f, 5f, 39f); lineTo(5f, 5f)
+                    quadraticTo(5f, 2f, 8f, 2f); close()
+                }
+                drawPath(page, Color(0xFFFAFCFF))
+                drawPath(page, Color(0xFFC8D2E0), style = Stroke(1f))
+                drawPath(Path().apply {
+                    moveTo(27f, 2f); lineTo(27f, 12f); lineTo(37f, 12f); close()
+                }, Color(0xFFD8E0EC))
+                for (y in listOf(15f, 19f)) drawLine(tint.copy(.58f), Offset(11f,y), Offset(28f,y), 1.8f)
+            }
+        }
+        Box(Modifier.offset(1.dp * factor, 23.dp * factor).size(34.dp * factor, 16.dp * factor)
+            .background(tint, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
+            Text(tag, color = Color.White, fontSize = (9.5f * factor).sp, lineHeight = (12 * factor).sp,
+                fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}

@@ -3,14 +3,17 @@ package th.gigabeat.wpscloudbridge.ui.browser
 import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.AppContainer
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
@@ -81,8 +84,8 @@ data class BrowserUiState(
     val searchQuery: String = "",
     val typeFilter: FileTypeFilter = FileTypeFilter.ALL,
     val viewMode: FileViewMode = FileViewMode.DETAILS,
-    val sortField: FileSortField = FileSortField.NAME,
-    val sortAscending: Boolean = true,
+    val sortField: FileSortField = FileSortField.MODIFIED,
+    val sortAscending: Boolean = false,
     val isLoading: Boolean = false,
     val isWorking: Boolean = false,
     val workingMessage: String? = null,
@@ -137,12 +140,13 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private val _selectedAccountId = MutableStateFlow<String?>(null)
     private val _sidebarFilter = MutableStateFlow(SidebarFilter.CLOUD_FILES)
     private val _breadcrumbs = MutableStateFlow(listOf(Breadcrumb(null, "หน้าหลัก")))
+    private var listing: Job? = null
     private val _items = MutableStateFlow<List<CloudItem>>(emptyList())
     private val _searchQuery = MutableStateFlow("")
     private val _typeFilter = MutableStateFlow(FileTypeFilter.ALL)
     private val _viewMode = MutableStateFlow(FileViewMode.DETAILS)
-    private val _sortField = MutableStateFlow(FileSortField.NAME)
-    private val _sortAscending = MutableStateFlow(true)
+    private val _sortField = MutableStateFlow(FileSortField.MODIFIED)
+    private val _sortAscending = MutableStateFlow(false)
     private val _isLoading = MutableStateFlow(false)
     private val _isWorking = MutableStateFlow(false)
     private val _workingMessage = MutableStateFlow<String?>(null)
@@ -249,6 +253,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         _selectedAccountId.value = account.id
         _sidebarFilter.value = SidebarFilter.CLOUD_FILES
         _searchQuery.value = ""
+        _typeFilter.value = FileTypeFilter.ALL
         loadFolder(account, null, resetCrumbs = true)
     }
 
@@ -290,17 +295,8 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             loadFolder(account, uiState.value.currentFolderId, resetCrumbs = false)
             return
         }
-        viewModelScope.launch {
-            _isLoading.value = true
-            _errorMessage.value = null
-            try {
-                val results = container.providerFor(account.provider).searchFiles(account.id, q)
-                _items.value = results
-            } catch (e: Exception) {
-                _errorMessage.value = "ค้นหาไม่สำเร็จ: ${e.message}"
-            } finally {
-                _isLoading.value = false
-            }
+        loadListing("ค้นหาไม่สำเร็จ") {
+            container.providerFor(account.provider).searchFiles(account.id, q)
         }
     }
 
@@ -334,16 +330,29 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         if (resetCrumbs) {
             _breadcrumbs.value = listOf(Breadcrumb(null, account.provider.displayName))
         }
-        viewModelScope.launch {
-            _isLoading.value = true
-            _errorMessage.value = null
+        loadListing("โหลดรายการไฟล์ไม่สำเร็จ") {
+            container.providerFor(account.provider).listChildren(account.id, folderId)
+        }
+    }
+
+    // A previous folder or account must never supply actions for the new selection.
+    private fun loadListing(failure: String, load: suspend () -> List<CloudItem>) {
+        listing?.cancel()
+        _isLoading.value = true
+        _items.value = emptyList()
+        _errorMessage.value = null
+        listing = viewModelScope.launch {
             try {
-                val result = container.providerFor(account.provider).listChildren(account.id, folderId)
+                val result = load()
+                ensureActive()
                 _items.value = result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                _errorMessage.value = "โหลดรายการไฟล์ไม่สำเร็จ: ${e.message}"
+                ensureActive()
+                _errorMessage.value = "$failure: ${e.message}"
             } finally {
-                _isLoading.value = false
+                if (isActive) _isLoading.value = false
             }
         }
     }
@@ -378,9 +387,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                     quotaTotalBytes = profile.quotaTotalBytes
                 )
                 container.database.accountDao().upsert(entity)
-                _selectedAccountId.value = finalAccountId
-                _sidebarFilter.value = SidebarFilter.CLOUD_FILES
-                loadFolder(entity, null, resetCrumbs = true)
+                selectAccount(entity)
                 _events.emit(BrowserEvent.Toast("เชื่อมต่อ ${providerType.displayName} (${profile.email}) สำเร็จ"))
             } catch (e: Exception) {
                 _events.emit(BrowserEvent.Toast(e.message ?: "เข้าสู่ระบบไม่สำเร็จ"))

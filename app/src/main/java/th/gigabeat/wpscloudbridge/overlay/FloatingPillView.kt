@@ -2,7 +2,8 @@ package th.gigabeat.wpscloudbridge.overlay
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
+import android.widget.ImageView
+import th.gigabeat.wpscloudbridge.R
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
@@ -23,129 +24,75 @@ import kotlin.math.abs
 @SuppressLint("ViewConstructor")
 class FloatingPillView(
     context: Context,
+    dark: Boolean,
     private val onTap: () -> Unit,
     private val onDragBy: (dx: Int, dy: Int) -> Unit,
     private val onDragEnd: () -> Unit
 ) : LinearLayout(context) {
 
-    private val dotView: View
-    private val spinner: ProgressBar
-    private val iconText: TextView
-    private val labelText: TextView
-
+    private val palette = OverlayStyle(dark)
+    private val dot = View(context)
+    private val spinner = ProgressBar(context)
+    private val label = TextView(context)
     private var minimized = false
-    private var currentStatus: SyncStatus = SyncStatus.SYNCED
-    private var currentLabel: String = "Cloud"
+    private var currentStatus = SyncStatus.SYNCED
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         elevation = dp(8).toFloat()
-        setPadding(dp(12), dp(8), dp(12), dp(8))
-        applyPillBackground(Color.parseColor("#EEFFFFFF"), Color.parseColor("#CBD5E1"))
-
-        dotView = View(context).apply {
-            layoutParams = LayoutParams(dp(9), dp(9)).apply {
-                marginEnd = dp(6)
-            }
-            background = circleDrawable(Color.parseColor("#10B981"))
-        }
-
-        spinner = ProgressBar(context).apply {
-            layoutParams = LayoutParams(dp(14), dp(14)).apply {
-                marginEnd = dp(6)
-            }
-            isIndeterminate = true
-            visibility = View.GONE
-        }
-
-        iconText = TextView(context).apply {
-            text = "☁"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTextColor(Color.parseColor("#2563EB"))
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
-        }
-
-        labelText = TextView(context).apply {
-            text = currentLabel
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        minimumHeight = dp(44)
+        addView(ImageView(context).apply { setImageResource(R.drawable.ic_launcher_foreground) }, dp(28), dp(28))
+        label.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0F172A"))
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(6)
-            }
+            setTextColor(palette.text)
             maxLines = 1
+            maxWidth = dp(104)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, 0, 0)
         }
-
-        addView(dotView)
-        addView(spinner)
-        addView(iconText)
-        addView(labelText)
+        addView(label)
+        addView(dot, LayoutParams(dp(9), dp(9)).apply { marginStart = dp(8) })
+        spinner.indeterminateTintList = android.content.res.ColorStateList.valueOf(palette.blue)
+        addView(spinner, LayoutParams(dp(16), dp(16)).apply { marginStart = dp(8) })
+        updateState(currentStatus, null, 0)
         attachDragAndTapListener()
     }
 
     fun updateState(status: SyncStatus, activeFileName: String?, attentionCount: Int) {
         currentStatus = status
-        when (status) {
-            SyncStatus.SYNCED -> {
-                dotView.visibility = View.VISIBLE
-                spinner.visibility = View.GONE
-                dotView.background = circleDrawable(Color.parseColor("#10B981"))
-                iconText.setTextColor(Color.parseColor("#2563EB"))
-                currentLabel = activeFileName?.take(14)?.let { "$it ✓" } ?: "Synced"
-                applyPillBackground(Color.parseColor("#EEFFFFFF"), Color.parseColor("#CBD5E1"))
-            }
-            SyncStatus.UPLOADING -> {
-                dotView.visibility = View.GONE
-                spinner.visibility = View.VISIBLE
-                iconText.setTextColor(Color.parseColor("#0284C7"))
-                currentLabel = "กำลังซิงค์..."
-                applyPillBackground(Color.parseColor("#F2EFF6FF"), Color.parseColor("#93C5FD"))
-            }
-            SyncStatus.PENDING_UPLOAD -> {
-                dotView.visibility = View.VISIBLE
-                spinner.visibility = View.GONE
-                dotView.background = circleDrawable(Color.parseColor("#64748B"))
-                iconText.setTextColor(Color.parseColor("#475569"))
-                currentLabel = if (attentionCount > 0) "รอซิงค์ ($attentionCount)" else "รอซิงค์"
-                applyPillBackground(Color.parseColor("#EEF1F5F9"), Color.parseColor("#CBD5E1"))
-            }
-            SyncStatus.CONFLICT -> {
-                dotView.visibility = View.VISIBLE
-                spinner.visibility = View.GONE
-                dotView.background = circleDrawable(Color.parseColor("#F59E0B"))
-                iconText.setTextColor(Color.parseColor("#B45309"))
-                currentLabel = "Conflict ⚠"
-                applyPillBackground(Color.parseColor("#FCFEF3C7"), Color.parseColor("#F59E0B"))
-            }
-            SyncStatus.ERROR -> {
-                dotView.visibility = View.VISIBLE
-                spinner.visibility = View.GONE
-                dotView.background = circleDrawable(Color.parseColor("#EF4444"))
-                iconText.setTextColor(Color.parseColor("#B91C1C"))
-                currentLabel = "ซิงค์ไม่สำเร็จ"
-                applyPillBackground(Color.parseColor("#FCFEE2E2"), Color.parseColor("#EF4444"))
-            }
+        val busy = status == SyncStatus.UPLOADING
+        dot.visibility = if (busy) GONE else VISIBLE
+        spinner.visibility = if (busy) VISIBLE else GONE
+        dot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(palette.color(status))
         }
-        labelText.text = currentLabel
-        if (minimized && status != SyncStatus.CONFLICT && status != SyncStatus.UPLOADING) {
-            setMinimized(true)
-        } else {
-            setMinimized(false)
+        label.text = when {
+            status == SyncStatus.SYNCED && activeFileName != null -> activeFileName
+            status == SyncStatus.PENDING_UPLOAD && attentionCount > 0 -> "${status.label} ($attentionCount)"
+            else -> status.label
         }
+        contentDescription = "เปิดแผงซิงก์ · ${status.label}"
+        background = GradientDrawable().apply {
+            cornerRadius = dp(30).toFloat()
+            setColor(if (status == SyncStatus.CONFLICT) palette.warningTint else palette.surface)
+        }
+        setMinimized(minimized)
     }
 
     fun setMinimized(value: Boolean) {
         minimized = value && currentStatus != SyncStatus.CONFLICT && currentStatus != SyncStatus.UPLOADING
-        if (minimized) {
-            labelText.visibility = View.GONE
-            setPadding(dp(9), dp(7), dp(9), dp(7))
-            alpha = 0.58f
-        } else {
-            labelText.visibility = View.VISIBLE
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            alpha = 0.98f
-        }
+        label.visibility = if (minimized) GONE else VISIBLE
+        setPadding(dp(8), dp(8), dp(13), dp(8))
+        alpha = if (minimized) .72f else .99f
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        onTap()
+        return true
     }
 
     private fun attachDragAndTapListener() {
@@ -183,28 +130,14 @@ class FloatingPillView(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragging) {
                         onDragEnd()
-                    } else {
-                        onTap()
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        performClick()
                     }
                     true
                 }
                 else -> false
             }
         }
-    }
-
-    private fun applyPillBackground(fillColor: Int, strokeColor: Int) {
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
-            setColor(fillColor)
-            setStroke(dp(1), strokeColor)
-        }
-    }
-
-    private fun circleDrawable(color: Int): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(color)
     }
 
     private fun dp(value: Int): Int =

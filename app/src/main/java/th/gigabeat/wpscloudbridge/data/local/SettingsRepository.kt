@@ -24,7 +24,8 @@ data class AppSettings(
     val pillYFraction: Int = 45, // 0..100 of screen height
     val pillOnRight: Boolean = true,
     val onboardingCompleted: Boolean = false,
-    val fileViewMode: String = "DETAILS"
+    val fileViewMode: String = "DETAILS",
+    val darkTheme: Boolean? = null
 )
 
 class SettingsRepository(private val context: Context) {
@@ -34,6 +35,7 @@ class SettingsRepository(private val context: Context) {
     private val pillYKey = intPreferencesKey("pill_y_fraction")
     private val pillRightKey = booleanPreferencesKey("pill_on_right")
     private val onboardingKey = booleanPreferencesKey("onboarding_done")
+    private val darkKey = booleanPreferencesKey("dark_theme")
     private val fileViewModeKey = stringPreferencesKey("file_view_mode")
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -44,6 +46,7 @@ class SettingsRepository(private val context: Context) {
             pillYFraction = (prefs[pillYKey] ?: 45).coerceIn(10, 90),
             pillOnRight = prefs[pillRightKey] ?: true,
             onboardingCompleted = prefs[onboardingKey] ?: false,
+            darkTheme = prefs[darkKey],
             fileViewMode = prefs[fileViewModeKey] ?: "DETAILS"
         )
     }
@@ -69,6 +72,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setOnboardingCompleted(done: Boolean) {
         context.settingsDataStore.edit { it[onboardingKey] = done }
+    }
+
+    suspend fun setDarkTheme(dark: Boolean?) {
+        context.settingsDataStore.edit { if (dark == null) it.remove(darkKey) else it[darkKey] = dark }
     }
 
     suspend fun setFileViewMode(mode: String) {

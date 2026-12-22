@@ -40,6 +40,7 @@ class OverlayController(
     private var pillParams: WindowManager.LayoutParams? = null
     private var drawerView: SlideOverDrawerView? = null
 
+    private var dark = false
     private var isShowing = false
     private var lastTracked: List<TrackedFileEntity> = emptyList()
     private var lastLogs: List<SyncLogEntity> = emptyList()
@@ -88,6 +89,8 @@ class OverlayController(
                 onRight = settings.pillOnRight
                 withContext(Dispatchers.Main) {
                     if (isShowing && pillView != null) return@withContext
+                    dark = settings.darkTheme ?: ((context.resources.configuration.uiMode and
+                        android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES)
                     attachPill(screenW, screenH, yFrac, onRight)
                 }
             }
@@ -104,12 +107,13 @@ class OverlayController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = if (onRight) screenW - (130 * context.resources.displayMetrics.density).toInt() - margin else margin
+            x = if (onRight) screenW - (172 * context.resources.displayMetrics.density).toInt() - margin else margin
             y = (screenH * yFraction / 100f).toInt().coerceIn(margin, screenH - margin * 8)
         }
 
         val view = FloatingPillView(
             context = context,
+            dark = dark,
             onTap = {
                 mainHandler.removeCallbacks(minimizeRunnable)
                 pillView?.setMinimized(false)
@@ -158,6 +162,7 @@ class OverlayController(
 
         val drawer = SlideOverDrawerView(
             context = context,
+            dark = dark,
             onClose = { closeDrawer() },
             onOpenApp = {
                 val intent = Intent(context, MainActivity::class.java).apply {
