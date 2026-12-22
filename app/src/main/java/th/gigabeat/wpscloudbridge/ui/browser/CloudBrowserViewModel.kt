@@ -1,0 +1,630 @@
+package th.gigabeat.wpscloudbridge.ui.browser
+
+import android.content.Intent
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import th.gigabeat.wpscloudbridge.AppContainer
+import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
+import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
+import th.gigabeat.wpscloudbridge.domain.model.Breadcrumb
+import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
+import th.gigabeat.wpscloudbridge.domain.model.NewDocumentType
+import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
+
+enum class SidebarFilter {
+    CLOUD_FILES,
+    RECENT_OPENED,
+    PINNED_OFFLINE,
+    PENDING_SYNC
+}
+
+enum class FileTypeFilter(val label: String) {
+    ALL("ทั้งหมด"),
+    WORD("Word"),
+    EXCEL("Excel"),
+    PPT("PPT"),
+    PDF("PDF"),
+    GOOGLE_DOCS("Google Docs")
+}
+
+enum class FileViewMode(val label: String) {
+    LIST("รายการ"),
+    DETAILS("รายละเอียด"),
+    TILES("ไทล์"),
+    GRID("ไอคอน")
+}
+
+enum class FileSortField(val label: String) {
+    NAME("ชื่อ"),
+    MODIFIED("แก้ไขล่าสุด"),
+    TYPE("ประเภท"),
+    SIZE("ขนาด")
+}
+
+fun resolveFileTypeLabel(ext: String, mimeType: String, isFolder: Boolean): String = when {
+    isFolder -> "โฟลเดอร์"
+    mimeType == CloudItem.GOOGLE_DOC_MIME -> "Google Docs"
+    mimeType == CloudItem.GOOGLE_SHEET_MIME -> "Google Sheets"
+    mimeType == CloudItem.GOOGLE_SLIDE_MIME -> "Google Slides"
+    ext in setOf("docx", "doc", "wps", "rtf") -> "Word"
+    ext in setOf("xlsx", "xls", "et", "csv") -> "Excel"
+    ext in setOf("pptx", "ppt", "dps") -> "PowerPoint"
+    ext == "pdf" -> "PDF"
+    ext.isNotBlank() -> ext.uppercase()
+    else -> "ไฟล์"
+}
+
+data class ConflictPrompt(
+    val trackedFile: TrackedFileEntity,
+    val remoteItem: CloudItem? = null
+)
+
+data class BrowserUiState(
+    val accounts: List<AccountEntity> = emptyList(),
+    val selectedAccountId: String? = null,
+    val sidebarFilter: SidebarFilter = SidebarFilter.CLOUD_FILES,
+    val breadcrumbs: List<Breadcrumb> = listOf(Breadcrumb(null, "หน้าหลัก")),
+    val items: List<CloudItem> = emptyList(),
+    val trackedFiles: List<TrackedFileEntity> = emptyList(),
+    val trackedByRemoteId: Map<String, TrackedFileEntity> = emptyMap(),
+    val searchQuery: String = "",
+    val typeFilter: FileTypeFilter = FileTypeFilter.ALL,
+    val viewMode: FileViewMode = FileViewMode.DETAILS,
+    val sortField: FileSortField = FileSortField.NAME,
+    val sortAscending: Boolean = true,
+    val isLoading: Boolean = false,
+    val isWorking: Boolean = false,
+    val workingMessage: String? = null,
+    val errorMessage: String? = null,
+    val conflictPrompt: ConflictPrompt? = null,
+    val attentionCount: Int = 0
+) {
+    val selectedAccount: AccountEntity?
+        get() = accounts.firstOrNull { it.id == selectedAccountId } ?: accounts.firstOrNull()
+
+    val currentFolderId: String?
+        get() = breadcrumbs.lastOrNull()?.id
+
+    val filteredItems: List<CloudItem>
+        get() {
+            val filtered = items.filter { item ->
+                if (item.isFolder) return@filter typeFilter == FileTypeFilter.ALL
+                when (typeFilter) {
+                    FileTypeFilter.ALL -> true
+                    FileTypeFilter.WORD -> item.extension in setOf("docx", "doc", "wps", "rtf")
+                    FileTypeFilter.EXCEL -> item.extension in setOf("xlsx", "xls", "et", "csv")
+                    FileTypeFilter.PPT -> item.extension in setOf("pptx", "ppt", "dps")
+                    FileTypeFilter.PDF -> item.extension == "pdf"
+                    FileTypeFilter.GOOGLE_DOCS -> item.isGoogleNativeDoc
+                }
+            }
+            val itemComparator: Comparator<CloudItem> = when (sortField) {
+                FileSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                FileSortField.MODIFIED -> compareBy<CloudItem> { it.modifiedTimeMillis }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                FileSortField.SIZE -> compareBy<CloudItem> { it.sizeBytes }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                FileSortField.TYPE -> compareBy<CloudItem, String>(String.CASE_INSENSITIVE_ORDER) {
+                    resolveFileTypeLabel(it.extension, it.mimeType, it.isFolder)
+                }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            }
+            val directed = if (sortAscending) itemComparator else itemComparator.reversed()
+            return filtered.sortedWith(
+                compareByDescending<CloudItem> { it.isFolder }.then(directed)
+            )
+        }
+}
+
+sealed class BrowserEvent {
+    data class Toast(val message: String) : BrowserEvent()
+    data class CopyShareLink(val url: String) : BrowserEvent()
+    data class LaunchAuthIntent(val intent: Intent) : BrowserEvent()
+}
+
+class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
+
+    private val _selectedAccountId = MutableStateFlow<String?>(null)
+    private val _sidebarFilter = MutableStateFlow(SidebarFilter.CLOUD_FILES)
+    private val _breadcrumbs = MutableStateFlow(listOf(Breadcrumb(null, "หน้าหลัก")))
+    private val _items = MutableStateFlow<List<CloudItem>>(emptyList())
+    private val _searchQuery = MutableStateFlow("")
+    private val _typeFilter = MutableStateFlow(FileTypeFilter.ALL)
+    private val _viewMode = MutableStateFlow(FileViewMode.DETAILS)
+    private val _sortField = MutableStateFlow(FileSortField.NAME)
+    private val _sortAscending = MutableStateFlow(true)
+    private val _isLoading = MutableStateFlow(false)
+    private val _isWorking = MutableStateFlow(false)
+    private val _workingMessage = MutableStateFlow<String?>(null)
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    private val _conflictPrompt = MutableStateFlow<ConflictPrompt?>(null)
+
+    private val _events = MutableSharedFlow<BrowserEvent>(extraBufferCapacity = 8)
+    val events = _events.asSharedFlow()
+
+    private val baseFlow = combine(
+        container.database.accountDao().observeAll(),
+        container.database.trackedFileDao().observeAll(),
+        _selectedAccountId,
+        _sidebarFilter,
+        _breadcrumbs
+    ) { accounts, tracked, selectedId, filter, crumbs ->
+        Quint(accounts, tracked, selectedId, filter, crumbs)
+    }
+
+    private val filterFlow = combine(
+        _items,
+        _searchQuery,
+        _typeFilter,
+        _isLoading,
+        _errorMessage
+    ) { items, query, type, loading, error ->
+        Quint(items, query, type, loading, error)
+    }
+
+    private val viewPrefsFlow = combine(
+        _viewMode,
+        _sortField,
+        _sortAscending
+    ) { mode, field, asc ->
+        Triple(mode, field, asc)
+    }
+
+    private val workFlow = combine(
+        _isWorking,
+        _workingMessage,
+        _conflictPrompt
+    ) { working, msg, conflict ->
+        Triple(working, msg, conflict)
+    }
+
+    val uiState: StateFlow<BrowserUiState> = combine(baseFlow, filterFlow, viewPrefsFlow, workFlow) { base, filt, viewPrefs, work ->
+        val (accounts, tracked, selectedId, sidebar, crumbs) = base
+        val (items, query, type, loading, error) = filt
+        val (viewMode, sortField, sortAsc) = viewPrefs
+        val (working, msg, conflict) = work
+        val effectiveAccountId = selectedId?.takeIf { id -> accounts.any { it.id == id } }
+            ?: accounts.firstOrNull()?.id
+        val trackedMap = tracked
+            .filter { it.accountId == effectiveAccountId }
+            .associateBy { it.remoteFileId }
+        val attentionCount = tracked.count { it.syncStatus.name != "SYNCED" }
+
+        BrowserUiState(
+            accounts = accounts,
+            selectedAccountId = effectiveAccountId,
+            sidebarFilter = sidebar,
+            breadcrumbs = crumbs,
+            items = items,
+            trackedFiles = tracked,
+            trackedByRemoteId = trackedMap,
+            searchQuery = query,
+            typeFilter = type,
+            viewMode = viewMode,
+            sortField = sortField,
+            sortAscending = sortAsc,
+            isLoading = loading,
+            isWorking = working,
+            workingMessage = msg,
+            errorMessage = error,
+            conflictPrompt = conflict,
+            attentionCount = attentionCount
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = BrowserUiState()
+    )
+
+    init {
+        viewModelScope.launch {
+            container.database.accountDao().observeAll().collect { accounts ->
+                if (accounts.isNotEmpty() && (_selectedAccountId.value == null || accounts.none { it.id == _selectedAccountId.value })) {
+                    val first = accounts.first()
+                    _selectedAccountId.value = first.id
+                    loadFolder(first, null, resetCrumbs = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.settingsFlow.collect { settings ->
+                val parsed = runCatching { FileViewMode.valueOf(settings.fileViewMode) }
+                    .getOrDefault(FileViewMode.DETAILS)
+                _viewMode.value = parsed
+            }
+        }
+    }
+
+    fun selectAccount(account: AccountEntity) {
+        _selectedAccountId.value = account.id
+        _sidebarFilter.value = SidebarFilter.CLOUD_FILES
+        _searchQuery.value = ""
+        loadFolder(account, null, resetCrumbs = true)
+    }
+
+    fun selectSidebarFilter(filter: SidebarFilter) {
+        _sidebarFilter.value = filter
+        if (filter == SidebarFilter.CLOUD_FILES) {
+            refresh()
+        }
+    }
+
+    fun setTypeFilter(filter: FileTypeFilter) {
+        _typeFilter.value = filter
+    }
+
+    fun setViewMode(mode: FileViewMode) {
+        _viewMode.value = mode
+        viewModelScope.launch {
+            container.settingsRepository.setFileViewMode(mode.name)
+        }
+    }
+
+    fun toggleSort(field: FileSortField) {
+        if (_sortField.value == field) {
+            _sortAscending.value = !_sortAscending.value
+        } else {
+            _sortField.value = field
+            _sortAscending.value = field == FileSortField.NAME || field == FileSortField.TYPE
+        }
+    }
+
+    fun onSearchQueryChanged(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun submitSearch() {
+        val account = uiState.value.selectedAccount ?: return
+        val q = _searchQuery.value.trim()
+        if (q.isBlank()) {
+            loadFolder(account, uiState.value.currentFolderId, resetCrumbs = false)
+            return
+        }
+        viewModelScope.launch {
+            _isLoading.value = true
+            _errorMessage.value = null
+            try {
+                val results = container.providerFor(account.provider).searchFiles(account.id, q)
+                _items.value = results
+            } catch (e: Exception) {
+                _errorMessage.value = "ค้นหาไม่สำเร็จ: ${e.message}"
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    fun openFolder(folder: CloudItem) {
+        val account = uiState.value.selectedAccount ?: return
+        _searchQuery.value = ""
+        _breadcrumbs.value = _breadcrumbs.value + Breadcrumb(folder.id, folder.name)
+        loadFolder(account, folder.id, resetCrumbs = false)
+    }
+
+    fun navigateToBreadcrumb(index: Int) {
+        val account = uiState.value.selectedAccount ?: return
+        val current = _breadcrumbs.value
+        if (index < 0 || index >= current.size) return
+        val sliced = current.take(index + 1)
+        _breadcrumbs.value = sliced
+        _searchQuery.value = ""
+        loadFolder(account, sliced.last().id, resetCrumbs = false)
+    }
+
+    fun refresh() {
+        val account = uiState.value.selectedAccount ?: return
+        if (_searchQuery.value.isNotBlank()) {
+            submitSearch()
+        } else {
+            loadFolder(account, uiState.value.currentFolderId, resetCrumbs = false)
+        }
+    }
+
+    private fun loadFolder(account: AccountEntity, folderId: String?, resetCrumbs: Boolean) {
+        if (resetCrumbs) {
+            _breadcrumbs.value = listOf(Breadcrumb(null, account.provider.displayName))
+        }
+        viewModelScope.launch {
+            _isLoading.value = true
+            _errorMessage.value = null
+            try {
+                val result = container.providerFor(account.provider).listChildren(account.id, folderId)
+                _items.value = result
+            } catch (e: Exception) {
+                _errorMessage.value = "โหลดรายการไฟล์ไม่สำเร็จ: ${e.message}"
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    fun startAddAccount(provider: CloudProviderType) {
+        viewModelScope.launch {
+            try {
+                val intent = container.oauthManager.buildAuthIntent(provider)
+                _events.emit(BrowserEvent.LaunchAuthIntent(intent))
+            } catch (e: Exception) {
+                _events.emit(BrowserEvent.Toast(e.message ?: "เริ่มการเข้าสู่ระบบไม่สำเร็จ"))
+            }
+        }
+    }
+
+    fun handleAuthActivityResult(data: Intent?) {
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลังเชื่อมต่อบัญชี..."
+            try {
+                val (providerType, tempKey) = container.oauthManager.handleAuthResult(data)
+                val profile = container.providerFor(providerType).getAccountProfile(tempKey)
+                val finalAccountId = "${providerType.name.lowercase()}_${profile.remoteAccountId}"
+                container.oauthManager.promoteAccountToken(tempKey, finalAccountId)
+                val entity = AccountEntity(
+                    id = finalAccountId,
+                    provider = providerType,
+                    email = profile.email,
+                    displayName = profile.displayName,
+                    avatarUrl = profile.avatarUrl,
+                    quotaUsedBytes = profile.quotaUsedBytes,
+                    quotaTotalBytes = profile.quotaTotalBytes
+                )
+                container.database.accountDao().upsert(entity)
+                _selectedAccountId.value = finalAccountId
+                _sidebarFilter.value = SidebarFilter.CLOUD_FILES
+                loadFolder(entity, null, resetCrumbs = true)
+                _events.emit(BrowserEvent.Toast("เชื่อมต่อ ${providerType.displayName} (${profile.email}) สำเร็จ"))
+            } catch (e: Exception) {
+                _events.emit(BrowserEvent.Toast(e.message ?: "เข้าสู่ระบบไม่สำเร็จ"))
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun removeAccount(account: AccountEntity) {
+        viewModelScope.launch {
+            container.oauthManager.removeAccountToken(account.id)
+            container.database.trackedFileDao().deleteByAccount(account.id)
+            container.database.accountDao().deleteById(account.id)
+            _events.emit(BrowserEvent.Toast("นำบัญชี ${account.email} ออกแล้ว"))
+        }
+    }
+
+    fun onItemClick(item: CloudItem) {
+        if (item.isFolder) {
+            openFolder(item)
+            return
+        }
+        val account = uiState.value.selectedAccount ?: return
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = if (item.isGoogleNativeDoc) "กำลังเปิดใน Google Docs..." else "กำลังเตรียมไฟล์สำหรับ WPS PC..."
+            try {
+                handleOpenOutcome(container.syncCoordinator.openCloudFile(account.id, item))
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun openTrackedFile(tracked: TrackedFileEntity) {
+        val item = CloudItem(
+            id = tracked.remoteFileId,
+            name = tracked.fileName,
+            mimeType = tracked.mimeType,
+            isFolder = false,
+            sizeBytes = tracked.fileSizeBytes,
+            modifiedTimeMillis = tracked.remoteModifiedAt,
+            parentId = tracked.parentRemoteId,
+            pathDisplay = tracked.remotePathDisplay,
+            eTag = tracked.remoteEtag,
+            headRevisionId = tracked.remoteRevisionId,
+            md5Checksum = tracked.remoteMd5
+        )
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลังเปิด ${tracked.fileName}..."
+            try {
+                handleOpenOutcome(container.syncCoordinator.openCloudFile(tracked.accountId, item))
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun exportGoogleDocToWps(item: CloudItem) {
+        val account = uiState.value.selectedAccount ?: return
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลัง Export เป็นไฟล์ Office..."
+            try {
+                handleOpenOutcome(container.syncCoordinator.exportGoogleDocAndOpenInWps(account.id, item))
+                refresh()
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun createNewFile(docType: NewDocumentType, name: String) {
+        val account = uiState.value.selectedAccount ?: return
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลังสร้างไฟล์ใหม่บน Cloud..."
+            try {
+                handleOpenOutcome(
+                    container.syncCoordinator.createNewCloudFile(
+                        accountId = account.id,
+                        parentFolderId = uiState.value.currentFolderId,
+                        docType = docType,
+                        rawName = name
+                    )
+                )
+                refresh()
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun createFolder(folderName: String) {
+        val account = uiState.value.selectedAccount ?: return
+        if (folderName.isBlank()) return
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลังสร้างโฟลเดอร์..."
+            try {
+                container.providerFor(account.provider).createFolder(
+                    accountId = account.id,
+                    parentFolderId = uiState.value.currentFolderId,
+                    folderName = folderName.trim()
+                )
+                refresh()
+                _events.emit(BrowserEvent.Toast("สร้างโฟลเดอร์ \"$folderName\" แล้ว"))
+            } catch (e: Exception) {
+                _events.emit(BrowserEvent.Toast("สร้างโฟลเดอร์ไม่สำเร็จ: ${e.message}"))
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun renameItem(item: CloudItem, newName: String) {
+        val account = uiState.value.selectedAccount ?: return
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลังเปลี่ยนชื่อ..."
+            try {
+                container.providerFor(account.provider).renameItem(account.id, item.id, newName.trim())
+                refresh()
+                _events.emit(BrowserEvent.Toast("เปลี่ยนชื่อสำเร็จ"))
+            } catch (e: Exception) {
+                _events.emit(BrowserEvent.Toast("เปลี่ยนชื่อไม่สำเร็จ: ${e.message}"))
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun moveToTrash(item: CloudItem) {
+        val account = uiState.value.selectedAccount ?: return
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลังย้ายลงถังขยะ..."
+            try {
+                container.providerFor(account.provider).moveToTrash(account.id, item.id)
+                refresh()
+                _events.emit(BrowserEvent.Toast("ย้าย \"${item.name}\" ลงถังขยะแล้ว"))
+            } catch (e: Exception) {
+                _events.emit(BrowserEvent.Toast("ลบไฟล์ไม่สำเร็จ: ${e.message}"))
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun shareItemLink(item: CloudItem) {
+        val account = uiState.value.selectedAccount ?: return
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลังสร้างลิงก์แชร์..."
+            try {
+                val url = container.providerFor(account.provider).createShareLink(account.id, item.id)
+                _events.emit(BrowserEvent.CopyShareLink(url))
+            } catch (e: Exception) {
+                _events.emit(BrowserEvent.Toast("สร้างลิงก์ไม่สำเร็จ: ${e.message}"))
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    fun togglePin(item: CloudItem) {
+        val account = uiState.value.selectedAccount ?: return
+        val localKey = TrackedFileEntity.keyOf(account.id, item.id)
+        viewModelScope.launch {
+            val existing = container.database.trackedFileDao().getByKey(localKey)
+            if (existing == null) {
+                _events.emit(BrowserEvent.Toast("กรุณาเปิดไฟล์นี้หนึ่งครั้งก่อนปักหมุด Offline"))
+            } else {
+                container.syncCoordinator.togglePin(localKey)
+                _events.emit(BrowserEvent.Toast(if (!existing.isPinned) "ปักหมุด Offline แล้ว" else "ยกเลิกปักหมุดแล้ว"))
+            }
+        }
+    }
+
+    fun togglePinTracked(tracked: TrackedFileEntity) {
+        viewModelScope.launch {
+            container.syncCoordinator.togglePin(tracked.localKey)
+        }
+    }
+
+    fun forceSync(tracked: TrackedFileEntity) {
+        container.syncCoordinator.forceSync(tracked.localKey)
+        viewModelScope.launch { _events.emit(BrowserEvent.Toast("เพิ่มเข้าคิวซิงค์แล้ว")) }
+    }
+
+    fun openConflictPrompt(tracked: TrackedFileEntity) {
+        _conflictPrompt.value = ConflictPrompt(tracked)
+    }
+
+    fun dismissConflictPrompt() {
+        _conflictPrompt.value = null
+    }
+
+    fun resolveConflict(choice: ConflictResolutionChoice) {
+        val prompt = _conflictPrompt.value ?: return
+        _conflictPrompt.value = null
+        viewModelScope.launch {
+            _isWorking.value = true
+            _workingMessage.value = "กำลังจัดการ Conflict..."
+            try {
+                val outcome = container.syncCoordinator.resolveConflict(prompt.trackedFile.localKey, choice)
+                _events.emit(BrowserEvent.Toast("จัดการ Conflict เรียบร้อย"))
+                if (outcome is th.gigabeat.wpscloudbridge.sync.ConflictResolver.ResolutionOutcome.Failed) {
+                    _events.emit(BrowserEvent.Toast(outcome.message))
+                }
+                refresh()
+            } finally {
+                _isWorking.value = false
+                _workingMessage.value = null
+            }
+        }
+    }
+
+    private suspend fun handleOpenOutcome(outcome: SyncCoordinator.OpenOutcome) {
+        when (outcome) {
+            is SyncCoordinator.OpenOutcome.OpenedInWps -> {
+                _events.emit(BrowserEvent.Toast("เปิดใน WPS PC แล้ว (${outcome.mode})"))
+            }
+            is SyncCoordinator.OpenOutcome.OpenedGoogleDoc -> Unit
+            is SyncCoordinator.OpenOutcome.NeedsConflictResolution -> {
+                _conflictPrompt.value = ConflictPrompt(outcome.trackedFile, outcome.remoteItem)
+            }
+            is SyncCoordinator.OpenOutcome.Error -> {
+                _events.emit(BrowserEvent.Toast(outcome.message))
+            }
+        }
+    }
+}
+
+private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)

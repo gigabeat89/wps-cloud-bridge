@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">WPS Cloud Bridge</string>
+    <string name="accessibility_service_label">WPS Cloud Bridge Detector</string>
+    <string name="accessibility_service_description">ตรวจจับเมื่อเปิดใช้งาน WPS Office PC (com.huawei.hsl) เพื่อแสดงปุ่ม Cloud Pill และซ่อนอัตโนมัติเมื่อสลับไปแอปอื่น โดยไม่อ่านเนื้อหาหน้าจอหรือการพิมพ์</string>
+    <string name="sync_notification_channel_name">Cloud Sync</string>
+    <string name="sync_notification_channel_desc">แสดงสถานะการอัปโหลดและซิงค์เอกสารขึ้น Cloud</string>
+</resources>

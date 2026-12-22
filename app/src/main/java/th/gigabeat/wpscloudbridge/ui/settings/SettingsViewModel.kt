@@ -1,0 +1,117 @@
+package th.gigabeat.wpscloudbridge.ui.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import th.gigabeat.wpscloudbridge.AppContainer
+import th.gigabeat.wpscloudbridge.data.auth.OAuthClientConfig
+import th.gigabeat.wpscloudbridge.data.local.AppSettings
+import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+import th.gigabeat.wpscloudbridge.data.local.db.SyncLogEntity
+import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
+
+data class SettingsUiState(
+    val settings: AppSettings = AppSettings(),
+    val oauthConfig: OAuthClientConfig? = null,
+    val cacheSizeBytes: Long = 0L,
+    val logs: List<SyncLogEntity> = emptyList(),
+    val pendingQueue: List<TrackedFileEntity> = emptyList()
+)
+
+class SettingsViewModel(private val container: AppContainer) : ViewModel() {
+
+    private val _cacheSizeBytes = MutableStateFlow(0L)
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toastEvents = _toastEvents.asSharedFlow()
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        container.settingsRepository.settingsFlow,
+        container.oauthConfigRepository.configFlow,
+        _cacheSizeBytes,
+        container.database.syncLogDao().observeRecent(100),
+        container.database.trackedFileDao().observeAttentionNeeded()
+    ) { settings, oauth, cacheBytes, logs, pending ->
+        SettingsUiState(
+            settings = settings,
+            oauthConfig = oauth,
+            cacheSizeBytes = cacheBytes,
+            logs = logs,
+            pendingQueue = pending
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = SettingsUiState()
+    )
+
+    init {
+        refreshCacheSize()
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            val size = withContext(Dispatchers.IO) {
+                container.cacheManager.calculateCacheSizeBytes()
+            }
+            _cacheSizeBytes.value = size
+        }
+    }
+
+    fun setDebounceSeconds(seconds: Float) {
+        viewModelScope.launch {
+            val ms = (seconds * 1000f).toLong().coerceIn(1000L, 5000L)
+            container.settingsRepository.setDebounceMillis(ms)
+        }
+    }
+
+    fun setCacheMaxAgeDays(days: Int) {
+        viewModelScope.launch {
+            container.settingsRepository.setCacheMaxAgeDays(days)
+        }
+    }
+
+    fun setCacheMaxSizeMb(mb: Int) {
+        viewModelScope.launch {
+            container.settingsRepository.setCacheMaxSizeMb(mb)
+        }
+    }
+
+    fun clearCacheNow() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                container.cacheManager.clearEvictableCache()
+            }
+            refreshCacheSize()
+            _toastEvents.emit("ล้างแคชไฟล์ที่ Sync แล้ว $count ไฟล์")
+        }
+    }
+
+    fun retryUpload(tracked: TrackedFileEntity) {
+        container.syncCoordinator.forceSync(tracked.localKey)
+        viewModelScope.launch { _toastEvents.emit("ส่งเข้าคิวซิงค์ใหม่แล้ว") }
+    }
+
+    fun saveCustomOAuthClientIds(googleClientId: String, oneDriveClientId: String) {
+        viewModelScope.launch {
+            container.oauthConfigRepository.setCustomClientId(CloudProviderType.GOOGLE_DRIVE, googleClientId)
+            container.oauthConfigRepository.setCustomClientId(CloudProviderType.ONEDRIVE, oneDriveClientId)
+            _toastEvents.emit("บันทึก OAuth Client ID แล้ว")
+        }
+    }
+
+    fun resetCustomOAuthClientIds() {
+        viewModelScope.launch {
+            container.oauthConfigRepository.resetCustomClientIds()
+            _toastEvents.emit("รีเซ็ตเป็นค่าเริ่มต้นเรียบร้อย")
+        }
+    }
+}

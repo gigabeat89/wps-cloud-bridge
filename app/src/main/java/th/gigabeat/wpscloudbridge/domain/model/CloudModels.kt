@@ -1,0 +1,142 @@
+package th.gigabeat.wpscloudbridge.domain.model
+
+import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+
+data class CloudAccountProfile(
+    val remoteAccountId: String,
+    val email: String,
+    val displayName: String,
+    val avatarUrl: String? = null,
+    val quotaUsedBytes: Long = 0L,
+    val quotaTotalBytes: Long = 0L
+)
+
+data class CloudItem(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val isFolder: Boolean,
+    val sizeBytes: Long = 0L,
+    val modifiedTimeMillis: Long = 0L,
+    val parentId: String? = null,
+    val pathDisplay: String = "",
+    val eTag: String? = null,
+    val headRevisionId: String? = null,
+    val md5Checksum: String? = null,
+    val webViewLink: String? = null,
+    val isTrashed: Boolean = false
+) {
+    val extension: String
+        get() = name.substringAfterLast('.', "").lowercase()
+
+    val isGoogleNativeDoc: Boolean
+        get() = mimeType == GOOGLE_DOC_MIME ||
+            mimeType == GOOGLE_SHEET_MIME ||
+            mimeType == GOOGLE_SLIDE_MIME
+
+    val isSupportedOfficeOrPdf: Boolean
+        get() = !isFolder && (extension in SUPPORTED_OFFICE_EXTENSIONS || mimeType in SUPPORTED_OFFICE_MIMES)
+
+    val exportTarget: ExportTarget?
+        get() = when (mimeType) {
+            GOOGLE_DOC_MIME -> ExportTarget(
+                mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                extension = "docx"
+            )
+            GOOGLE_SHEET_MIME -> ExportTarget(
+                mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                extension = "xlsx"
+            )
+            GOOGLE_SLIDE_MIME -> ExportTarget(
+                mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                extension = "pptx"
+            )
+            else -> null
+        }
+
+    companion object {
+        const val GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
+        const val GOOGLE_SHEET_MIME = "application/vnd.google-apps.spreadsheet"
+        const val GOOGLE_SLIDE_MIME = "application/vnd.google-apps.presentation"
+        const val GOOGLE_FOLDER_MIME = "application/vnd.google-apps.folder"
+
+        val SUPPORTED_OFFICE_EXTENSIONS = setOf(
+            "docx", "doc", "xlsx", "xls", "pptx", "ppt",
+            "pdf", "wps", "et", "dps", "csv", "txt"
+        )
+
+        val SUPPORTED_OFFICE_MIMES = setOf(
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.openxmlformats-officedocument.presentationml.template",
+            "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+            "application/pdf",
+            "application/wps",
+            "application/et",
+            "application/dps",
+            "text/csv",
+            "text/plain"
+        )
+    }
+}
+
+data class ExportTarget(
+    val mimeType: String,
+    val extension: String
+)
+
+enum class NewDocumentType(
+    val label: String,
+    val extension: String,
+    val mimeType: String,
+    val fallbackAssetName: String
+) {
+    WORD(
+        label = "Word (.docx)",
+        extension = "docx",
+        mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        fallbackAssetName = "templates/blank.docx"
+    ),
+    EXCEL(
+        label = "Excel (.xlsx)",
+        extension = "xlsx",
+        mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        fallbackAssetName = "templates/blank.xlsx"
+    ),
+    POWERPOINT(
+        label = "PowerPoint (.pptx)",
+        extension = "pptx",
+        mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        fallbackAssetName = "templates/blank.pptx"
+    )
+}
+
+enum class ConflictResolutionChoice {
+    SAFE_COPY,
+    OVERWRITE_CLOUD,
+    DOWNLOAD_REMOTE
+}
+
+sealed class UploadResult {
+    data class Success(val updatedItem: CloudItem) : UploadResult()
+    data class Conflict(val remoteItem: CloudItem) : UploadResult()
+    data class RetryableError(val cause: Throwable, val message: String = cause.message ?: "Upload failed") : UploadResult()
+}
+
+data class Breadcrumb(
+    val id: String?,
+    val name: String
+)
+
+data class AccountSummary(
+    val id: String,
+    val provider: CloudProviderType,
+    val email: String,
+    val displayName: String
+)

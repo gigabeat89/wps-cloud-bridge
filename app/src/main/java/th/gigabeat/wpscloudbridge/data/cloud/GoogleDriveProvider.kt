@@ -1,0 +1,477 @@
+package th.gigabeat.wpscloudbridge.data.cloud
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
+import th.gigabeat.wpscloudbridge.domain.cloud.CloudProvider
+import th.gigabeat.wpscloudbridge.domain.model.CloudAccountProfile
+import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+import th.gigabeat.wpscloudbridge.domain.model.UploadResult
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.time.Instant
+
+class GoogleDriveApiException(
+    val code: Int,
+    override val message: String
+) : IOException("Google Drive API error ($code): $message")
+
+class GoogleDriveProvider(
+    private val httpClient: OkHttpClient,
+    private val accessTokenProvider: suspend (accountId: String) -> String,
+    private val baseUrl: String = "https://www.googleapis.com/drive/v3",
+    private val uploadBaseUrl: String = "https://www.googleapis.com/upload/drive/v3",
+    private val json: Json = Json { ignoreUnknownKeys = true }
+) : CloudProvider {
+
+    override val type: CloudProviderType = CloudProviderType.GOOGLE_DRIVE
+
+    override suspend fun getAccountProfile(accountId: String): CloudAccountProfile =
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            val url = "${baseUrl.trimEnd('/')}/about".toHttpUrl().newBuilder()
+                .addQueryParameter("fields", "user,storageQuota")
+                .build()
+
+            val request = newAuthorizedRequest(token, url).get().build()
+            val body = executeForBodyString(request)
+            val response = json.decodeFromString<DriveAboutResponse>(body)
+            val user = response.user
+            val quota = response.storageQuota
+            val email = user?.emailAddress.orEmpty()
+
+            CloudAccountProfile(
+                remoteAccountId = email.takeIf { it.isNotBlank() } ?: user?.permissionId.orEmpty(),
+                email = email,
+                displayName = user?.displayName?.takeIf { it.isNotBlank() } ?: email,
+                avatarUrl = user?.photoLink,
+                quotaUsedBytes = quota?.usage?.toLongOrNull() ?: 0L,
+                quotaTotalBytes = quota?.limit?.toLongOrNull() ?: 0L
+            )
+        }
+
+    override suspend fun listChildren(accountId: String, folderId: String?): List<CloudItem> =
+        withContext(Dispatchers.IO) {
+            val targetFolder = folderId ?: "root"
+            val query = "'${escapeDriveQuery(targetFolder)}' in parents and trashed = false"
+            listFilesByQuery(accountId, query)
+        }
+
+    override suspend fun searchFiles(accountId: String, query: String): List<CloudItem> =
+        withContext(Dispatchers.IO) {
+            val driveQuery = "name contains '${escapeDriveQuery(query)}' and trashed = false"
+            listFilesByQuery(accountId, driveQuery)
+        }
+
+    override suspend fun getMetadata(accountId: String, fileId: String): CloudItem =
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+                .addPathSegment(fileId)
+                .addQueryParameter("fields", FILE_FIELDS)
+                .addQueryParameter("supportsAllDrives", "true")
+                .build()
+
+            val request = newAuthorizedRequest(token, url).get().build()
+            val body = executeForBodyString(request)
+            json.decodeFromString<DriveFileDto>(body).toCloudItem()
+        }
+
+    override suspend fun downloadFile(
+        accountId: String,
+        fileId: String,
+        destFile: File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addQueryParameter("alt", "media")
+            .addQueryParameter("supportsAllDrives", "true")
+            .build()
+
+        val request = newAuthorizedRequest(token, url).get().build()
+        httpClient.newCall(request).execute().use { response ->
+            ensureSuccessful(response)
+            streamResponseToFile(response, destFile, onProgress)
+        }
+        getMetadata(accountId, fileId)
+    }
+
+    override suspend fun uploadUpdate(
+        accountId: String,
+        item: TrackedFileEntity,
+        sourceFile: File,
+        forceOverwrite: Boolean
+    ): UploadResult = withContext(Dispatchers.IO) {
+        try {
+            if (!forceOverwrite) {
+                val remote = getMetadata(accountId, item.remoteFileId)
+                if (hasConflict(remote, item)) {
+                    return@withContext UploadResult.Conflict(remote)
+                }
+            }
+
+            val token = accessTokenProvider(accountId)
+            val sessionUrl = "${uploadBaseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+                .addPathSegment(item.remoteFileId)
+                .addQueryParameter("uploadType", "resumable")
+                .addQueryParameter("fields", FILE_FIELDS)
+                .addQueryParameter("supportsAllDrives", "true")
+                .build()
+
+            val contentType = item.mimeType.ifBlank { DEFAULT_OCTET_STREAM }
+            val initRequest = newAuthorizedRequest(token, sessionUrl)
+                .header("X-Upload-Content-Type", contentType)
+                .header("X-Upload-Content-Length", sourceFile.length().toString())
+                .patch("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            val uploadLocation = httpClient.newCall(initRequest).execute().use { response ->
+                ensureSuccessful(response)
+                response.header("Location")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("Missing Location header for Google Drive resumable upload")
+            }
+
+            val fileMediaType = contentType.toMediaTypeOrNull() ?: OCTET_STREAM_MEDIA_TYPE
+            val putRequest = newAuthorizedRequest(token, uploadLocation)
+                .put(sourceFile.asRequestBody(fileMediaType))
+                .build()
+
+            val updatedBody = executeForBodyString(putRequest)
+            val updated = json.decodeFromString<DriveFileDto>(updatedBody).toCloudItem()
+            UploadResult.Success(updated)
+        } catch (e: GoogleDriveApiException) {
+            if (e.code == 429 || e.code in 500..599) {
+                UploadResult.RetryableError(e, e.message)
+            } else {
+                throw e
+            }
+        } catch (e: IOException) {
+            UploadResult.RetryableError(e, e.message ?: "Upload failed")
+        }
+    }
+
+    override suspend fun uploadNewFile(
+        accountId: String,
+        parentFolderId: String?,
+        fileName: String,
+        mimeType: String,
+        sourceFile: File
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val sessionUrl = "${uploadBaseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addQueryParameter("uploadType", "resumable")
+            .addQueryParameter("fields", FILE_FIELDS)
+            .addQueryParameter("supportsAllDrives", "true")
+            .build()
+
+        val parents = when (parentFolderId) {
+            null -> listOf("root")
+            "" -> null
+            else -> listOf(parentFolderId)
+        }
+        val metadataJson = json.encodeToString(
+            DriveCreateFileMetadataRequest(
+                name = fileName,
+                mimeType = mimeType,
+                parents = parents
+            )
+        )
+
+        val contentType = mimeType.ifBlank { DEFAULT_OCTET_STREAM }
+        val initRequest = newAuthorizedRequest(token, sessionUrl)
+            .header("X-Upload-Content-Type", contentType)
+            .header("X-Upload-Content-Length", sourceFile.length().toString())
+            .post(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val uploadLocation = httpClient.newCall(initRequest).execute().use { response ->
+            ensureSuccessful(response)
+            response.header("Location")
+                ?.takeIf { it.isNotBlank() }
+                ?: throw IOException("Missing Location header for Google Drive resumable upload")
+        }
+
+        val fileMediaType = contentType.toMediaTypeOrNull() ?: OCTET_STREAM_MEDIA_TYPE
+        val putRequest = newAuthorizedRequest(token, uploadLocation)
+            .put(sourceFile.asRequestBody(fileMediaType))
+            .build()
+
+        val body = executeForBodyString(putRequest)
+        json.decodeFromString<DriveFileDto>(body).toCloudItem()
+    }
+
+    override suspend fun createFolder(
+        accountId: String,
+        parentFolderId: String?,
+        folderName: String
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addQueryParameter("fields", FILE_FIELDS)
+            .addQueryParameter("supportsAllDrives", "true")
+            .build()
+
+        val payload = json.encodeToString(
+            DriveCreateFileMetadataRequest(
+                name = folderName,
+                mimeType = CloudItem.GOOGLE_FOLDER_MIME,
+                parents = listOf(parentFolderId ?: "root")
+            )
+        )
+        val request = newAuthorizedRequest(token, url)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val body = executeForBodyString(request)
+        json.decodeFromString<DriveFileDto>(body).toCloudItem()
+    }
+
+    override suspend fun renameItem(
+        accountId: String,
+        fileId: String,
+        newName: String
+    ): CloudItem = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addQueryParameter("fields", FILE_FIELDS)
+            .addQueryParameter("supportsAllDrives", "true")
+            .build()
+
+        val payload = json.encodeToString(DriveRenameRequest(name = newName))
+        val request = newAuthorizedRequest(token, url)
+            .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val body = executeForBodyString(request)
+        json.decodeFromString<DriveFileDto>(body).toCloudItem()
+    }
+
+    override suspend fun moveToTrash(accountId: String, fileId: String) =
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+                .addPathSegment(fileId)
+                .addQueryParameter("supportsAllDrives", "true")
+                .build()
+
+            val payload = json.encodeToString(DriveTrashRequest(trashed = true))
+            val request = newAuthorizedRequest(token, url)
+                .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                ensureSuccessful(response)
+            }
+        }
+
+    override suspend fun createShareLink(accountId: String, fileId: String): String =
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+                .addPathSegment(fileId)
+                .addPathSegment("permissions")
+                .addQueryParameter("supportsAllDrives", "true")
+                .build()
+
+            val payload = json.encodeToString(
+                DrivePermissionRequest(type = "anyone", role = "reader")
+            )
+            val request = newAuthorizedRequest(token, url)
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                ensureSuccessful(response)
+            }
+
+            val metadata = getMetadata(accountId, fileId)
+            metadata.webViewLink?.takeIf { it.isNotBlank() }
+                ?: "https://drive.google.com/file/d/$fileId/view"
+        }
+
+    override suspend fun exportGoogleDocToOffice(
+        accountId: String,
+        fileId: String,
+        targetMimeType: String,
+        destFile: File
+    ): Long = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addPathSegment("export")
+            .addQueryParameter("mimeType", targetMimeType)
+            .build()
+
+        val request = newAuthorizedRequest(token, url).get().build()
+        httpClient.newCall(request).execute().use { response ->
+            ensureSuccessful(response)
+            streamResponseToFile(response, destFile) { _, _ -> }
+        }
+    }
+
+    private suspend fun listFilesByQuery(accountId: String, query: String): List<CloudItem> {
+        val token = accessTokenProvider(accountId)
+        val items = mutableListOf<CloudItem>()
+        var pageToken: String? = null
+
+        do {
+            val urlBuilder = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query)
+                .addQueryParameter("fields", "nextPageToken,files($FILE_FIELDS)")
+                .addQueryParameter("pageSize", PAGE_SIZE.toString())
+                .addQueryParameter("supportsAllDrives", "true")
+                .addQueryParameter("includeItemsFromAllDrives", "true")
+            if (!pageToken.isNullOrBlank()) {
+                urlBuilder.addQueryParameter("pageToken", pageToken)
+            }
+
+            val request = newAuthorizedRequest(token, urlBuilder.build()).get().build()
+            val body = executeForBodyString(request)
+            val page = json.decodeFromString<DriveFileListResponse>(body)
+            items.addAll(page.files.map { it.toCloudItem() })
+            pageToken = page.nextPageToken
+        } while (!pageToken.isNullOrBlank())
+
+        return items.sortedWith(
+            compareBy<CloudItem> { !it.isFolder }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        )
+    }
+
+    private fun hasConflict(remote: CloudItem, local: TrackedFileEntity): Boolean {
+        val hasRevisionPair = remote.headRevisionId != null && local.remoteRevisionId != null
+        val hasMd5Pair = remote.md5Checksum != null && local.remoteMd5 != null
+        if (hasRevisionPair && remote.headRevisionId != local.remoteRevisionId) {
+            return true
+        }
+        if (hasMd5Pair && remote.md5Checksum != local.remoteMd5) {
+            return true
+        }
+        if (!hasRevisionPair && !hasMd5Pair &&
+            local.remoteModifiedAt > 0L &&
+            remote.modifiedTimeMillis > local.remoteModifiedAt
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun newAuthorizedRequest(token: String, url: HttpUrl): Request.Builder =
+        Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+
+    private fun newAuthorizedRequest(token: String, url: String): Request.Builder =
+        Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+
+    private fun executeForBodyString(request: Request): String =
+        httpClient.newCall(request).execute().use { response ->
+            ensureSuccessful(response)
+            response.body?.string().orEmpty()
+        }
+
+    private fun ensureSuccessful(response: Response) {
+        if (!response.isSuccessful) {
+            val errorBody = response.body?.string().orEmpty()
+            val detail = errorBody.ifBlank { response.message }
+            throw GoogleDriveApiException(response.code, detail)
+        }
+    }
+
+    private fun streamResponseToFile(
+        response: Response,
+        destFile: File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
+    ): Long {
+        val body = response.body ?: throw IOException("Empty response body from Google Drive")
+        val parentDir = destFile.parentFile
+        if (parentDir != null && !parentDir.exists()) {
+            parentDir.mkdirs()
+        }
+        val tempFile = File(parentDir ?: File("."), "${destFile.name}.tmp")
+        val totalBytes = body.contentLength()
+        var bytesRead = 0L
+
+        try {
+            body.byteStream().use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        bytesRead += read
+                        onProgress(bytesRead, totalBytes)
+                    }
+                    output.flush()
+                }
+            }
+            if (destFile.exists()) {
+                destFile.delete()
+            }
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+            return bytesRead
+        } catch (t: Throwable) {
+            tempFile.delete()
+            throw t
+        }
+    }
+
+    private fun DriveFileDto.toCloudItem(): CloudItem = CloudItem(
+        id = id,
+        name = name,
+        mimeType = mimeType,
+        isFolder = mimeType == CloudItem.GOOGLE_FOLDER_MIME,
+        sizeBytes = size?.toLongOrNull() ?: 0L,
+        modifiedTimeMillis = parseModifiedTime(modifiedTime),
+        parentId = parents?.firstOrNull(),
+        headRevisionId = headRevisionId,
+        md5Checksum = md5Checksum,
+        webViewLink = webViewLink,
+        isTrashed = trashed
+    )
+
+    private fun parseModifiedTime(value: String?): Long {
+        if (value.isNullOrBlank()) return 0L
+        return try {
+            Instant.parse(value).toEpochMilli()
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    companion object {
+        const val FILE_FIELDS =
+            "id,name,mimeType,size,modifiedTime,parents,headRevisionId,md5Checksum,webViewLink,trashed"
+        private const val PAGE_SIZE = 200
+        private const val DEFAULT_OCTET_STREAM = "application/octet-stream"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_STREAM_MEDIA_TYPE = DEFAULT_OCTET_STREAM.toMediaType()
+
+        fun escapeDriveQuery(raw: String): String =
+            raw.replace("\\", "\\\\").replace("'", "\\'")
+    }
+}

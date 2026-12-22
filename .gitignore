@@ -1,0 +1,20 @@
+# Local & sensitive files (NEVER commit)
+local.properties
+keystore/
+*.keystore
+*.jks
+*.p12
+
+# Gradle & build artifacts
+.gradle/
+build/
+app/build/
+.kotlin/
+captures/
+*.apk
+*.aab
+
+# IDE
+.idea/
+*.iml
+.DS_Store
