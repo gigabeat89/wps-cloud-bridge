@@ -14,6 +14,8 @@ import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
 import net.openid.appauth.TokenResponse
+import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -37,7 +39,7 @@ class OAuthManager(
         if (clientId.isBlank()) {
             val name = provider.displayName
             throw IllegalStateException(
-                "ยังไม่ได้ตั้งค่า $name Client ID — กรุณาใส่ Custom Client ID ในหน้า Settings ก่อนเชื่อมต่อบัญชี"
+                appContext.appString(R.string.missing_client_id, name)
             )
         }
         val serviceConfig = serviceConfigurationFor(provider)
@@ -91,20 +93,20 @@ class OAuthManager(
 
     suspend fun handleAuthResult(intent: Intent?): Pair<CloudProviderType, String> {
         val provider = pendingProvider
-            ?: throw IllegalStateException("ไม่พบสถานะการเข้าสู่ระบบที่กำลังดำเนินการ")
+            ?: throw IllegalStateException(appContext.appString(R.string.missing_login))
         pendingProvider = null
 
         if (intent == null) {
-            throw IllegalStateException("ยกเลิกการเข้าสู่ระบบ")
+            throw IllegalStateException(appContext.appString(R.string.login_cancelled))
         }
 
         val response = AuthorizationResponse.fromIntent(intent)
         val exception = AuthorizationException.fromIntent(intent)
         if (exception != null) {
-            throw IOException("เข้าสู่ระบบ ${provider.displayName} ไม่สำเร็จ: ${exception.errorDescription ?: exception.message}", exception)
+            throw IOException(appContext.appString(R.string.login_error, provider.displayName, (exception.errorDescription ?: exception.message).orEmpty()), exception)
         }
         if (response == null) {
-            throw IllegalStateException("ไม่ได้รับข้อมูลยืนยันตัวตนจาก ${provider.displayName}")
+            throw IllegalStateException(appContext.appString(R.string.missing_auth, provider.displayName))
         }
 
         val authState = AuthState(response, null)
@@ -131,15 +133,15 @@ class OAuthManager(
         val mutex = refreshMutexes.getOrPut(accountId) { Mutex() }
         return mutex.withLock {
             val raw = tokenStore.readAuthStateJson(accountId)
-                ?: throw IOException("ไม่พบ Token ของบัญชีนี้ กรุณาเข้าสู่ระบบใหม่")
+                ?: throw IOException(appContext.appString(R.string.missing_token))
             val authState = AuthState.jsonDeserialize(raw)
             val token = suspendCancellableCoroutine<String> { cont ->
                 authState.performActionWithFreshTokens(authService) { accessToken, _, ex ->
                     if (!cont.isActive) return@performActionWithFreshTokens
                     if (ex != null) {
-                        cont.resumeWithException(IOException("ต่ออายุ Token ไม่สำเร็จ: ${ex.errorDescription ?: ex.message}", ex))
+                        cont.resumeWithException(IOException(appContext.appString(R.string.refresh_token_error, (ex.errorDescription ?: ex.message).orEmpty()), ex))
                     } else if (accessToken.isNullOrBlank()) {
-                        cont.resumeWithException(IOException("ไม่ได้รับ Access Token"))
+                        cont.resumeWithException(IOException(appContext.appString(R.string.no_access_token)))
                     } else {
                         tokenStore.saveAuthStateJson(accountId, authState.jsonSerializeString())
                         cont.resume(accessToken)
@@ -155,9 +157,9 @@ class OAuthManager(
             authService.performTokenRequest(response.createTokenExchangeRequest()) { tokenResp, ex ->
                 if (!cont.isActive) return@performTokenRequest
                 if (ex != null) {
-                    cont.resumeWithException(IOException("แลก Token ไม่สำเร็จ: ${ex.errorDescription ?: ex.message}", ex))
+                    cont.resumeWithException(IOException(appContext.appString(R.string.exchange_token_error, (ex.errorDescription ?: ex.message).orEmpty()), ex))
                 } else if (tokenResp == null) {
-                    cont.resumeWithException(IOException("Token response ว่างเปล่า"))
+                    cont.resumeWithException(IOException(appContext.appString(R.string.empty_token)))
                 } else {
                     cont.resume(tokenResp)
                 }

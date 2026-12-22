@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.data.local.SettingsRepository
 import th.gigabeat.wpscloudbridge.data.local.db.AccountDao
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
@@ -85,6 +87,7 @@ class SyncCoordinator(
         trackedFileDao = trackedFileDao,
         syncLogDao = syncLogDao,
         cacheManager = cacheManager,
+        messages = SyncMessages { id, args -> context.appString(id, *args) },
         providerFor = { providerByType(it.provider) }
     )
 
@@ -133,7 +136,7 @@ class SyncCoordinator(
         }
 
         val account = accountDao.getById(accountId)
-            ?: return OpenOutcome.Error("ไม่พบบัญชีที่เลือก")
+            ?: return OpenOutcome.Error(context.appString(R.string.missing_account))
         val provider = providerByType(account.provider)
         val localKey = TrackedFileEntity.keyOf(accountId, item.id)
         val existing = trackedFileDao.getByKey(localKey)
@@ -150,7 +153,7 @@ class SyncCoordinator(
             val remoteSame = isRemoteUnchanged(existing, item)
             if (remoteSame || localDirty) {
                 if (localDirty && !remoteSame) {
-                    trackedFileDao.updateStatus(localKey, SyncStatus.CONFLICT, "มีการแก้ไขทั้งในเครื่องและบน Cloud")
+                    trackedFileDao.updateStatus(localKey, SyncStatus.CONFLICT, context.appString(R.string.both_changed))
                     return OpenOutcome.NeedsConflictResolution(
                         existing.copy(syncStatus = SyncStatus.CONFLICT),
                         item
@@ -189,19 +192,19 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            logAction(accountId, meta.id, meta.name, SyncAction.DOWNLOAD, "ดาวน์โหลดเพื่อเปิดใน WPS PC", true)
+            logAction(accountId, meta.id, meta.name, SyncAction.DOWNLOAD, context.appString(R.string.downloaded), true)
             launchAndTrack(tracked, localFile)
         } catch (e: Exception) {
-            logAction(accountId, item.id, item.name, SyncAction.ERROR, "ดาวน์โหลดไม่สำเร็จ: ${e.message}", false)
-            OpenOutcome.Error("ดาวน์โหลดไฟล์ไม่สำเร็จ: ${e.message}", e)
+            logAction(accountId, item.id, item.name, SyncAction.ERROR, context.appString(R.string.download_failed, e.message.orEmpty()), false)
+            OpenOutcome.Error(context.appString(R.string.download_file_error, e.message.orEmpty()), e)
         }
     }
 
     suspend fun exportGoogleDocAndOpenInWps(accountId: String, item: CloudItem): OpenOutcome {
         val target = item.exportTarget
-            ?: return OpenOutcome.Error("ไฟล์นี้ไม่รองรับการ Export เป็น Office")
+            ?: return OpenOutcome.Error(context.appString(R.string.no_office_export))
         val account = accountDao.getById(accountId)
-            ?: return OpenOutcome.Error("ไม่พบบัญชี Google Drive")
+            ?: return OpenOutcome.Error(context.appString(R.string.missing_google_account))
         val provider = providerByType(account.provider)
 
         return try {
@@ -246,11 +249,11 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            logAction(accountId, created.id, created.name, SyncAction.EXPORT, "Export จาก ${item.name} แล้วเปิดใน WPS", true)
+            logAction(accountId, created.id, created.name, SyncAction.EXPORT, context.appString(R.string.exported, item.name), true)
             launchAndTrack(tracked, localFile)
         } catch (e: Exception) {
-            logAction(accountId, item.id, item.name, SyncAction.ERROR, "Export ไม่สำเร็จ: ${e.message}", false)
-            OpenOutcome.Error("Export เป็น Office ไม่สำเร็จ: ${e.message}", e)
+            logAction(accountId, item.id, item.name, SyncAction.ERROR, context.appString(R.string.export_error, e.message.orEmpty()), false)
+            OpenOutcome.Error(context.appString(R.string.office_export_error, e.message.orEmpty()), e)
         }
     }
 
@@ -261,7 +264,7 @@ class SyncCoordinator(
         rawName: String
     ): OpenOutcome {
         val account = accountDao.getById(accountId)
-            ?: return OpenOutcome.Error("ไม่พบบัญชีที่เลือก")
+            ?: return OpenOutcome.Error(context.appString(R.string.missing_account))
         val provider = providerByType(account.provider)
         val cleanBase = FileUtils.sanitizeFileName(rawName.trim())
         val finalName = if (cleanBase.endsWith(".${docType.extension}", ignoreCase = true)) {
@@ -308,11 +311,11 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            logAction(accountId, created.id, created.name, SyncAction.CREATE, "สร้างไฟล์ใหม่บน Cloud และเปิดใน WPS", true)
+            logAction(accountId, created.id, created.name, SyncAction.CREATE, context.appString(R.string.created_cloud), true)
             launchAndTrack(tracked, localFile)
         } catch (e: Exception) {
-            logAction(accountId, null, finalName, SyncAction.ERROR, "สร้างไฟล์ไม่สำเร็จ: ${e.message}", false)
-            OpenOutcome.Error("สร้างไฟล์ใหม่ไม่สำเร็จ: ${e.message}", e)
+            logAction(accountId, null, finalName, SyncAction.ERROR, context.appString(R.string.create_failed, e.message.orEmpty()), false)
+            OpenOutcome.Error(context.appString(R.string.new_file_error, e.message.orEmpty()), e)
         }
     }
 
@@ -322,10 +325,10 @@ class SyncCoordinator(
         parentFolderId: String? = null
     ): OpenOutcome {
         if (!localSourceFile.exists() || !localSourceFile.isFile) {
-            return OpenOutcome.Error("ไม่พบไฟล์ในเครื่องที่เลือก")
+            return OpenOutcome.Error(context.appString(R.string.missing_local))
         }
         val account = accountDao.getById(accountId)
-            ?: return OpenOutcome.Error("ไม่พบบัญชีปลายทาง")
+            ?: return OpenOutcome.Error(context.appString(R.string.missing_destination))
         val provider = providerByType(account.provider)
         val mimeType = FileUtils.mimeTypeForFileName(localSourceFile.name)
 
@@ -363,11 +366,11 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, "ผูกไฟล์จากเครื่องขึ้น ${account.provider.displayName}", true)
+            logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, context.appString(R.string.linked_local, account.provider.displayName), true)
             launchAndTrack(tracked, cacheFile)
         } catch (e: Exception) {
-            logAction(accountId, null, localSourceFile.name, SyncAction.ERROR, "ผูกไฟล์ไม่สำเร็จ: ${e.message}", false)
-            OpenOutcome.Error("ผูกไฟล์ขึ้น Cloud ไม่สำเร็จ: ${e.message}", e)
+            logAction(accountId, null, localSourceFile.name, SyncAction.ERROR, context.appString(R.string.link_failed, e.message.orEmpty()), false)
+            OpenOutcome.Error(context.appString(R.string.cloud_link_failed, e.message.orEmpty()), e)
         }
     }
 
@@ -424,7 +427,7 @@ class SyncCoordinator(
             }
 
             if (activeUploads.incrementAndGet() == 1) {
-                SyncForegroundService.start(context, "กำลังซิงค์ ${tracked.fileName}...")
+                SyncForegroundService.start(context, context.appString(R.string.syncing_file, tracked.fileName))
             }
 
             trackedFileDao.updateStatus(localKey, SyncStatus.UPLOADING, null)
@@ -445,23 +448,23 @@ class SyncCoordinator(
                             lastSyncedAt = now
                         )
                         trackedFileDao.upsert(updated)
-                        logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.UPLOAD, "ซิงค์ขึ้น ${tracked.provider.displayName} สำเร็จ", true)
+                        logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.UPLOAD, context.appString(R.string.sync_success, tracked.provider.displayName), true)
                         UploadOutcome.Uploaded
                     }
                     is UploadResult.Conflict -> {
-                        trackedFileDao.updateStatus(localKey, SyncStatus.CONFLICT, "ไฟล์ถูกแก้ไขจากอุปกรณ์อื่น")
-                        logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.CONFLICT, "พบ Conflict: ไฟล์บน Cloud ถูกแก้ไขจากเครื่องอื่น", false)
+                        trackedFileDao.updateStatus(localKey, SyncStatus.CONFLICT, context.appString(R.string.other_device))
+                        logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.CONFLICT, context.appString(R.string.remote_conflict), false)
                         UploadOutcome.ConflictDetected
                     }
                     is UploadResult.RetryableError -> {
                         trackedFileDao.updateStatus(localKey, SyncStatus.PENDING_UPLOAD, result.message)
-                        logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.ERROR, "รอซิงค์ใหม่: ${result.message}", false)
+                        logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.ERROR, context.appString(R.string.retry_pending, result.message), false)
                         UploadOutcome.RetryLater
                     }
                 }
             } catch (e: Exception) {
                 trackedFileDao.updateStatus(localKey, SyncStatus.ERROR, e.message)
-                logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.ERROR, "อัปโหลดผิดพลาด: ${e.message}", false)
+                logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.ERROR, context.appString(R.string.upload_error, e.message.orEmpty()), false)
                 UploadOutcome.Failed
             } finally {
                 if (activeUploads.decrementAndGet() <= 0) {
@@ -474,7 +477,7 @@ class SyncCoordinator(
 
     suspend fun resolveConflict(localKey: String, choice: ConflictResolutionChoice): ConflictResolver.ResolutionOutcome {
         val entity = trackedFileDao.getByKey(localKey)
-            ?: return ConflictResolver.ResolutionOutcome.Failed("ไม่พบไฟล์ที่มี Conflict")
+            ?: return ConflictResolver.ResolutionOutcome.Failed(context.appString(R.string.missing_conflict))
         val outcome = conflictResolver.resolve(entity, choice)
         when (outcome) {
             is ConflictResolver.ResolutionOutcome.ResolvedAsSafeCopy -> {

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import th.gigabeat.wpscloudbridge.AppContainer
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.auth.OAuthClientConfig
 import th.gigabeat.wpscloudbridge.data.local.AppSettings
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
@@ -91,27 +92,27 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 container.cacheManager.clearEvictableCache()
             }
             refreshCacheSize()
-            _toastEvents.emit("ล้างแคชไฟล์ที่ Sync แล้ว $count ไฟล์")
+            _toastEvents.emit(container.appString(R.string.cache_cleared, count))
         }
     }
 
     fun retryUpload(tracked: TrackedFileEntity) {
         container.syncCoordinator.forceSync(tracked.localKey)
-        viewModelScope.launch { _toastEvents.emit("ส่งเข้าคิวซิงค์ใหม่แล้ว") }
+        viewModelScope.launch { _toastEvents.emit(container.appString(R.string.retry_queued)) }
     }
 
     fun saveCustomOAuthClientIds(googleClientId: String, oneDriveClientId: String) {
         viewModelScope.launch {
             container.oauthConfigRepository.setCustomClientId(CloudProviderType.GOOGLE_DRIVE, googleClientId)
             container.oauthConfigRepository.setCustomClientId(CloudProviderType.ONEDRIVE, oneDriveClientId)
-            _toastEvents.emit("บันทึก OAuth Client ID แล้ว")
+            _toastEvents.emit(container.appString(R.string.clients_saved))
         }
     }
 
     fun resetCustomOAuthClientIds() {
         viewModelScope.launch {
             container.oauthConfigRepository.resetCustomClientIds()
-            _toastEvents.emit("รีเซ็ตเป็นค่าเริ่มต้นเรียบร้อย")
+            _toastEvents.emit(container.appString(R.string.defaults_restored))
         }
     }
 }

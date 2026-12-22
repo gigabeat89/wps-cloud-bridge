@@ -1,5 +1,6 @@
 package th.gigabeat.wpscloudbridge.sync
 
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.SyncAction
 import th.gigabeat.wpscloudbridge.data.local.db.SyncLogDao
 import th.gigabeat.wpscloudbridge.data.local.db.SyncLogEntity
@@ -12,10 +13,15 @@ import th.gigabeat.wpscloudbridge.domain.model.UploadResult
 import th.gigabeat.wpscloudbridge.util.FileUtils
 import java.io.File
 
+fun interface SyncMessages {
+    fun get(@androidx.annotation.StringRes id: Int, vararg args: Any): String
+}
+
 class ConflictResolver(
     private val trackedFileDao: TrackedFileDao,
     private val syncLogDao: SyncLogDao,
     private val cacheManager: CacheManager,
+    private val messages: SyncMessages,
     private val providerFor: (TrackedFileEntity) -> CloudProvider
 ) {
     sealed class ResolutionOutcome {
@@ -47,7 +53,7 @@ class ConflictResolver(
         nowMillis: Long
     ): ResolutionOutcome {
         if (!localFile.exists()) {
-            return ResolutionOutcome.Failed("ไม่พบไฟล์ในเครื่องสำหรับสร้างสำเนา")
+            return ResolutionOutcome.Failed(messages.get(R.string.no_file_to_copy))
         }
         return try {
             val copyName = FileUtils.buildSafeCopyName(entity.fileName, nowMillis)
@@ -95,14 +101,14 @@ class ConflictResolver(
                     remoteFileId = created.id,
                     fileName = created.name,
                     action = SyncAction.CONFLICT,
-                    message = "บันทึกแยกเป็นสำเนาใหม่แทน ${entity.fileName}",
+                    message = messages.get(R.string.copy_saved, entity.fileName),
                     timestamp = nowMillis,
                     success = true
                 )
             )
             ResolutionOutcome.ResolvedAsSafeCopy(newEntity)
         } catch (e: Exception) {
-            ResolutionOutcome.Failed("บันทึกสำเนาใหม่ไม่สำเร็จ: ${e.message}", e)
+            ResolutionOutcome.Failed(messages.get(R.string.copy_failed, e.message.orEmpty()), e)
         }
     }
 
@@ -113,7 +119,7 @@ class ConflictResolver(
         nowMillis: Long
     ): ResolutionOutcome {
         if (!localFile.exists()) {
-            return ResolutionOutcome.Failed("ไม่พบไฟล์ในเครื่องสำหรับเขียนทับ")
+            return ResolutionOutcome.Failed(messages.get(R.string.no_file_to_replace))
         }
         return when (val result = provider.uploadUpdate(entity.accountId, entity, localFile, forceOverwrite = true)) {
             is UploadResult.Success -> {
@@ -135,14 +141,14 @@ class ConflictResolver(
                         remoteFileId = entity.remoteFileId,
                         fileName = entity.fileName,
                         action = SyncAction.UPLOAD,
-                        message = "เขียนทับเวอร์ชันบน Cloud ตามที่เลือก",
+                        message = messages.get(R.string.remote_replaced),
                         timestamp = nowMillis,
                         success = true
                     )
                 )
                 ResolutionOutcome.OverwrittenCloud(updated)
             }
-            is UploadResult.Conflict -> ResolutionOutcome.StillConflicting("ไฟล์บน Cloud ยังมีการเปลี่ยนแปลงอยู่")
+            is UploadResult.Conflict -> ResolutionOutcome.StillConflicting(messages.get(R.string.remote_still_changing))
             is UploadResult.RetryableError -> ResolutionOutcome.Failed(result.message, result.cause)
         }
     }
@@ -179,14 +185,14 @@ class ConflictResolver(
                     remoteFileId = entity.remoteFileId,
                     fileName = entity.fileName,
                     action = SyncAction.DOWNLOAD,
-                    message = "ดาวน์โหลดเวอร์ชันล่าสุดจาก Cloud แทนที่ในเครื่อง",
+                    message = messages.get(R.string.local_replaced),
                     timestamp = nowMillis,
                     success = true
                 )
             )
             ResolutionOutcome.DownloadedRemote(updated)
         } catch (e: Exception) {
-            ResolutionOutcome.Failed("ดาวน์โหลดเวอร์ชันจาก Cloud ไม่สำเร็จ: ${e.message}", e)
+            ResolutionOutcome.Failed(messages.get(R.string.remote_download_error, e.message.orEmpty()), e)
         }
     }
 }

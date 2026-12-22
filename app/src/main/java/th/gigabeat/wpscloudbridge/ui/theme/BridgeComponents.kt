@@ -19,7 +19,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import th.gigabeat.wpscloudbridge.AppLanguage
 import th.gigabeat.wpscloudbridge.R
+import androidx.compose.ui.res.stringResource
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 
 @Composable
@@ -66,5 +68,17 @@ fun <T> Segments(
                 ) { label(value) }
             }
         }
+    }
+}
+
+@Composable
+fun LanguagePicker(language: AppLanguage, onLanguage: (AppLanguage) -> Unit) {
+    Segments(AppLanguage.entries, language, onLanguage, Modifier.fillMaxWidth()) {
+        val label = when (it) {
+            AppLanguage.SYSTEM -> stringResource(R.string.system)
+            AppLanguage.ENGLISH -> "English"
+            AppLanguage.THAI -> "ไทย"
+        }
+        Text(label, style = MaterialTheme.typography.labelLarge)
     }
 }

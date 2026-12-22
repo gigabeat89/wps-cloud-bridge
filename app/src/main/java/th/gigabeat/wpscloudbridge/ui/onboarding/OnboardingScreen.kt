@@ -10,8 +10,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import th.gigabeat.wpscloudbridge.AppLanguage
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
@@ -39,8 +42,8 @@ fun AccessList(options: List<AccessOption>, battery: () -> Unit) {
                 Text(option.name, style = t.titleMedium)
                 Text(option.note, style = t.bodySmall, color = c.onSurfaceVariant)
             }
-            if (option.granted) Icon(Icons.Outlined.CheckCircle, "อนุญาตแล้ว", tint = c.onSecondaryContainer)
-            else Text("ตั้งค่า", style = t.labelLarge, color = c.primary)
+            if (option.granted) Icon(Icons.Outlined.CheckCircle, stringResource(R.string.granted), tint = c.onSecondaryContainer)
+            else Text(stringResource(R.string.settings), style = t.labelLarge, color = c.primary)
         }
         HorizontalDivider(Modifier.padding(start = 52.dp))
     }
@@ -48,8 +51,8 @@ fun AccessList(options: List<AccessOption>, battery: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.Outlined.BatteryChargingFull, null, Modifier.width(40.dp), c.primary)
         Column(Modifier.weight(1f)) {
-            Text("แบตเตอรี่และการเปิดแอป", style = t.titleSmall)
-            Text("บน HarmonyOS ให้เลือก App Launch → Manage manually และอนุญาตให้ทำงานเบื้องหลัง",
+            Text(stringResource(R.string.battery), style = t.titleSmall)
+            Text(stringResource(R.string.battery_hint),
                 color = c.onSurfaceVariant, style = t.bodySmall)
         }
         Icon(Icons.Outlined.ChevronRight, null, tint = c.onSurfaceVariant)
@@ -57,7 +60,10 @@ fun AccessList(options: List<AccessOption>, battery: () -> Unit) {
 }
 
 @Composable
-fun OnboardingScreen(options: List<AccessOption>, battery: () -> Unit, onContinue: () -> Unit) {
+fun OnboardingScreen(
+    options: List<AccessOption>, battery: () -> Unit, language: AppLanguage,
+    onLanguage: (AppLanguage) -> Unit, onContinue: () -> Unit
+) {
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
     val granted = options.count { it.granted }
@@ -67,22 +73,24 @@ fun OnboardingScreen(options: List<AccessOption>, battery: () -> Unit, onContinu
             Column(Modifier.widthIn(max = 395.dp).padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 BridgeMark(if (wide) 104.dp else 68.dp)
                 Text("WPS Cloud Bridge", Modifier.padding(top = 20.dp), style = t.headlineLarge, textAlign = TextAlign.Center)
-                Text("เปิดไฟล์จาก OneDrive และ Google Drive ใน WPS แล้วซิงก์กลับเมื่อบันทึก",
+                Text(stringResource(R.string.onboarding_description),
                     Modifier.padding(top = 12.dp), color = c.onSurfaceVariant, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(20.dp))
+                LanguagePicker(language, onLanguage)
             }
         }
         val checklist: @Composable () -> Unit = {
             Surface(shape = RoundedCornerShape(26.dp)) {
                 Column(Modifier.padding(if (wide) 28.dp else 18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("เตรียมใช้งาน", Modifier.weight(1f), style = t.headlineMedium)
-                        Text("$granted / ${options.size} สิทธิ์", color = c.primary, style = t.labelLarge)
+                        Text(stringResource(R.string.setup), Modifier.weight(1f), style = t.headlineMedium)
+                        Text(stringResource(R.string.permission_count, granted, options.size), color = c.primary, style = t.labelLarge)
                     }
                     LinearProgressIndicator(progress = { granted.toFloat() / options.size },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp))
                     AccessList(options, battery)
-                    Button(onContinue, Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 52.dp)) { Text("เริ่มใช้งาน") }
-                    if (granted < options.size) Text("ข้ามก่อนได้ แล้วกลับมาเปิดสิทธิ์ในหน้าตั้งค่า",
+                    Button(onContinue, Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 52.dp)) { Text(stringResource(R.string.get_started)) }
+                    if (granted < options.size) Text(stringResource(R.string.skip_hint),
                         Modifier.fillMaxWidth().padding(top = 10.dp), c.onSurfaceVariant, style = t.bodySmall, textAlign = TextAlign.Center)
                 }
             }

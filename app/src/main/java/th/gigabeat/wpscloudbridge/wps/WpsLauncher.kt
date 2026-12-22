@@ -11,6 +11,8 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import java.io.File
 import kotlin.coroutines.resume
@@ -29,7 +31,7 @@ class WpsLauncher(private val context: Context) {
      */
     suspend fun openInWps(localFile: File, mimeType: String): LaunchResult = withContext(Dispatchers.IO) {
         if (!localFile.exists()) {
-            return@withContext LaunchResult.Failure("ไม่พบไฟล์ในเครื่อง: ${localFile.absolutePath}")
+            return@withContext LaunchResult.Failure(context.appString(R.string.local_not_found, localFile.absolutePath))
         }
 
         val mediaUri = resolveMediaStoreUri(localFile, mimeType)
@@ -79,17 +81,17 @@ class WpsLauncher(private val context: Context) {
                 }
                 LaunchResult.Success(targetUri, "$mode-PkgFallback")
             } catch (e2: Exception) {
-                LaunchResult.Failure("ไม่พบ WPS Office PC (com.huawei.hsl) บนเครื่องนี้", e2)
+                LaunchResult.Failure(context.appString(R.string.wps_missing), e2)
             }
         } catch (e: Exception) {
-            LaunchResult.Failure("เปิดไฟล์ใน WPS ไม่สำเร็จ: ${e.message}", e)
+            LaunchResult.Failure(context.appString(R.string.open_wps_error, e.message.orEmpty()), e)
         }
     }
 
     fun openGoogleNativeDoc(item: CloudItem): LaunchResult {
         val link = item.webViewLink
         if (link.isNullOrBlank()) {
-            return LaunchResult.Failure("ไม่พบลิงก์สำหรับเปิดเอกสาร Google")
+            return LaunchResult.Failure(context.appString(R.string.missing_docs_link))
         }
         val preferredPackage = when (item.mimeType) {
             CloudItem.GOOGLE_DOC_MIME -> "com.google.android.apps.docs.editors.docs"
@@ -119,7 +121,7 @@ class WpsLauncher(private val context: Context) {
             context.startActivity(browserIntent)
             LaunchResult.Success(uri, "Browser")
         } catch (e: Exception) {
-            LaunchResult.Failure("เปิดลิงก์ Google Docs ไม่สำเร็จ: ${e.message}", e)
+            LaunchResult.Failure(context.appString(R.string.open_docs_error, e.message.orEmpty()), e)
         }
     }
 

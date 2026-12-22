@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
@@ -64,6 +65,10 @@ import th.gigabeat.wpscloudbridge.ui.settings.SettingsViewModel
 import th.gigabeat.wpscloudbridge.ui.theme.WpsCloudBridgeTheme
 
 class MainActivity : ComponentActivity() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase.localized())
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -161,7 +166,7 @@ private fun WpsCloudBridgeRoot(
                 is BrowserEvent.Toast -> Toast.makeText(activity, event.message, Toast.LENGTH_SHORT).show()
                 is BrowserEvent.CopyShareLink -> {
                     copyToClipboard(activity, "Share Link", event.url)
-                    Toast.makeText(activity, "คัดลอกลิงก์แชร์แล้ว", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, activity.getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
                 }
                 is BrowserEvent.LaunchAuthIntent -> authLauncher.launch(event.intent)
             }
@@ -178,13 +183,13 @@ private fun WpsCloudBridgeRoot(
     val startDestination = if (currentSettings.onboardingCompleted) "browser" else "onboarding"
 
     val access = listOf(
-        AccessOption("เข้าถึงไฟล์ทั้งหมด", "ดาวน์โหลดและตรวจจับการบันทึกเอกสารใน WPS",
+        AccessOption(stringResource(R.string.all_files_access), stringResource(R.string.all_files_description),
             Icons.Outlined.FolderOpen, hasAllFiles) { openAllFilesAccessSettings(activity) },
-        AccessOption("แสดงปุ่มลอย", "ดูสถานะซิงก์และสลับไฟล์ขณะใช้ WPS",
+        AccessOption(stringResource(R.string.overlay_access), stringResource(R.string.overlay_description),
             Icons.Outlined.Layers, hasOverlay) { openOverlaySettings(activity) },
-        AccessOption("บริการช่วยเหลือ", "ตรวจจับเมื่อเข้าและออกจาก WPS เพื่อแสดงหรือซ่อนปุ่มลอยอัตโนมัติ",
+        AccessOption(stringResource(R.string.accessibility_access), stringResource(R.string.accessibility_description),
             Icons.Outlined.AccessibilityNew, hasA11y) { openAccessibilitySettings(activity) },
-        AccessOption("การแจ้งเตือน", "รับผลการอัปโหลดและการแจ้งเตือนเมื่อไฟล์มีหลายเวอร์ชัน",
+        AccessOption(stringResource(R.string.notifications), stringResource(R.string.notifications_description),
             Icons.Outlined.NotificationsNone, hasNotif) {
             if (!hasNotif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -201,6 +206,8 @@ private fun WpsCloudBridgeRoot(
     ) {
         composable("onboarding") {
             OnboardingScreen(
+                language = activity.appLanguage(),
+                onLanguage = activity::selectLanguage,
                 options = access,
                 battery = { openAppDetailsSettings(activity) },
                 onContinue = {
@@ -255,6 +262,8 @@ private fun WpsCloudBridgeRoot(
                 state = settingsState,
                 options = access,
                 battery = { openAppDetailsSettings(activity) },
+                language = activity.appLanguage(),
+                onLanguage = activity::selectLanguage,
                 onTheme = { dark -> scope.launch { container.settingsRepository.setDarkTheme(dark) } },
                 onBack = { navController.popBackStack() },
                 onDebounceSecondsChange = settingsViewModel::setDebounceSeconds,
@@ -266,7 +275,7 @@ private fun WpsCloudBridgeRoot(
                 onResetCustomOAuthClientIds = settingsViewModel::resetCustomOAuthClientIds,
                 onCopyText = { label, text ->
                     copyToClipboard(activity, label, text)
-                    Toast.makeText(activity, "คัดลอก $label แล้ว", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, activity.getString(R.string.copied, label), Toast.LENGTH_SHORT).show()
                 }
             )
         }

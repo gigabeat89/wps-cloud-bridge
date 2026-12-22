@@ -19,12 +19,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import th.gigabeat.wpscloudbridge.AppContainer
 import th.gigabeat.wpscloudbridge.MainActivity
+import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.SyncLogEntity
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
+import th.gigabeat.wpscloudbridge.localized
 import th.gigabeat.wpscloudbridge.sync.CacheManager
 import java.io.File
 
@@ -112,7 +115,7 @@ class OverlayController(
         }
 
         val view = FloatingPillView(
-            context = context,
+            context = context.localized(),
             dark = dark,
             onTap = {
                 mainHandler.removeCallbacks(minimizeRunnable)
@@ -161,7 +164,7 @@ class OverlayController(
         if (drawerView != null || !Settings.canDrawOverlays(context)) return
 
         val drawer = SlideOverDrawerView(
-            context = context,
+            context = context.localized(),
             dark = dark,
             onClose = { closeDrawer() },
             onOpenApp = {
@@ -172,13 +175,13 @@ class OverlayController(
             },
             onForceSync = { entity ->
                 container.syncCoordinator.forceSync(entity.localKey)
-                Toast.makeText(context, "ส่งเข้าคิวซิงค์ ${entity.fileName}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, context.appString(R.string.queued_file, entity.fileName), Toast.LENGTH_SHORT).show()
             },
             onResolveConflict = { entity, choice ->
                 scope.launch(Dispatchers.IO) {
                     container.syncCoordinator.resolveConflict(entity.localKey, choice)
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "จัดการ Conflict แล้ว", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, context.appString(R.string.resolved), Toast.LENGTH_SHORT).show()
                         closeDrawer()
                     }
                 }
@@ -208,7 +211,7 @@ class OverlayController(
                         val msg = if (outcome is th.gigabeat.wpscloudbridge.sync.SyncCoordinator.OpenOutcome.Error) {
                             outcome.message
                         } else {
-                            "ผูกไฟล์ ${file.name} ขึ้น ${account.provider.displayName} แล้ว"
+                            context.appString(R.string.linked_file, file.name, account.provider.displayName)
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         closeDrawer()

@@ -1,6 +1,7 @@
 package th.gigabeat.wpscloudbridge.overlay
 
 import android.graphics.Color
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 
 /** Palette shared by the two lightweight WindowManager views. */
@@ -27,10 +28,10 @@ internal class OverlayStyle(private val dark: Boolean) {
     }
 }
 
-internal val SyncStatus.label get() = when (this) {
-    SyncStatus.SYNCED -> "ซิงก์แล้ว"
-    SyncStatus.UPLOADING -> "กำลังอัปโหลด"
-    SyncStatus.PENDING_UPLOAD -> "รอซิงก์"
-    SyncStatus.CONFLICT -> "เลือกเวอร์ชัน"
-    SyncStatus.ERROR -> "ซิงก์ไม่สำเร็จ"
+internal val SyncStatus.labelRes get() = when (this) {
+    SyncStatus.SYNCED -> R.string.synced
+    SyncStatus.UPLOADING -> R.string.uploading
+    SyncStatus.PENDING_UPLOAD -> R.string.pending_sync
+    SyncStatus.CONFLICT -> R.string.choose_version
+    SyncStatus.ERROR -> R.string.sync_failed
 }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.AppContainer
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
@@ -35,24 +36,24 @@ enum class SidebarFilter {
     PENDING_SYNC
 }
 
-enum class FileTypeFilter(val label: String) {
-    ALL("ทั้งหมด"),
-    WORD("Word"),
-    EXCEL("Excel"),
-    PPT("PPT"),
-    PDF("PDF"),
-    GOOGLE_DOCS("Google Docs")
+enum class FileTypeFilter(@get:androidx.annotation.StringRes val label: Int) {
+    ALL(R.string.all),
+    WORD(R.string.filter_word),
+    EXCEL(R.string.filter_excel),
+    PPT(R.string.filter_ppt),
+    PDF(R.string.filter_pdf),
+    GOOGLE_DOCS(R.string.filter_docs)
 }
 
-enum class FileViewMode(val label: String) {
-    LIST("รายการ"),
-    DETAILS("รายละเอียด"),
-    TILES("ไทล์"),
-    GRID("ไอคอน")
+enum class FileViewMode(@get:androidx.annotation.StringRes val label: Int) {
+    LIST(R.string.list_view),
+    DETAILS(R.string.details),
+    TILES(R.string.tiles),
+    GRID(R.string.icons)
 }
 
 fun resolveFileTypeLabel(ext: String, mimeType: String, isFolder: Boolean): String = when {
-    isFolder -> "โฟลเดอร์"
+    isFolder -> "Folder"
     mimeType == CloudItem.GOOGLE_DOC_MIME -> "Google Docs"
     mimeType == CloudItem.GOOGLE_SHEET_MIME -> "Google Sheets"
     mimeType == CloudItem.GOOGLE_SLIDE_MIME -> "Google Slides"
@@ -61,7 +62,7 @@ fun resolveFileTypeLabel(ext: String, mimeType: String, isFolder: Boolean): Stri
     ext in setOf("pptx", "ppt", "dps") -> "PowerPoint"
     ext == "pdf" -> "PDF"
     ext.isNotBlank() -> ext.uppercase()
-    else -> "ไฟล์"
+    else -> "File"
 }
 
 data class ConflictPrompt(
@@ -73,7 +74,7 @@ data class BrowserUiState(
     val accounts: List<AccountEntity> = emptyList(),
     val selectedAccountId: String? = null,
     val sidebarFilter: SidebarFilter = SidebarFilter.CLOUD_FILES,
-    val breadcrumbs: List<Breadcrumb> = listOf(Breadcrumb(null, "หน้าหลัก")),
+    val breadcrumbs: List<Breadcrumb> = listOf(Breadcrumb(null, "")),
     val items: List<CloudItem> = emptyList(),
     val trackedFiles: List<TrackedFileEntity> = emptyList(),
     val trackedByRemoteId: Map<String, TrackedFileEntity> = emptyMap(),
@@ -134,7 +135,7 @@ private fun SortRule.comparator(): Comparator<CloudItem> {
         FileSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         FileSortField.MODIFIED -> compareBy { it.modifiedTimeMillis }
         FileSortField.SIZE -> compareBy { it.sizeBytes }
-        FileSortField.TYPE -> compareBy(String.CASE_INSENSITIVE_ORDER) {
+        FileSortField.TYPE -> compareBy<CloudItem> { it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) {
             resolveFileTypeLabel(it.extension, it.mimeType, it.isFolder)
         }
     }
@@ -151,7 +152,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _selectedAccountId = MutableStateFlow<String?>(null)
     private val _sidebarFilter = MutableStateFlow(SidebarFilter.CLOUD_FILES)
-    private val _breadcrumbs = MutableStateFlow(listOf(Breadcrumb(null, "หน้าหลัก")))
+    private val _breadcrumbs = MutableStateFlow(listOf(Breadcrumb(null, "")))
     private var listing: Job? = null
     private val _items = MutableStateFlow<List<CloudItem>>(emptyList())
     private val _searchQuery = MutableStateFlow("")
@@ -293,7 +294,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             loadFolder(account, uiState.value.currentFolderId, resetCrumbs = false)
             return
         }
-        loadListing("ค้นหาไม่สำเร็จ") {
+        loadListing(container.appString(R.string.search_error)) {
             container.providerFor(account.provider).searchFiles(account.id, q)
         }
     }
@@ -328,7 +329,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         if (resetCrumbs) {
             _breadcrumbs.value = listOf(Breadcrumb(null, account.provider.displayName))
         }
-        loadListing("โหลดรายการไฟล์ไม่สำเร็จ") {
+        loadListing(container.appString(R.string.list_error)) {
             container.providerFor(account.provider).listChildren(account.id, folderId)
         }
     }
@@ -361,7 +362,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 val intent = container.oauthManager.buildAuthIntent(provider)
                 _events.emit(BrowserEvent.LaunchAuthIntent(intent))
             } catch (e: Exception) {
-                _events.emit(BrowserEvent.Toast(e.message ?: "เริ่มการเข้าสู่ระบบไม่สำเร็จ"))
+                _events.emit(BrowserEvent.Toast(e.message ?: container.appString(R.string.start_sign_in_error)))
             }
         }
     }
@@ -369,7 +370,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     fun handleAuthActivityResult(data: Intent?) {
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลังเชื่อมต่อบัญชี..."
+            _workingMessage.value = container.appString(R.string.connecting)
             try {
                 val (providerType, tempKey) = container.oauthManager.handleAuthResult(data)
                 val profile = container.providerFor(providerType).getAccountProfile(tempKey)
@@ -386,9 +387,9 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 )
                 container.database.accountDao().upsert(entity)
                 selectAccount(entity)
-                _events.emit(BrowserEvent.Toast("เชื่อมต่อ ${providerType.displayName} (${profile.email}) สำเร็จ"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.account_connected, providerType.displayName, profile.email)))
             } catch (e: Exception) {
-                _events.emit(BrowserEvent.Toast(e.message ?: "เข้าสู่ระบบไม่สำเร็จ"))
+                _events.emit(BrowserEvent.Toast(e.message ?: container.appString(R.string.sign_in_failed)))
             } finally {
                 _isWorking.value = false
                 _workingMessage.value = null
@@ -401,7 +402,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             container.oauthManager.removeAccountToken(account.id)
             container.database.trackedFileDao().deleteByAccount(account.id)
             container.database.accountDao().deleteById(account.id)
-            _events.emit(BrowserEvent.Toast("นำบัญชี ${account.email} ออกแล้ว"))
+            _events.emit(BrowserEvent.Toast(container.appString(R.string.removed_account, account.email)))
         }
     }
 
@@ -413,7 +414,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         val account = uiState.value.selectedAccount ?: return
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = if (item.isGoogleNativeDoc) "กำลังเปิดใน Google Docs..." else "กำลังเตรียมไฟล์สำหรับ WPS PC..."
+            _workingMessage.value = if (item.isGoogleNativeDoc) container.appString(R.string.opening_docs) else container.appString(R.string.preparing_wps)
             try {
                 handleOpenOutcome(container.syncCoordinator.openCloudFile(account.id, item))
             } finally {
@@ -439,7 +440,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         )
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลังเปิด ${tracked.fileName}..."
+            _workingMessage.value = container.appString(R.string.opening_file, tracked.fileName)
             try {
                 handleOpenOutcome(container.syncCoordinator.openCloudFile(tracked.accountId, item))
             } finally {
@@ -453,7 +454,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         val account = uiState.value.selectedAccount ?: return
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลัง Export เป็นไฟล์ Office..."
+            _workingMessage.value = container.appString(R.string.exporting)
             try {
                 handleOpenOutcome(container.syncCoordinator.exportGoogleDocAndOpenInWps(account.id, item))
                 refresh()
@@ -468,7 +469,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         val account = uiState.value.selectedAccount ?: return
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลังสร้างไฟล์ใหม่บน Cloud..."
+            _workingMessage.value = container.appString(R.string.creating_file)
             try {
                 handleOpenOutcome(
                     container.syncCoordinator.createNewCloudFile(
@@ -491,7 +492,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         if (folderName.isBlank()) return
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลังสร้างโฟลเดอร์..."
+            _workingMessage.value = container.appString(R.string.creating_folder)
             try {
                 container.providerFor(account.provider).createFolder(
                     accountId = account.id,
@@ -499,9 +500,9 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                     folderName = folderName.trim()
                 )
                 refresh()
-                _events.emit(BrowserEvent.Toast("สร้างโฟลเดอร์ \"$folderName\" แล้ว"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.folder_created, folderName)))
             } catch (e: Exception) {
-                _events.emit(BrowserEvent.Toast("สร้างโฟลเดอร์ไม่สำเร็จ: ${e.message}"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.folder_failed, e.message.orEmpty())))
             } finally {
                 _isWorking.value = false
                 _workingMessage.value = null
@@ -514,13 +515,13 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         if (newName.isBlank()) return
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลังเปลี่ยนชื่อ..."
+            _workingMessage.value = container.appString(R.string.renaming)
             try {
                 container.providerFor(account.provider).renameItem(account.id, item.id, newName.trim())
                 refresh()
-                _events.emit(BrowserEvent.Toast("เปลี่ยนชื่อสำเร็จ"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.renamed)))
             } catch (e: Exception) {
-                _events.emit(BrowserEvent.Toast("เปลี่ยนชื่อไม่สำเร็จ: ${e.message}"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.rename_failed, e.message.orEmpty())))
             } finally {
                 _isWorking.value = false
                 _workingMessage.value = null
@@ -532,13 +533,13 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         val account = uiState.value.selectedAccount ?: return
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลังย้ายลงถังขยะ..."
+            _workingMessage.value = container.appString(R.string.trashing)
             try {
                 container.providerFor(account.provider).moveToTrash(account.id, item.id)
                 refresh()
-                _events.emit(BrowserEvent.Toast("ย้าย \"${item.name}\" ลงถังขยะแล้ว"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.trashed, item.name)))
             } catch (e: Exception) {
-                _events.emit(BrowserEvent.Toast("ลบไฟล์ไม่สำเร็จ: ${e.message}"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.delete_error, e.message.orEmpty())))
             } finally {
                 _isWorking.value = false
                 _workingMessage.value = null
@@ -550,12 +551,12 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         val account = uiState.value.selectedAccount ?: return
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลังสร้างลิงก์แชร์..."
+            _workingMessage.value = container.appString(R.string.creating_link)
             try {
                 val url = container.providerFor(account.provider).createShareLink(account.id, item.id)
                 _events.emit(BrowserEvent.CopyShareLink(url))
             } catch (e: Exception) {
-                _events.emit(BrowserEvent.Toast("สร้างลิงก์ไม่สำเร็จ: ${e.message}"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.share_failed, e.message.orEmpty())))
             } finally {
                 _isWorking.value = false
                 _workingMessage.value = null
@@ -569,10 +570,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val existing = container.database.trackedFileDao().getByKey(localKey)
             if (existing == null) {
-                _events.emit(BrowserEvent.Toast("กรุณาเปิดไฟล์นี้หนึ่งครั้งก่อนปักหมุด Offline"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.open_before_pin)))
             } else {
                 container.syncCoordinator.togglePin(localKey)
-                _events.emit(BrowserEvent.Toast(if (!existing.isPinned) "ปักหมุด Offline แล้ว" else "ยกเลิกปักหมุดแล้ว"))
+                _events.emit(BrowserEvent.Toast(if (!existing.isPinned) container.appString(R.string.pinned_offline) else container.appString(R.string.unpinned)))
             }
         }
     }
@@ -585,7 +586,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     fun forceSync(tracked: TrackedFileEntity) {
         container.syncCoordinator.forceSync(tracked.localKey)
-        viewModelScope.launch { _events.emit(BrowserEvent.Toast("เพิ่มเข้าคิวซิงค์แล้ว")) }
+        viewModelScope.launch { _events.emit(BrowserEvent.Toast(container.appString(R.string.queued))) }
     }
 
     fun openConflictPrompt(tracked: TrackedFileEntity) {
@@ -601,10 +602,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         _conflictPrompt.value = null
         viewModelScope.launch {
             _isWorking.value = true
-            _workingMessage.value = "กำลังจัดการ Conflict..."
+            _workingMessage.value = container.appString(R.string.resolving)
             try {
                 val outcome = container.syncCoordinator.resolveConflict(prompt.trackedFile.localKey, choice)
-                _events.emit(BrowserEvent.Toast("จัดการ Conflict เรียบร้อย"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.conflict_resolved)))
                 if (outcome is th.gigabeat.wpscloudbridge.sync.ConflictResolver.ResolutionOutcome.Failed) {
                     _events.emit(BrowserEvent.Toast(outcome.message))
                 }
@@ -619,7 +620,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private suspend fun handleOpenOutcome(outcome: SyncCoordinator.OpenOutcome) {
         when (outcome) {
             is SyncCoordinator.OpenOutcome.OpenedInWps -> {
-                _events.emit(BrowserEvent.Toast("เปิดใน WPS PC แล้ว (${outcome.mode})"))
+                _events.emit(BrowserEvent.Toast(container.appString(R.string.opened_wps, outcome.mode)))
             }
             is SyncCoordinator.OpenOutcome.OpenedGoogleDoc -> Unit
             is SyncCoordinator.OpenOutcome.NeedsConflictResolution -> {

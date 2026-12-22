@@ -20,12 +20,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
@@ -107,7 +109,7 @@ internal fun BrowserFiles(
         LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
             if (folders.isNotEmpty()) {
                 item("folders") {
-                    SectionTitle("โฟลเดอร์", folders.size) {
+                    SectionTitle(stringResource(R.string.folders), folders.size) {
                         OrderButton(state, folders = true, compact = width < 580.dp, setFolderOrder)
                         GroupSelector(state.groupFolders, group, width)
                     }
@@ -123,9 +125,7 @@ internal fun BrowserFiles(
                                         fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     val detail = when (state.folderOrder.rules.first().field) {
-                                        FileSortField.MODIFIED -> remember(entry.item.modifiedTimeMillis) {
-                                            formatTimestamp(entry.item.modifiedTimeMillis)
-                                        }
+                                        FileSortField.MODIFIED -> formatTimestamp(entry.item.modifiedTimeMillis)
                                         FileSortField.SIZE -> entry.sizeLabel
                                         else -> ""
                                     }
@@ -150,7 +150,7 @@ internal fun BrowserFiles(
                             ),
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                         ) {
-                            Text(if (expanded) "แสดงน้อยลง" else "ดูทั้งหมด ${folders.size} โฟลเดอร์",
+                            Text(if (expanded) stringResource(R.string.show_less) else stringResource(R.string.show_folders, folders.size),
                                 style = MaterialTheme.typography.labelMedium)
                             Spacer(Modifier.width(6.dp))
                             Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
@@ -161,9 +161,9 @@ internal fun BrowserFiles(
             }
             item("options") {
                 val section = when {
-                    cloud && width < 580.dp && state.typeFilter != FileTypeFilter.ALL -> state.typeFilter.label
-                    mixed -> "รายการ"
-                    else -> "ไฟล์"
+                    cloud && width < 580.dp && state.typeFilter != FileTypeFilter.ALL -> stringResource(state.typeFilter.label)
+                    mixed -> stringResource(R.string.items)
+                    else -> stringResource(R.string.files)
                 }
                 SectionTitle(section, entries.size) {
                     if (cloud) TypeMenu(state.typeFilter, filter, width < 580.dp)
@@ -176,19 +176,19 @@ internal fun BrowserFiles(
                 item("empty") {
                     val message = when {
                         !cloud -> when (state.sidebarFilter) {
-                            SidebarFilter.PENDING_SYNC -> "ซิงก์ครบแล้ว ไม่มีไฟล์รออัปโหลด"
-                            SidebarFilter.PINNED_OFFLINE -> "ปักหมุดไฟล์จากเมนู ••• เพื่อเปิดใช้ออฟไลน์"
-                            else -> "ไฟล์ที่เปิดผ่าน WPS จะแสดงที่นี่"
+                            SidebarFilter.PENDING_SYNC -> stringResource(R.string.all_synced)
+                            SidebarFilter.PINNED_OFFLINE -> stringResource(R.string.pin_hint)
+                            else -> stringResource(R.string.recent_hint)
                         }
-                        state.typeFilter != FileTypeFilter.ALL -> "ไม่พบไฟล์ประเภทนี้"
-                        folders.isNotEmpty() -> "ยังไม่มีไฟล์ในระดับนี้"
-                        state.searchQuery.isNotBlank() -> "ไม่พบรายการ ลองค้นหาด้วยชื่ออื่น"
-                        else -> "โฟลเดอร์ว่าง แตะ “สร้าง” เพื่อเริ่มเอกสารใหม่"
+                        state.typeFilter != FileTypeFilter.ALL -> stringResource(R.string.no_type)
+                        folders.isNotEmpty() -> stringResource(R.string.no_files)
+                        state.searchQuery.isNotBlank() -> stringResource(R.string.no_results)
+                        else -> stringResource(R.string.empty_folder)
                     }
                     Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Outlined.CloudQueue, null, Modifier.size(54.dp), c.primary)
                         Text(message, Modifier.padding(top = 12.dp), color = c.onSurfaceVariant, textAlign = TextAlign.Center)
-                        if (cloud && state.typeFilter != FileTypeFilter.ALL) TextButton({ filter(FileTypeFilter.ALL) }) { Text("แสดงทั้งหมด") }
+                        if (cloud && state.typeFilter != FileTypeFilter.ALL) TextButton({ filter(FileTypeFilter.ALL) }) { Text(stringResource(R.string.show_all)) }
                     }
                 }
             }
@@ -198,7 +198,7 @@ internal fun BrowserFiles(
                     SortHeader(FileSortField.MODIFIED, state, sort, Modifier.width(150.dp))
                     if (wide) SortHeader(FileSortField.TYPE, state, sort, Modifier.width(120.dp))
                     SortHeader(FileSortField.SIZE, state, sort, Modifier.width(100.dp))
-                    Text("สถานะ", Modifier.width(144.dp), c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.status), Modifier.width(144.dp), c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.width(48.dp))
                 }
                 HorizontalDivider()
@@ -231,7 +231,7 @@ private fun SectionTitle(title: String, count: Int, tools: @Composable RowScope.
 
 @Composable
 private fun GroupSelector(grouped: Boolean, group: (Boolean) -> Unit, width: Dp) {
-    fun label(value: Boolean) = if (value) "แยกกลุ่ม" else "แสดงรวม"
+    @Composable fun label(value: Boolean) = if (value) stringResource(R.string.grouped) else stringResource(R.string.mixed)
     if (width >= 580.dp) {
         Segments(listOf(true, false), grouped, group, Modifier.padding(start = 10.dp).width(184.dp)) {
             Text(label(it), style = MaterialTheme.typography.labelMedium)
@@ -241,7 +241,7 @@ private fun GroupSelector(grouped: Boolean, group: (Boolean) -> Unit, width: Dp)
         Box {
             IconButton({ open = true }) {
                 Icon(if (grouped) Icons.Outlined.ViewAgenda else Icons.AutoMirrored.Outlined.ViewList,
-                    "โฟลเดอร์และไฟล์ ${label(grouped)}", tint = MaterialTheme.colorScheme.primary)
+                    stringResource(R.string.group_label, label(grouped)), tint = MaterialTheme.colorScheme.primary)
             }
             DropdownMenu(open, { open = false }) {
                 listOf(true, false).forEach { value ->
@@ -259,13 +259,13 @@ private fun TypeMenu(selected: FileTypeFilter, filter: (FileTypeFilter) -> Unit,
     Box {
         TextButton({ open = true }, contentPadding = PaddingValues(horizontal = 5.dp)) {
             Icon(if (selected == FileTypeFilter.ALL) Icons.Outlined.Tune else Icons.Outlined.FilterAlt,
-                "ตัวกรองไฟล์ ${selected.label}", Modifier.size(20.dp))
-            if (!compact) Text(if (selected == FileTypeFilter.ALL) " ตัวกรอง" else " ${selected.label}")
+                stringResource(R.string.filter_label, stringResource(selected.label)), Modifier.size(20.dp))
+            if (!compact) Text(" ${if (selected == FileTypeFilter.ALL) stringResource(R.string.filter) else stringResource(selected.label)}")
             if (!compact) Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
         }
         DropdownMenu(open, { open = false }) {
             FileTypeFilter.entries.forEach { type ->
-                DropdownMenuItem({ Text(type.label) }, { open = false; filter(type) },
+                DropdownMenuItem({ Text(stringResource(type.label)) }, { open = false; filter(type) },
                     trailingIcon = { if (type == selected) Icon(Icons.Outlined.Check, null) })
             }
         }
@@ -276,11 +276,11 @@ private fun TypeMenu(selected: FileTypeFilter, filter: (FileTypeFilter) -> Unit,
 private fun OptionsMenu(state: BrowserUiState, setOrder: (FileOrder) -> Unit, view: (FileViewMode) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton({ open = true }) { Icon(Icons.Outlined.MoreHoriz, "จัดเรียงและมุมมอง", tint = MaterialTheme.colorScheme.primary) }
+        IconButton({ open = true }) { Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.sort_view), tint = MaterialTheme.colorScheme.primary) }
         OrderMenu(open, { open = false }, state, folders = false, setOrder) {
-            Text("มุมมอง", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text(stringResource(R.string.view), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             FileViewMode.entries.forEach { mode ->
-                DropdownMenuItem({ Text(mode.label) }, { open = false; view(mode) },
+                DropdownMenuItem({ Text(stringResource(mode.label)) }, { open = false; view(mode) },
                     trailingIcon = { if (mode == state.viewMode) Icon(Icons.Outlined.Check, null) })
             }
             HorizontalDivider(Modifier.padding(bottom = 10.dp))
@@ -300,8 +300,8 @@ private fun BrowserEntry.openWith(actions: FileActions) {
     if (shortcut) actions.openTracked(tracked!!) else actions.open(item)
 }
 
-private val BrowserEntry.sizeLabel get() = when {
-    item.isGoogleNativeDoc -> "บนคลาวด์"
+private val BrowserEntry.sizeLabel: String @Composable get() = when {
+    item.isGoogleNativeDoc -> stringResource(R.string.in_cloud)
     item.sizeBytes > 0 -> FileUtils.formatBytes(item.sizeBytes)
     else -> "—"
 }
@@ -312,7 +312,7 @@ private fun FileRow(entry: BrowserEntry, actions: FileActions, details: Boolean,
     val tracked = entry.tracked
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
-    val date = remember(item.modifiedTimeMillis) { formatTimestamp(item.modifiedTimeMillis).ifEmpty { "—" } }
+    val date = formatTimestamp(item.modifiedTimeMillis).ifEmpty { "—" }
     val thin = tile || width < 510.dp
     val card = if (tile) Modifier.padding(vertical = 6.dp).clip(RoundedCornerShape(16.dp)).background(c.surfaceVariant) else Modifier
     Row(card.fillMaxWidth().heightIn(min = 70.dp).clickable { entry.openWith(actions) }
@@ -336,7 +336,11 @@ private fun FileRow(entry: BrowserEntry, actions: FileActions, details: Boolean,
         }
         if (details) {
             Text(date, Modifier.width(150.dp), c.onSurfaceVariant, style = t.bodyMedium)
-            if (wide) Text(resolveFileTypeLabel(item.extension, item.mimeType, item.isFolder), Modifier.width(120.dp),
+            if (wide) Text(when {
+                item.isFolder -> stringResource(R.string.folder)
+                item.extension.isEmpty() && !item.isGoogleNativeDoc -> stringResource(R.string.file)
+                else -> resolveFileTypeLabel(item.extension, item.mimeType, false)
+            }, Modifier.width(120.dp),
                 c.onSurfaceVariant, style = t.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(entry.sizeLabel, Modifier.width(100.dp), c.onSurfaceVariant, style = t.bodySmall)
         }
@@ -347,7 +351,7 @@ private fun FileRow(entry: BrowserEntry, actions: FileActions, details: Boolean,
 
 @Composable
 private fun PinMark() {
-    Icon(Icons.Outlined.PushPin, "ปักหมุดออฟไลน์", Modifier.padding(start = 7.dp).size(16.dp).rotate(28f), MaterialTheme.colorScheme.primary)
+    Icon(Icons.Outlined.PushPin, stringResource(R.string.offline), Modifier.padding(start = 7.dp).size(16.dp).rotate(28f), MaterialTheme.colorScheme.primary)
 }
 
 @Composable
@@ -372,12 +376,12 @@ private fun Status(entry: BrowserEntry, actions: FileActions) {
     val c = MaterialTheme.colorScheme
     val status = entry.tracked?.syncStatus
     val (label, icon, color) = when (status) {
-        null -> Triple("บนคลาวด์", Icons.Outlined.CloudQueue, c.onSurfaceVariant)
-        SyncStatus.SYNCED -> Triple("ซิงก์แล้ว", Icons.Outlined.CheckCircle, c.onSecondaryContainer)
-        SyncStatus.CONFLICT -> Triple("เลือกเวอร์ชัน", Icons.Outlined.WarningAmber, warningColor)
-        SyncStatus.ERROR -> Triple("ซิงก์ไม่สำเร็จ", Icons.Outlined.ErrorOutline, c.error)
-        SyncStatus.UPLOADING -> Triple("กำลังอัปโหลด", Icons.Outlined.CloudUpload, c.primary)
-        SyncStatus.PENDING_UPLOAD -> Triple("รอซิงก์", Icons.Outlined.CloudSync, c.primary)
+        null -> Triple(stringResource(R.string.in_cloud), Icons.Outlined.CloudQueue, c.onSurfaceVariant)
+        SyncStatus.SYNCED -> Triple(stringResource(R.string.synced), Icons.Outlined.CheckCircle, c.onSecondaryContainer)
+        SyncStatus.CONFLICT -> Triple(stringResource(R.string.choose_version), Icons.Outlined.WarningAmber, warningColor)
+        SyncStatus.ERROR -> Triple(stringResource(R.string.sync_failed), Icons.Outlined.ErrorOutline, c.error)
+        SyncStatus.UPLOADING -> Triple(stringResource(R.string.uploading), Icons.Outlined.CloudUpload, c.primary)
+        SyncStatus.PENDING_UPLOAD -> Triple(stringResource(R.string.pending_sync), Icons.Outlined.CloudSync, c.primary)
     }
     val modifier = if (status == SyncStatus.CONFLICT) Modifier.clip(CircleShape)
         .background(Color(0x22FF9A00)).clickable { actions.conflict(entry.tracked!!) }.padding(horizontal = 9.dp, vertical = 5.dp)
@@ -397,7 +401,7 @@ private fun FileMenu(entry: BrowserEntry, actions: FileActions) {
     val tracked = entry.tracked
     Box {
         IconButton({ open = true }) {
-            Icon(Icons.Outlined.MoreHoriz, "ตัวเลือกเพิ่มเติม", Modifier.size(if (folder) 18.dp else 23.dp),
+            Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.more_options), Modifier.size(if (folder) 18.dp else 23.dp),
                 c.onSurfaceVariant.copy(alpha = if (folder) .72f else 1f))
         }
         DropdownMenu(open, { open = false }) {
@@ -407,21 +411,21 @@ private fun FileMenu(entry: BrowserEntry, actions: FileActions) {
                     leadingIcon = { Icon(icon, null, tint = tint) })
             }
             if (!folder) {
-                action(if (file.isGoogleNativeDoc) "เปิดใน Google Docs" else "เปิดใน WPS PC", Icons.AutoMirrored.Outlined.OpenInNew) { entry.openWith(actions) }
+                action(if (file.isGoogleNativeDoc) stringResource(R.string.open_docs) else stringResource(R.string.open_wps), Icons.AutoMirrored.Outlined.OpenInNew) { entry.openWith(actions) }
                 if (file.isGoogleNativeDoc && !entry.shortcut)
-                    action("ส่งออกเป็น Office แล้วเปิดใน WPS", Icons.Outlined.SaveAs) { actions.export(file) }
-                action(if (tracked?.isPinned == true) "ยกเลิกปักหมุด" else "ปักหมุดออฟไลน์", Icons.Outlined.PushPin) {
+                    action(stringResource(R.string.export_wps), Icons.Outlined.SaveAs) { actions.export(file) }
+                action(if (tracked?.isPinned == true) stringResource(R.string.unpin) else stringResource(R.string.pin_offline), Icons.Outlined.PushPin) {
                     if (entry.shortcut) actions.pinTracked(tracked!!) else actions.pin(file)
                 }
                 if (tracked?.syncStatus == SyncStatus.CONFLICT)
-                    action("เลือกเวอร์ชัน", Icons.Outlined.WarningAmber) { actions.conflict(tracked) }
-                else if (tracked != null) action("ซิงก์ตอนนี้", Icons.Outlined.Sync) { actions.sync(tracked) }
+                    action(stringResource(R.string.choose_version), Icons.Outlined.WarningAmber) { actions.conflict(tracked) }
+                else if (tracked != null) action(stringResource(R.string.sync_now), Icons.Outlined.Sync) { actions.sync(tracked) }
             }
             if (!entry.shortcut) {
-                action("แชร์ลิงก์", Icons.Outlined.Link) { actions.share(file) }
-                action("เปลี่ยนชื่อ", Icons.Outlined.DriveFileRenameOutline) { actions.rename(file) }
+                action(stringResource(R.string.share_link), Icons.Outlined.Link) { actions.share(file) }
+                action(stringResource(R.string.rename), Icons.Outlined.DriveFileRenameOutline) { actions.rename(file) }
                 HorizontalDivider()
-                action("ย้ายลงถังขยะ", Icons.Outlined.DeleteOutline, true) { actions.trash(file) }
+                action(stringResource(R.string.trash), Icons.Outlined.DeleteOutline, true) { actions.trash(file) }
             }
         }
     }

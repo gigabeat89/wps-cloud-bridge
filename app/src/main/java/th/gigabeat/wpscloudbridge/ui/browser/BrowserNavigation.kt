@@ -21,22 +21,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
 import th.gigabeat.wpscloudbridge.util.FileUtils
 
-internal val SidebarFilter.title: String get() = when (this) {
-    SidebarFilter.CLOUD_FILES -> "ไฟล์ทั้งหมด"
-    SidebarFilter.RECENT_OPENED -> "เปิดล่าสุด"
-    SidebarFilter.PINNED_OFFLINE -> "ปักหมุดออฟไลน์"
-    SidebarFilter.PENDING_SYNC -> "รอซิงก์"
+internal val SidebarFilter.title: String @Composable get() = when (this) {
+    SidebarFilter.CLOUD_FILES -> stringResource(R.string.all_files)
+    SidebarFilter.RECENT_OPENED -> stringResource(R.string.recent)
+    SidebarFilter.PINNED_OFFLINE -> stringResource(R.string.offline)
+    SidebarFilter.PENDING_SYNC -> stringResource(R.string.pending_sync)
 }
 
 @Composable
@@ -58,7 +60,7 @@ internal fun BrowserSidebar(
                 Spacer(Modifier.width(12.dp))
                 Text("WPS Cloud Bridge", style = t.titleLarge, fontWeight = FontWeight.Bold)
             }
-            Text("ทางลัด", Modifier.padding(start = 14.dp, bottom = 6.dp), c.onSurfaceVariant, style = t.labelMedium)
+            Text(stringResource(R.string.shortcuts), Modifier.padding(start = 14.dp, bottom = 6.dp), c.onSurfaceVariant, style = t.labelMedium)
             for (filter in SidebarFilter.entries) {
                 if (filter == SidebarFilter.CLOUD_FILES) continue
                 val icon = when (filter) {
@@ -76,7 +78,7 @@ internal fun BrowserSidebar(
                     navigate(filter)
                 }
             }
-            Text("บัญชีคลาวด์", Modifier.padding(start = 14.dp, top = 24.dp, bottom = 9.dp),
+            Text(stringResource(R.string.accounts), Modifier.padding(start = 14.dp, top = 24.dp, bottom = 9.dp),
                 c.onSurfaceVariant, style = t.labelMedium)
             state.accounts.forEach { account ->
                 key(account.id) {
@@ -97,39 +99,39 @@ internal fun BrowserSidebar(
                         var options by remember { mutableStateOf(false) }
                         Box {
                             IconButton({ options = true }) {
-                                Icon(Icons.Outlined.MoreHoriz, "จัดการบัญชี", tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.manage_account), tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
                             }
                             DropdownMenu(options, { options = false }) {
-                                DropdownMenuItem({ Text("นำบัญชีออก", color = c.error) }, { options = false; remove(account) },
+                                DropdownMenuItem({ Text(stringResource(R.string.remove_account), color = c.error) }, { options = false; remove(account) },
                                     leadingIcon = { Icon(Icons.Outlined.PersonRemove, null, tint = c.error) })
                             }
                         }
                     }
                 }
             }
-            SideAction("เพิ่มบัญชี", Icons.Outlined.AddCircleOutline, click = add)
+            SideAction(stringResource(R.string.add_account), Icons.Outlined.AddCircleOutline, click = add)
             Spacer(Modifier.height(25.dp))
         }
         state.selectedAccount?.takeIf { it.quotaTotalBytes > 0 }?.let { account ->
             val fraction = (account.quotaUsedBytes.toFloat() / account.quotaTotalBytes).coerceIn(0f, 1f)
             Column(Modifier.padding(horizontal = 14.dp, vertical = 19.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Row {
-                    Text("พื้นที่ ${account.provider.displayName}", Modifier.weight(1f), style = t.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.provider_storage, account.provider.displayName), Modifier.weight(1f), style = t.labelMedium, fontWeight = FontWeight.Bold)
                     Text("${(fraction * 100).toInt()}%", color = c.onSurfaceVariant, style = t.labelSmall)
                 }
                 Box(Modifier.fillMaxWidth().height(6.dp).background(c.outline.copy(.18f), CircleShape)) {
                     Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(
                         Brush.horizontalGradient(listOf(RoyalBlue, Color(0xFF56BEFF))), CircleShape))
                 }
-                Text("ใช้ไป ${FileUtils.formatBytes(account.quotaUsedBytes)} จาก ${FileUtils.formatBytes(account.quotaTotalBytes)}",
+                Text(stringResource(R.string.quota, FileUtils.formatBytes(account.quotaUsedBytes), FileUtils.formatBytes(account.quotaTotalBytes)),
                     style = t.labelSmall, color = c.onSurfaceVariant)
             }
         }
         HorizontalDivider()
         Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { SideAction("ตั้งค่า", Icons.Outlined.Settings, click = settings) }
+            Box(Modifier.weight(1f)) { SideAction(stringResource(R.string.settings), Icons.Outlined.Settings, click = settings) }
             IconButton(LocalToggleTheme.current) {
-                Icon(if (LocalDark.current) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, "สลับโหมดสว่างและมืด")
+                Icon(if (LocalDark.current) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, stringResource(R.string.toggle_theme))
             }
         }
     }
@@ -173,18 +175,18 @@ internal fun BrowserHeader(
         val narrow = maxWidth < 520.dp
         Column(Modifier.padding(top = if (compact) 10.dp else 26.dp, bottom = if (compact) 8.dp else 22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrow) 2.dp else 12.dp)) {
-                IconButton(toggle) { Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "แถบด้านข้าง", tint = c.primary) }
+                IconButton(toggle) { Icon(Icons.AutoMirrored.Outlined.ViewSidebar, stringResource(R.string.sidebar), tint = c.primary) }
                 if (state.sidebarFilter != SidebarFilter.CLOUD_FILES) IconButton(allFiles) {
-                    Icon(Icons.Outlined.ChevronLeft, "ไฟล์ทั้งหมด", tint = c.primary)
+                    Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.all_files), tint = c.primary)
                 }
                 if (nested && !narrow) IconButton({ navigate(state.breadcrumbs.lastIndex - 1) }) {
-                    Icon(Icons.Outlined.ChevronLeft, "ย้อนกลับ", tint = c.primary)
+                    Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.back), tint = c.primary)
                 }
                 Text(title, Modifier.weight(1f), style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (cloud && !compact) {
                     SearchBox(state.searchQuery, change, submit, Modifier.width((this@BoxWithConstraints.maxWidth * .27f).coerceAtMost(300.dp)))
-                    IconButton(refresh) { Icon(Icons.Outlined.Refresh, "รีเฟรช", tint = c.primary) }
+                    IconButton(refresh) { Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh), tint = c.primary) }
                 }
                 if (!narrow && state.accounts.isNotEmpty()) ViewSwitcher(state.viewMode, view)
                 if (cloud) {
@@ -194,10 +196,10 @@ internal fun BrowserHeader(
                             contentPadding = PaddingValues(horizontal = if (narrow) 12.dp else 20.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = Color.White)) {
                             Icon(Icons.Outlined.Add, null)
-                            Text(" สร้าง")
+                            Text(stringResource(R.string.create_button), Modifier.padding(start = 4.dp))
                         }
                         DropdownMenu(open, { open = false }) {
-                            DropdownMenuItem({ Text("โฟลเดอร์ใหม่") }, { open = false; folder() },
+                            DropdownMenuItem({ Text(stringResource(R.string.new_folder)) }, { open = false; folder() },
                                 leadingIcon = { FolderArt("", 36.dp) })
                             HorizontalDivider()
                             NewDocumentType.entries.forEach { type ->
@@ -212,7 +214,7 @@ internal fun BrowserHeader(
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (cloud) {
                         SearchBox(state.searchQuery, change, submit, Modifier.weight(1f))
-                        IconButton(refresh) { Icon(Icons.Outlined.Refresh, "รีเฟรช", tint = c.primary) }
+                        IconButton(refresh) { Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh), tint = c.primary) }
                     } else Spacer(Modifier.weight(1f))
                     if (narrow) ViewSwitcher(state.viewMode, view)
                 }
@@ -223,7 +225,7 @@ internal fun BrowserHeader(
                 Row(Modifier.horizontalScroll(scroll), verticalAlignment = Alignment.CenterVertically) {
                     state.breadcrumbs.forEachIndexed { index, crumb ->
                         if (index > 0) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), c.onSurfaceVariant)
-                        TextButton({ navigate(index) }) { Text(crumb.name, maxLines = 1) }
+                        TextButton({ navigate(index) }) { Text(crumb.name.ifEmpty { stringResource(R.string.home) }, maxLines = 1) }
                     }
                 }
             }
@@ -241,13 +243,13 @@ private fun SearchBox(query: String, change: (String) -> Unit, submit: () -> Uni
         cursorBrush = SolidColor(c.primary), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { search() })) { field ->
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(search) { Icon(Icons.Outlined.Search, "ค้นหา", tint = c.onSurfaceVariant) }
+            IconButton(search) { Icon(Icons.Outlined.Search, stringResource(R.string.search), tint = c.onSurfaceVariant) }
             Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) Text("ค้นหาไฟล์", color = c.onSurfaceVariant, maxLines = 1)
+                if (query.isEmpty()) Text(stringResource(R.string.search_files), color = c.onSurfaceVariant, maxLines = 1)
                 field()
             }
             if (query.isNotEmpty()) IconButton({ change(""); search() }) {
-                Icon(Icons.Outlined.Cancel, "ล้างคำค้นหา", tint = c.onSurfaceVariant)
+                Icon(Icons.Outlined.Cancel, stringResource(R.string.clear_search), tint = c.onSurfaceVariant)
             }
         }
     }
@@ -256,7 +258,7 @@ private fun SearchBox(query: String, change: (String) -> Unit, submit: () -> Uni
 @Composable
 private fun ViewSwitcher(mode: FileViewMode, view: (FileViewMode) -> Unit) {
     Segments(listOf(FileViewMode.DETAILS, FileViewMode.GRID), mode, view, equalWidth = false) {
-        if (it == FileViewMode.DETAILS) Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, it.label)
-        else Icon(Icons.Outlined.GridView, it.label, Modifier.size(21.dp))
+        if (it == FileViewMode.DETAILS) Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, stringResource(it.label))
+        else Icon(Icons.Outlined.GridView, stringResource(it.label), Modifier.size(21.dp))
     }
 }

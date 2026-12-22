@@ -11,9 +11,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
@@ -111,20 +113,20 @@ fun CloudBrowserScreen(
                             .padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(it, Modifier.weight(1f).heightIn(max = 100.dp).verticalScroll(rememberScrollState()),
                                 color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodySmall)
-                            TextButton(onRefresh) { Text("ลองใหม่") }
+                            TextButton(onRefresh) { Text(stringResource(R.string.retry)) }
                         }
                     }
                     if (state.accounts.isEmpty() && cloud) {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                             BridgeMark(84.dp)
-                            Text("เชื่อมต่อคลาวด์ของคุณ", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.headlineMedium)
-                            Text("เปิดเอกสารใน WPS แล้วซิงก์กลับไปยังบัญชีเดิม", Modifier.padding(top = 6.dp, bottom = 20.dp),
+                            Text(stringResource(R.string.connect_cloud), Modifier.padding(top = 20.dp), style = MaterialTheme.typography.headlineMedium)
+                            Text(stringResource(R.string.connect_description), Modifier.padding(top = 6.dp, bottom = 20.dp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                             CloudProviderType.entries.forEach { provider ->
                                 OutlinedButton({ onAddAccount(provider) }, Modifier.width(263.dp).padding(vertical = 4.dp).heightIn(min = 52.dp)) {
                                     ProviderIcon(provider)
-                                    Text("เชื่อมต่อ ${provider.displayName}", Modifier.padding(start = 12.dp))
+                                    Text(stringResource(R.string.connect_provider, provider.displayName), Modifier.padding(start = 12.dp))
                                 }
                             }
                         }
@@ -164,10 +166,10 @@ fun CloudBrowserScreen(
 
     if (showCreateFolderDialog) {
         TextInputDialog(
-            title = "สร้างโฟลเดอร์ใหม่",
-            label = "ชื่อโฟลเดอร์",
+            title = stringResource(R.string.create_folder),
+            label = stringResource(R.string.folder_name),
             initialValue = "",
-            confirmText = "สร้าง",
+            confirmText = stringResource(R.string.create),
             onDismiss = { showCreateFolderDialog = false },
             onConfirm = { name ->
                 showCreateFolderDialog = false
@@ -178,10 +180,10 @@ fun CloudBrowserScreen(
 
     renameTarget?.let { target ->
         TextInputDialog(
-            title = "เปลี่ยนชื่อ",
-            label = "ชื่อใหม่",
+            title = stringResource(R.string.rename),
+            label = stringResource(R.string.new_name),
             initialValue = target.name,
-            confirmText = "บันทึก",
+            confirmText = stringResource(R.string.save),
             onDismiss = { renameTarget = null },
             onConfirm = { newName ->
                 renameTarget = null
@@ -200,10 +202,10 @@ fun CloudBrowserScreen(
                     tint = MaterialTheme.colorScheme.error
                 )
             },
-            title = { Text("ย้ายลงถังขยะ?") },
+            title = { Text(stringResource(R.string.trash_title)) },
             text = {
                 Text(
-                    "ต้องการย้าย \"${target.name}\" ลงถังขยะบน Cloud หรือไม่? คุณยังสามารถกู้คืนจากถังขยะของผู้ให้บริการได้"
+                    stringResource(R.string.trash_confirmation, target.name)
                 )
             },
             confirmButton = {
@@ -214,12 +216,12 @@ fun CloudBrowserScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("ย้ายลงถังขยะ")
+                    Text(stringResource(R.string.trash))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { trashTarget = null }) {
-                    Text("ยกเลิก")
+                    Text(stringResource(R.string.cancel))
                 }
             }
         )
@@ -228,9 +230,9 @@ fun CloudBrowserScreen(
     removeAccountTarget?.let { acc ->
         AlertDialog(
             onDismissRequest = { removeAccountTarget = null },
-            title = { Text("นำบัญชีออก?") },
+            title = { Text(stringResource(R.string.remove_title)) },
             text = {
-                Text("ต้องการนำบัญชี ${acc.email} (${acc.provider.displayName}) ออกจากแอปหรือไม่? ไฟล์บน Cloud จะไม่ถูกลบ")
+                Text(stringResource(R.string.remove_confirmation, acc.email, acc.provider.displayName))
             },
             confirmButton = {
                 Button(
@@ -240,12 +242,12 @@ fun CloudBrowserScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("นำบัญชีออก")
+                    Text(stringResource(R.string.remove_account))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { removeAccountTarget = null }) {
-                    Text("ยกเลิก")
+                    Text(stringResource(R.string.cancel))
                 }
             }
         )

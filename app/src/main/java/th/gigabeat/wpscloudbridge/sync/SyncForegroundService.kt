@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import th.gigabeat.wpscloudbridge.MainActivity
 import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.appString
 
 /**
  * Lightweight dataSync Foreground Service started ONLY while active cloud uploads/downloads run,
@@ -36,7 +37,7 @@ class SyncForegroundService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                val message = intent?.getStringExtra(EXTRA_MESSAGE) ?: "กำลังซิงค์ไฟล์ขึ้น Cloud..."
+                val message = intent?.getStringExtra(EXTRA_MESSAGE) ?: appString(R.string.syncing_cloud)
                 val notification = buildNotification(this, message)
                 val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -57,13 +58,15 @@ class SyncForegroundService : Service() {
         fun ensureNotificationChannel(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val existing = nm.getNotificationChannel(CHANNEL_ID)
-            if (existing == null) {
+            val name = context.appString(R.string.sync_notification_channel_name)
+            val detail = context.appString(R.string.sync_notification_channel_desc)
+            if (existing == null || existing.name != name || existing.description != detail) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    context.getString(R.string.sync_notification_channel_name),
+                    name,
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = context.getString(R.string.sync_notification_channel_desc)
+                    description = detail
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)

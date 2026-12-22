@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.SyncLogEntity
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
@@ -96,7 +97,7 @@ class SlideOverDrawerView(
             setTextColor(palette.text)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val closeBtn = styledChipButton("ปิด") { onClose() }
+        val closeBtn = styledChipButton(context.getString(R.string.close)) { onClose() }
         header.addView(title)
         header.addView(closeBtn)
         panel.addView(header)
@@ -117,7 +118,7 @@ class SlideOverDrawerView(
         panel.addView(scroll)
 
         // Footer button to open full Companion App
-        val openAppBtn = primaryButton("เปิดไฟล์ทั้งหมด") {
+        val openAppBtn = primaryButton(context.getString(R.string.open_all_files)) {
             onClose()
             onOpenApp()
         }
@@ -145,13 +146,13 @@ class SlideOverDrawerView(
         contentContainer.removeAllViews()
 
         // Active file card
-        sectionTitle("ไฟล์ที่กำลังเปิด")
+        sectionTitle(context.getString(R.string.active_file))
         if (activeFile != null) {
             val card = cardLayout()
             card.addView(textLine(activeFile.fileName, 14f, true, palette.text))
             card.addView(
                 textLine(
-                    "${activeFile.provider.displayName} • ${activeFile.syncStatus.label}",
+                    "${activeFile.provider.displayName} • ${context.getString(activeFile.syncStatus.labelRes)}",
                     12f,
                     false,
                     palette.color(activeFile.syncStatus)
@@ -164,36 +165,36 @@ class SlideOverDrawerView(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
             }
-            actions.addView(styledChipButton("ซิงก์ตอนนี้") { onForceSync(activeFile) })
+            actions.addView(styledChipButton(context.getString(R.string.sync_now)) { onForceSync(activeFile) })
             card.addView(actions)
 
             if (activeFile.syncStatus == SyncStatus.CONFLICT) {
-                card.addView(textLine("ไฟล์บนคลาวด์มีการแก้ไขจากเครื่องอื่น", 12f, true, palette.warning).apply {
+                card.addView(textLine(context.getString(R.string.remote_changed), 12f, true, palette.warning).apply {
                     setPadding(0, dp(10), 0, dp(6))
                 })
-                card.addView(primaryButton("เก็บทั้งสองเวอร์ชัน (แนะนำ)") {
+                card.addView(primaryButton(context.getString(R.string.keep_both)) {
                     onResolveConflict(activeFile, ConflictResolutionChoice.SAFE_COPY)
                 })
-                card.addView(secondaryRowButton("ใช้ไฟล์ในเครื่องเขียนทับคลาวด์") {
+                card.addView(secondaryRowButton(context.getString(R.string.overwrite_remote)) {
                     onResolveConflict(activeFile, ConflictResolutionChoice.OVERWRITE_CLOUD)
                 })
-                card.addView(secondaryRowButton("ทิ้งการแก้ไขในเครื่องแล้วโหลดจากคลาวด์") {
+                card.addView(secondaryRowButton(context.getString(R.string.discard_local)) {
                     onResolveConflict(activeFile, ConflictResolutionChoice.DOWNLOAD_REMOTE)
                 })
             }
             contentContainer.addView(card)
         } else {
             val emptyCard = cardLayout()
-            emptyCard.addView(textLine("ยังไม่มีไฟล์ Cloud ที่ถูกติดตามในรอบนี้", 12f, false, palette.secondary))
+            emptyCard.addView(textLine(context.getString(R.string.no_active_file), 12f, false, palette.secondary))
             contentContainer.addView(emptyCard)
         }
 
         // Link local file section
-        sectionTitle("เชื่อมไฟล์ในเครื่องกับคลาวด์")
+        sectionTitle(context.getString(R.string.link_local))
         val linkCard = cardLayout()
         linkCard.addView(
             secondaryRowButton(
-                if (showLocalPicker) "ซ่อนรายการไฟล์ในเครื่อง" else "สแกนไฟล์ใน PCEngine/Documents/"
+                if (showLocalPicker) context.getString(R.string.hide_local) else context.getString(R.string.scan_local)
             ) {
                 showLocalPicker = !showLocalPicker
                 render(activeFile, recentFiles, recentLogs, accounts, localUnlinkedFiles)
@@ -201,13 +202,13 @@ class SlideOverDrawerView(
         )
         if (showLocalPicker) {
             if (accounts.isEmpty()) {
-                linkCard.addView(textLine("ยังไม่ได้เชื่อมต่อบัญชี Cloud กรุณาเพิ่มบัญชีในแอปก่อน", 12f, false, palette.error))
+                linkCard.addView(textLine(context.getString(R.string.connect_first), 12f, false, palette.error))
             } else if (localUnlinkedFiles.isEmpty()) {
-                linkCard.addView(textLine("ไม่พบไฟล์เอกสารล่าสุดใน /sdcard/PCEngine/Documents/", 12f, false, palette.secondary))
+                linkCard.addView(textLine(context.getString(R.string.no_local_files), 12f, false, palette.secondary))
             } else {
                 val targetAccount = accounts.first()
                 linkCard.addView(
-                    textLine("ปลายทาง: ${targetAccount.provider.displayName} (${targetAccount.email})", 11f, false, palette.secondary)
+                    textLine(context.getString(R.string.destination, targetAccount.provider.displayName, targetAccount.email), 11f, false, palette.secondary)
                         .apply { setPadding(0, dp(4), 0, dp(4)) }
                 )
                 localUnlinkedFiles.take(6).forEach { file ->
@@ -223,7 +224,7 @@ class SlideOverDrawerView(
                     info.addView(textLine(file.name, 12f, true, palette.text))
                     info.addView(textLine(FileUtils.formatBytes(file.length()), 11f, false, palette.secondary))
                     row.addView(info)
-                    row.addView(styledChipButton("เชื่อม") {
+                    row.addView(styledChipButton(context.getString(R.string.link)) {
                         onLinkLocalFile(file, targetAccount)
                         showLocalPicker = false
                     })
@@ -234,10 +235,10 @@ class SlideOverDrawerView(
         contentContainer.addView(linkCard)
 
         // Quick switch recent files
-        sectionTitle("เปิดล่าสุด")
+        sectionTitle(context.getString(R.string.recent))
         val recentCard = cardLayout()
         if (recentFiles.isEmpty()) {
-            recentCard.addView(textLine("ยังไม่มีประวัติไฟล์ที่เปิดผ่าน WPS Cloud Bridge", 12f, false, palette.secondary))
+            recentCard.addView(textLine(context.getString(R.string.no_recent), 12f, false, palette.secondary))
         } else {
             recentFiles.take(6).forEach { item ->
                 val row = LinearLayout(context).apply {
@@ -259,7 +260,7 @@ class SlideOverDrawerView(
                 row.addView(textLine(item.fileName, 13f, true, palette.text))
                 row.addView(
                     textLine(
-                        "${item.provider.displayName} • ${item.syncStatus.label}${if (item.isPinned) " • ปักหมุด" else ""}",
+                        "${item.provider.displayName} • ${context.getString(item.syncStatus.labelRes)}${if (item.isPinned) " • ${context.getString(R.string.pinned)}" else ""}",
                         11f,
                         false,
                         palette.color(item.syncStatus)
@@ -271,10 +272,10 @@ class SlideOverDrawerView(
         contentContainer.addView(recentCard)
 
         // Recent 5 sync logs
-        sectionTitle("ประวัติการซิงก์")
+        sectionTitle(context.getString(R.string.sync_history))
         val logCard = cardLayout()
         if (recentLogs.isEmpty()) {
-            logCard.addView(textLine("ยังไม่มีกิจกรรม", 12f, false, palette.secondary))
+            logCard.addView(textLine(context.getString(R.string.no_activity), 12f, false, palette.secondary))
         } else {
             val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
             recentLogs.take(5).forEach { log ->

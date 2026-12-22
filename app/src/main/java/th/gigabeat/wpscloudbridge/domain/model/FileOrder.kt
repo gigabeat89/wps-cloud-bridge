@@ -1,11 +1,6 @@
 package th.gigabeat.wpscloudbridge.domain.model
 
-enum class FileSortField(val label: String) {
-    NAME("ชื่อ"),
-    MODIFIED("แก้ไขล่าสุด"),
-    TYPE("ประเภท"),
-    SIZE("ขนาด")
-}
+enum class FileSortField { NAME, MODIFIED, TYPE, SIZE }
 
 data class SortRule(
     val field: FileSortField,

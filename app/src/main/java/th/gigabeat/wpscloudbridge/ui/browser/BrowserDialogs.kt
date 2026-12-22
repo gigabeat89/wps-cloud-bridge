@@ -14,11 +14,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
@@ -26,7 +27,7 @@ import th.gigabeat.wpscloudbridge.util.FileUtils
 
 @Composable
 internal fun AddAccountProviderDialog(onDismiss: () -> Unit, onSelectProvider: (CloudProviderType) -> Unit) {
-    AlertDialog(onDismiss, title = { Text("เพิ่มบัญชีคลาวด์") }, text = {
+    AlertDialog(onDismiss, title = { Text(stringResource(R.string.add_cloud_account)) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CloudProviderType.entries.forEach { provider ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -38,19 +39,20 @@ internal fun AddAccountProviderDialog(onDismiss: () -> Unit, onSelectProvider: (
                 }
             }
         }
-    }, confirmButton = { TextButton(onDismiss) { Text("ยกเลิก") } })
+    }, confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } })
 }
 
 @Composable
 internal fun CreateNewFileDialog(type: NewDocumentType, onDismiss: () -> Unit, onCreate: (NewDocumentType, String) -> Unit) {
-    var name by rememberSaveable { mutableStateOf("เอกสารใหม่") }
-    AlertDialog(onDismiss, icon = { Paper(type.extension, large = true) }, title = { Text("สร้าง ${type.label}") },
+    val defaultName = stringResource(R.string.new_document)
+    var name by rememberSaveable { mutableStateOf(defaultName) }
+    AlertDialog(onDismiss, icon = { Paper(type.extension, large = true) }, title = { Text(stringResource(R.string.create_type, type.label)) },
         text = {
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("ชื่อไฟล์") }, suffix = { Text(".${type.extension}") })
+                label = { Text(stringResource(R.string.file_name)) }, suffix = { Text(".${type.extension}") })
         }, confirmButton = {
-            Button({ onCreate(type, name.trim()) }, enabled = name.isNotBlank()) { Text("สร้างและเปิดใน WPS") }
-        }, dismissButton = { TextButton(onDismiss) { Text("ยกเลิก") } })
+            Button({ onCreate(type, name.trim()) }, enabled = name.isNotBlank()) { Text(stringResource(R.string.create_and_open)) }
+        }, dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } })
 }
 
 @Composable
@@ -88,7 +90,7 @@ internal fun TextInputDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("ยกเลิก")
+                Text(stringResource(R.string.cancel))
             }
         }
     )
@@ -115,14 +117,14 @@ internal fun ConflictResolutionDialog(
         },
         title = {
             Text(
-                text = "เลือกเวอร์ชันที่จะใช้",
+                text = stringResource(R.string.choose_file_version),
                 style = MaterialTheme.typography.titleMedium
             )
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "ไฟล์ \"${tracked.fileName}\" บน ${tracked.provider.displayName} มีการเปลี่ยนแปลงตั้งแต่เปิดใช้งานล่าสุด โปรดเลือกวิธีจัดการ",
+                    text = stringResource(R.string.version_conflict, tracked.fileName, tracked.provider.displayName),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -139,7 +141,7 @@ internal fun ConflictResolutionDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("เวอร์ชันบน MatePad", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(stringResource(R.string.matepad_version), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
                                 text = "${FileUtils.formatBytes(tracked.fileSizeBytes)} • ${formatTimestamp(tracked.lastOpenedAt)}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -148,7 +150,7 @@ internal fun ConflictResolutionDialog(
                         }
                         if (remote != null) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("เวอร์ชันบน Cloud", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(R.string.cloud_version), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     text = "${FileUtils.formatBytes(remote.sizeBytes)} • ${formatTimestamp(remote.modifiedTimeMillis)}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -166,7 +168,7 @@ internal fun ConflictResolutionDialog(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = Color.White)
                     ) {
-                        Text("เก็บทั้งสองเวอร์ชัน (แนะนำ)")
+                        Text(stringResource(R.string.keep_both))
                     }
                     OutlinedButton(
                         onClick = { onResolve(ConflictResolutionChoice.OVERWRITE_CLOUD) },
@@ -174,7 +176,7 @@ internal fun ConflictResolutionDialog(
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, warningColor)
                     ) {
-                        Text("ใช้ไฟล์ในเครื่องเขียนทับคลาวด์", color = warningColor)
+                        Text(stringResource(R.string.overwrite_remote), color = warningColor)
                     }
                     OutlinedButton(
                         onClick = { onResolve(ConflictResolutionChoice.DOWNLOAD_REMOTE) },
@@ -183,7 +185,7 @@ internal fun ConflictResolutionDialog(
                     ) {
                         Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("ทิ้งการแก้ไขในเครื่องแล้วโหลดจากคลาวด์")
+                        Text(stringResource(R.string.discard_local))
                     }
                 }
             }
@@ -191,13 +193,15 @@ internal fun ConflictResolutionDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("ตัดสินใจภายหลัง")
+                Text(stringResource(R.string.decide_later))
             }
         }
     )
 }
 
+@Composable
 internal fun formatTimestamp(millis: Long): String {
     if (millis <= 0L) return ""
-    return SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("th-TH")).format(Date(millis))
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    return remember(millis, locale) { SimpleDateFormat("dd MMM HH:mm", locale).format(Date(millis)) }
 }

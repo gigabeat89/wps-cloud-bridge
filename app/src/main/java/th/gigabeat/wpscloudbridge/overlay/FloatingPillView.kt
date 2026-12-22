@@ -71,10 +71,11 @@ class FloatingPillView(
         }
         label.text = when {
             status == SyncStatus.SYNCED && activeFileName != null -> activeFileName
-            status == SyncStatus.PENDING_UPLOAD && attentionCount > 0 -> "${status.label} ($attentionCount)"
-            else -> status.label
+            status == SyncStatus.CONFLICT -> context.getString(R.string.log_conflict)
+            status == SyncStatus.PENDING_UPLOAD && attentionCount > 0 -> "${context.getString(R.string.pill_pending)} ($attentionCount)"
+            else -> context.getString(status.labelRes)
         }
-        contentDescription = "เปิดแผงซิงก์ · ${status.label}"
+        contentDescription = context.getString(R.string.open_sync_panel, context.getString(status.labelRes))
         background = GradientDrawable().apply {
             cornerRadius = dp(30).toFloat()
             setColor(if (status == SyncStatus.CONFLICT) palette.warningTint else palette.surface)

@@ -72,7 +72,7 @@ class ConflictResolverTest {
         val logDao = FakeSyncLogDao()
         val cache = CacheManager(dao, tempFolder.newFolder("cache"))
         val provider = StubConflictProvider()
-        val resolver = ConflictResolver(dao, logDao, cache) { provider }
+        val resolver = ConflictResolver(dao, logDao, cache, SyncMessages { _, _ -> "test" }) { provider }
 
         val local = cache.localFileFor("acc1", "orig1", "งบประมาณ.xlsx")
         local.parentFile?.mkdirs()
@@ -108,7 +108,7 @@ class ConflictResolverTest {
         val logDao = FakeSyncLogDao()
         val cache = CacheManager(dao, tempFolder.newFolder("cache2"))
         val provider = StubConflictProvider()
-        val resolver = ConflictResolver(dao, logDao, cache) { provider }
+        val resolver = ConflictResolver(dao, logDao, cache, SyncMessages { _, _ -> "test" }) { provider }
 
         val local = cache.localFileFor("acc1", "orig2", "report.docx")
         local.parentFile?.mkdirs()

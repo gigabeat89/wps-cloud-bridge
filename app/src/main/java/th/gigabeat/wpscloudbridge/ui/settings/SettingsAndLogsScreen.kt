@@ -13,11 +13,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import th.gigabeat.wpscloudbridge.AppLanguage
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.auth.OAuthClientConfig
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
@@ -32,6 +35,8 @@ fun SettingsAndLogsScreen(
     options: List<AccessOption>,
     battery: () -> Unit,
     onTheme: (Boolean?) -> Unit,
+    language: AppLanguage,
+    onLanguage: (AppLanguage) -> Unit,
     onBack: () -> Unit,
     onDebounceSecondsChange: (Float) -> Unit,
     onCacheMaxAgeDaysChange: (Int) -> Unit,
@@ -51,42 +56,45 @@ fun SettingsAndLogsScreen(
     val logs = state.logs
     val left: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Group("ลักษณะหน้าจอ", Icons.Outlined.Contrast) {
+            Group(stringResource(R.string.appearance), Icons.Outlined.Contrast) {
                 Segments(listOf(null, false, true), prefs.darkTheme, onTheme, Modifier.fillMaxWidth()) {
-                    Text(when (it) { true -> "มืด"; false -> "สว่าง"; null -> "ตามระบบ" }, style = t.labelLarge)
+                    Text(when (it) { true -> stringResource(R.string.dark); false -> stringResource(R.string.light); null -> stringResource(R.string.system) }, style = t.labelLarge)
                 }
             }
-            Group("ซิงก์อัตโนมัติ", Icons.Outlined.CloudSync) {
+            Group(stringResource(R.string.language), Icons.Outlined.Language) {
+                LanguagePicker(language, onLanguage)
+            }
+            Group(stringResource(R.string.auto_sync), Icons.Outlined.CloudSync) {
                 Row {
-                    Text("รอหลังบันทึก", Modifier.weight(1f))
-                    Text("$delay วินาที", color = c.primary, style = t.titleMedium)
+                    Text(stringResource(R.string.save_delay), Modifier.weight(1f))
+                    Text(stringResource(R.string.seconds, delay), color = c.primary, style = t.titleMedium)
                 }
                 Slider(value = delay, onValueChange = { delay = it },
                     onValueChangeFinished = { onDebounceSecondsChange(delay) }, valueRange = 1f..5f, steps = 7)
-                Text("รอให้ WPS เขียนไฟล์เสร็จก่อนอัปโหลดกลับคลาวด์", style = t.bodySmall, color = c.onSurfaceVariant)
+                Text(stringResource(R.string.save_hint), style = t.bodySmall, color = c.onSurfaceVariant)
             }
-            Group("พื้นที่ในเครื่อง", Icons.Outlined.Storage) {
-                Text("เก็บแคชสูงสุด", style = t.titleSmall)
+            Group(stringResource(R.string.local_storage), Icons.Outlined.Storage) {
+                Text(stringResource(R.string.cache_age), style = t.titleSmall)
                 Segments(listOf(3, 7, 14, 30), prefs.cacheMaxAgeDays, onCacheMaxAgeDaysChange,
-                    Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 17.dp)) { Text("$it วัน", style = t.bodySmall) }
-                Text("ขนาดแคชสูงสุด (MB)", style = t.titleSmall)
+                    Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 17.dp)) { Text(stringResource(R.string.days, it), style = t.bodySmall) }
+                Text(stringResource(R.string.cache_size), style = t.titleSmall)
                 Segments(listOf(250, 500, 1024, 2048), prefs.cacheMaxSizeMb, onCacheMaxSizeMbChange,
                     Modifier.fillMaxWidth().padding(vertical = 10.dp)) { Text("$it", style = t.bodySmall) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("ใช้ไป ${FileUtils.formatBytes(state.cacheSizeBytes)}", Modifier.weight(1f), color = c.onSurfaceVariant, style = t.bodySmall)
-                    TextButton({ clear = true }) { Text("ล้างแคช") }
+                    Text(stringResource(R.string.cache_used, FileUtils.formatBytes(state.cacheSizeBytes)), Modifier.weight(1f), color = c.onSurfaceVariant, style = t.bodySmall)
+                    TextButton({ clear = true }) { Text(stringResource(R.string.clear_cache)) }
                 }
             }
         }
     }
     val right: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Group("สิทธิ์การใช้งาน", Icons.Outlined.VerifiedUser) { AccessList(options, battery) }
-            Group("คิวซิงก์", Icons.Outlined.Sync) {
+            Group(stringResource(R.string.permissions), Icons.Outlined.VerifiedUser) { AccessList(options, battery) }
+            Group(stringResource(R.string.sync_queue), Icons.Outlined.Sync) {
                 if (state.pendingQueue.isEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.CheckCircle, null, tint = c.onSecondaryContainer)
-                        Text("ไม่มีไฟล์รอซิงก์", Modifier.padding(start = 10.dp), color = c.onSurfaceVariant)
+                        Text(stringResource(R.string.nothing_pending), Modifier.padding(start = 10.dp), color = c.onSurfaceVariant)
                     }
                 }
                 state.pendingQueue.forEach { file ->
@@ -94,15 +102,15 @@ fun SettingsAndLogsScreen(
                         Column(Modifier.weight(1f)) {
                             Text(file.fileName, style = t.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val status = when (file.syncStatus) {
-                                SyncStatus.CONFLICT -> "เลือกเวอร์ชันได้ในเมนูรอซิงก์"
-                                SyncStatus.ERROR -> file.lastError ?: "ซิงก์ไม่สำเร็จ"
-                                SyncStatus.UPLOADING -> "กำลังอัปโหลด"
-                                else -> "รออัปโหลด"
+                                SyncStatus.CONFLICT -> stringResource(R.string.resolve_hint)
+                                SyncStatus.ERROR -> file.lastError ?: stringResource(R.string.sync_failed)
+                                SyncStatus.UPLOADING -> stringResource(R.string.uploading)
+                                else -> stringResource(R.string.waiting_upload)
                             }
                             Text("${file.provider.displayName} · ${FileUtils.formatBytes(file.fileSizeBytes)} · $status",
                                 style = t.bodySmall, color = if (file.syncStatus == SyncStatus.CONFLICT) warningColor else c.onSurfaceVariant)
                         }
-                        TextButton({ onRetryUpload(file) }) { Text("ลองใหม่") }
+                        TextButton({ onRetryUpload(file) }) { Text(stringResource(R.string.retry)) }
                     }
                 }
             }
@@ -112,8 +120,8 @@ fun SettingsAndLogsScreen(
         val wide = maxWidth >= 960.dp
         Column(Modifier.widthIn(max = if (wide) 1160.dp else 700.dp).fillMaxSize().padding(horizontal = if (wide) 30.dp else 14.dp)) {
             Row(Modifier.padding(vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onBack) { Icon(Icons.Outlined.ChevronLeft, "กลับ", Modifier.size(32.dp), c.primary) }
-                Text("ตั้งค่า", Modifier.padding(start = 8.dp), style = t.headlineLarge)
+                IconButton(onBack) { Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.go_back), Modifier.size(32.dp), c.primary) }
+                Text(stringResource(R.string.settings), Modifier.padding(start = 8.dp), style = t.headlineLarge)
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
                 item {
@@ -133,9 +141,9 @@ fun SettingsAndLogsScreen(
                             Row(Modifier.fillMaxWidth().clickable { advanced = !advanced }.padding(21.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Icon(Icons.Outlined.Key, null, tint = c.primary)
-                                Text("ขั้นสูง · OAuth Client ID", Modifier.weight(1f), style = t.titleMedium)
+                                Text(stringResource(R.string.advanced_oauth), Modifier.weight(1f), style = t.titleMedium)
                                 if (wide) Text(if (state.oauthConfig?.isGoogleCustom == true || state.oauthConfig?.isOneDriveCustom == true)
-                                    "กำหนดเอง" else "ค่าเริ่มต้น", style = t.bodySmall, color = c.onSurfaceVariant)
+                                    stringResource(R.string.custom) else stringResource(R.string.default_value), style = t.bodySmall, color = c.onSurfaceVariant)
                                 Icon(if (advanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
                             }
                             if (advanced) state.oauthConfig?.let {
@@ -145,8 +153,8 @@ fun SettingsAndLogsScreen(
                     }
                 }
                 item {
-                    Text("ประวัติการซิงก์", Modifier.padding(top = 26.dp, bottom = 12.dp), style = t.headlineSmall)
-                    if (logs.isEmpty()) Text("ยังไม่มีประวัติการซิงก์", color = c.onSurfaceVariant)
+                    Text(stringResource(R.string.sync_history), Modifier.padding(top = 26.dp, bottom = 12.dp), style = t.headlineSmall)
+                    if (logs.isEmpty()) Text(stringResource(R.string.empty_history), color = c.onSurfaceVariant)
                 }
                 items(logs, key = { it.id }) { log ->
                     Row(Modifier.fillMaxWidth().background(c.surface).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -162,7 +170,17 @@ fun SettingsAndLogsScreen(
                             Text(log.message, style = t.bodySmall, color = c.onSurfaceVariant)
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(log.action.name, style = t.labelSmall, color = color)
+                            Text(stringResource(when (log.action) {
+                                SyncAction.DOWNLOAD -> R.string.log_download
+                                SyncAction.UPLOAD -> R.string.log_upload
+                                SyncAction.CREATE -> R.string.create
+                                SyncAction.EXPORT -> R.string.log_export
+                                SyncAction.LINK_LOCAL -> R.string.link
+                                SyncAction.CONFLICT -> R.string.log_conflict
+                                SyncAction.RENAME -> R.string.rename
+                                SyncAction.TRASH -> R.string.trash
+                                SyncAction.ERROR -> R.string.log_error
+                            }), style = t.labelSmall, color = color)
                             Text(SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(Date(log.timestamp)),
                                 style = t.labelSmall, color = c.onSurfaceVariant)
                         }
@@ -172,10 +190,10 @@ fun SettingsAndLogsScreen(
             }
         }
     }
-    if (clear) AlertDialog({ clear = false }, title = { Text("ล้างแคชในเครื่อง?") },
-        text = { Text("ลบเฉพาะสำเนาที่ซิงก์แล้วและไม่ได้ปักหมุด ไฟล์ต้นฉบับจะอยู่บนคลาวด์ตามเดิม") },
-        confirmButton = { TextButton({ clear = false; onClearCacheNow() }) { Text("ล้างแคช", color = c.error) } },
-        dismissButton = { TextButton({ clear = false }) { Text("ยกเลิก") } })
+    if (clear) AlertDialog({ clear = false }, title = { Text(stringResource(R.string.clear_title)) },
+        text = { Text(stringResource(R.string.clear_message)) },
+        confirmButton = { TextButton({ clear = false; onClearCacheNow() }) { Text(stringResource(R.string.clear_cache), color = c.error) } },
+        dismissButton = { TextButton({ clear = false }) { Text(stringResource(R.string.cancel)) } })
 }
 
 @Composable
@@ -197,28 +215,28 @@ private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit,
     var drive by rememberSaveable(cfg.oneDriveClientId) { mutableStateOf(if (cfg.isOneDriveCustom) cfg.oneDriveClientId else "") }
     var confirm by remember { mutableStateOf(false) }
     Column(Modifier.padding(start = 22.dp, end = 22.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("เว้นว่างเพื่อใช้ค่าเริ่มต้นของแอป หรือระบุ Client ID ของโครงการคุณเอง", style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.oauth_hint), style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(google, { google = it }, Modifier.fillMaxWidth(), label = { Text("Google Client ID") }, singleLine = true)
         OutlinedTextField(drive, { drive = it }, Modifier.fillMaxWidth(), label = { Text("OneDrive Client ID") }, singleLine = true)
         Row {
-            Button({ save(google, drive) }) { Text("บันทึก") }
-            TextButton({ confirm = true }) { Text("คืนค่าเริ่มต้น") }
+            Button({ save(google, drive) }) { Text(stringResource(R.string.save)) }
+            TextButton({ confirm = true }) { Text(stringResource(R.string.restore_defaults)) }
         }
         HorizontalDivider()
-        Text("ข้อมูลลงทะเบียน Google Cloud และ Microsoft Entra", style = MaterialTheme.typography.titleSmall)
-        listOf("Package Name" to cfg.packageName, "Signing SHA-1" to cfg.signingSha1,
+        Text(stringResource(R.string.registration_details), style = MaterialTheme.typography.titleSmall)
+        listOf(stringResource(R.string.package_name_label) to cfg.packageName, stringResource(R.string.signing_label) to cfg.signingSha1,
             "Google Redirect URI" to cfg.googleRedirectUri, "OneDrive Redirect URI" to cfg.oneDriveRedirectUri).forEach { (title, value) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.labelMedium)
                     Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton({ copy(title, value) }) { Icon(Icons.Outlined.ContentCopy, "คัดลอก $title", tint = MaterialTheme.colorScheme.primary) }
+                IconButton({ copy(title, value) }) { Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy_label, title), tint = MaterialTheme.colorScheme.primary) }
             }
         }
     }
-    if (confirm) AlertDialog({ confirm = false }, title = { Text("คืนค่า Client ID เริ่มต้น?") },
-        text = { Text("แอปจะลบ Client ID ที่กำหนดเองของทั้งสองบริการ") },
-        confirmButton = { TextButton({ confirm = false; google = ""; drive = ""; reset() }) { Text("คืนค่าเริ่มต้น") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("ยกเลิก") } })
+    if (confirm) AlertDialog({ confirm = false }, title = { Text(stringResource(R.string.reset_clients)) },
+        text = { Text(stringResource(R.string.reset_message)) },
+        confirmButton = { TextButton({ confirm = false; google = ""; drive = ""; reset() }) { Text(stringResource(R.string.restore_defaults)) } },
+        dismissButton = { TextButton({ confirm = false }) { Text(stringResource(R.string.cancel)) } })
 }

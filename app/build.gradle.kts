@@ -86,6 +86,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Both interfaces must remain available offline after an app language change.
+    bundle {
+        language { enableSplit = false }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true

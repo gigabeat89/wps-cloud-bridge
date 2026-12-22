@@ -19,7 +19,9 @@ import th.gigabeat.wpscloudbridge.wps.TemplateProvider
 import th.gigabeat.wpscloudbridge.wps.WpsLauncher
 import java.util.concurrent.TimeUnit
 
-class AppContainer(application: Application) {
+class AppContainer(private val application: Application) {
+    fun appString(@androidx.annotation.StringRes id: Int, vararg args: Any) = application.appString(id, *args)
+
     val database: AppDatabase = AppDatabase.getInstance(application)
     val settingsRepository = SettingsRepository(application)
     val oauthConfigRepository = OAuthConfigRepository(application)

@@ -15,17 +15,24 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.domain.model.*
 
-internal fun FileSortField.heading(state: BrowserUiState) =
-    if (this == FileSortField.MODIFIED && state.sidebarFilter != SidebarFilter.CLOUD_FILES) "เปิดล่าสุด" else label
+@Composable
+internal fun FileSortField.heading(state: BrowserUiState) = stringResource(when (this) {
+    FileSortField.NAME -> R.string.sort_name
+    FileSortField.MODIFIED -> if (state.sidebarFilter == SidebarFilter.CLOUD_FILES) R.string.sort_modified else R.string.last_opened
+    FileSortField.TYPE -> R.string.sort_type
+    FileSortField.SIZE -> R.string.sort_size
+})
 
 private val SortRule.direction: String
-    get() = when (field) {
-        FileSortField.MODIFIED -> if (ascending) "เก่าสุดก่อน" else "ใหม่สุดก่อน"
-        FileSortField.SIZE -> if (ascending) "เล็กไปใหญ่" else "ใหญ่ไปเล็ก"
-        else -> if (ascending) "ก–ฮ  A–Z" else "ฮ–ก  Z–A"
+    @Composable get() = when (field) {
+        FileSortField.MODIFIED -> if (ascending) stringResource(R.string.oldest) else stringResource(R.string.newest)
+        FileSortField.SIZE -> if (ascending) stringResource(R.string.smallest) else stringResource(R.string.largest)
+        else -> if (ascending) stringResource(R.string.ascending) else stringResource(R.string.descending)
     }
 
 @Composable
@@ -51,7 +58,7 @@ internal fun OrderButton(state: BrowserUiState, folders: Boolean, compact: Boole
     val order = if (folders) state.folderOrder else state.order
     Box {
         TextButton({ open = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-            Icon(Icons.AutoMirrored.Outlined.Sort, if (folders) "เรียงโฟลเดอร์" else "เรียงรายการ", Modifier.size(20.dp))
+            Icon(Icons.AutoMirrored.Outlined.Sort, if (folders) stringResource(R.string.sort_folders) else stringResource(R.string.sort_items), Modifier.size(20.dp))
             if (!compact) Text(" ${order.rules.first().field.heading(state)} ")
             SortArrow(order.rules.first())
             if (order.rules.size > 1) Text(" +${order.rules.size - 1}", style = MaterialTheme.typography.labelMedium)
@@ -70,14 +77,14 @@ internal fun OrderMenu(
     val fields = FileSortField.entries.filterNot { folders && it == FileSortField.TYPE }
     DropdownMenu(open, dismiss) {
         before()
-        Text(if (folders) "เรียงโฟลเดอร์ตาม" else "เรียงตาม", Modifier.padding(horizontal = 16.dp),
+        Text(if (folders) stringResource(R.string.sort_folders_by) else stringResource(R.string.sort_by), Modifier.padding(horizontal = 16.dp),
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         fields.forEach { field ->
             DropdownMenuItem({ Text(field.heading(state)) }, { dismiss(); setOrder(order.select(field)) },
                 trailingIcon = { OrderIndicator(order, field) })
         }
         HorizontalDivider()
-        DropdownMenuItem({ Text("เรียงหลายเกณฑ์…", color = MaterialTheme.colorScheme.primary) },
+        DropdownMenuItem({ Text(stringResource(R.string.multi_sort), color = MaterialTheme.colorScheme.primary) },
             { dismiss(); editing = true }, trailingIcon = { Icon(Icons.Outlined.Tune, null) })
     }
     if (editing) {
@@ -102,10 +109,10 @@ private fun OrderDialog(
     val unused = fields.filter { field -> rules.none { it.field == field } }
     val colors = MaterialTheme.colorScheme
     AlertDialog(onDismissRequest = dismiss,
-        title = { Text(if (folders) "เรียงโฟลเดอร์" else "เรียงรายการ") },
+        title = { Text(if (folders) stringResource(R.string.sort_folders) else stringResource(R.string.sort_items)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("เรียงจากบนลงล่าง ถ้าค่าเท่ากันจะใช้เกณฑ์ถัดไป", color = colors.onSurfaceVariant)
+                Text(stringResource(R.string.sort_hint), color = colors.onSurfaceVariant)
                 rules.forEachIndexed { index, rule ->
                     key(rule.field) {
                         fun replace(next: SortRule) {
@@ -132,10 +139,10 @@ private fun OrderDialog(
                                     if (index > 0) {
                                         IconButton({
                                             rules = rules.toMutableList().apply { add(index - 1, removeAt(index)) }
-                                        }) { Icon(Icons.Outlined.KeyboardArrowUp, "เลื่อน${rule.field.heading(state)}ขึ้นหนึ่งลำดับ") }
+                                        }) { Icon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.move_up, rule.field.heading(state))) }
                                     } else if (!narrow && rules.size > 1) Spacer(Modifier.width(48.dp))
                                     if (rules.size > 1) IconButton({ rules = rules - rule }) {
-                                        Icon(Icons.Outlined.Close, "ลบเกณฑ์${rule.field.heading(state)}", Modifier.size(19.dp))
+                                        Icon(Icons.Outlined.Close, stringResource(R.string.remove_field, rule.field.heading(state)), Modifier.size(19.dp))
                                     }
                                 }
                                 if (narrow) Box(Modifier.padding(start = 28.dp)) { directionButton() }
@@ -143,11 +150,11 @@ private fun OrderDialog(
                         }
                     }
                 }
-                if (unused.isNotEmpty()) FieldPicker("เพิ่มเกณฑ์", state, unused, add = true) { rules = rules + SortRule(it) }
+                if (unused.isNotEmpty()) FieldPicker(stringResource(R.string.add_field), state, unused, add = true) { rules = rules + SortRule(it) }
             }
         },
-        dismissButton = { TextButton(dismiss) { Text("ยกเลิก") } },
-        confirmButton = { Button({ apply(FileOrder(rules)) }) { Text("ใช้การเรียงนี้") } }
+        dismissButton = { TextButton(dismiss) { Text(stringResource(R.string.cancel)) } },
+        confirmButton = { Button({ apply(FileOrder(rules)) }) { Text(stringResource(R.string.apply_sort)) } }
     )
 }
 
