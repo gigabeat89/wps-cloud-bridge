@@ -12,6 +12,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import th.gigabeat.wpscloudbridge.data.local.SettingsDataStore.settingsDataStore
+import th.gigabeat.wpscloudbridge.domain.model.FileOrder
+import th.gigabeat.wpscloudbridge.domain.model.FileSortField
 
 object SettingsDataStore {
     val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "wps_bridge_settings")
@@ -25,7 +27,10 @@ data class AppSettings(
     val pillOnRight: Boolean = true,
     val onboardingCompleted: Boolean = false,
     val fileViewMode: String = "DETAILS",
-    val darkTheme: Boolean? = null
+    val darkTheme: Boolean? = null,
+    val groupFolders: Boolean = true,
+    val order: FileOrder = FileOrder(),
+    val folderOrder: FileOrder = FileOrder()
 )
 
 class SettingsRepository(private val context: Context) {
@@ -38,6 +43,20 @@ class SettingsRepository(private val context: Context) {
     private val darkKey = booleanPreferencesKey("dark_theme")
     private val fileViewModeKey = stringPreferencesKey("file_view_mode")
 
+    private val groupFoldersKey = booleanPreferencesKey("group_folders")
+    private val fileSort = SortKeys("file")
+    private val folderSort = SortKeys("folder")
+
+    private class SortKeys(prefix: String) {
+        val field = stringPreferencesKey("${prefix}_sort_field")
+        val ascending = booleanPreferencesKey("${prefix}_sort_ascending")
+
+        fun read(prefs: Preferences): FileOrder {
+            val selected = FileSortField.entries.firstOrNull { it.name == prefs[field] } ?: return FileOrder()
+            return FileOrder(selected, prefs[ascending] ?: FileOrder(selected).ascending)
+        }
+    }
+
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         AppSettings(
             debounceMillis = (prefs[debounceKey] ?: 2500L).coerceIn(1000L, 5000L),
@@ -47,6 +66,9 @@ class SettingsRepository(private val context: Context) {
             pillOnRight = prefs[pillRightKey] ?: true,
             onboardingCompleted = prefs[onboardingKey] ?: false,
             darkTheme = prefs[darkKey],
+            groupFolders = prefs[groupFoldersKey] ?: true,
+            order = fileSort.read(prefs),
+            folderOrder = folderSort.read(prefs),
             fileViewMode = prefs[fileViewModeKey] ?: "DETAILS"
         )
     }
@@ -76,6 +98,19 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDarkTheme(dark: Boolean?) {
         context.settingsDataStore.edit { if (dark == null) it.remove(darkKey) else it[darkKey] = dark }
+    }
+
+    suspend fun setGroupFolders(grouped: Boolean) {
+        context.settingsDataStore.edit { it[groupFoldersKey] = grouped }
+    }
+
+    suspend fun toggleSort(field: FileSortField, folders: Boolean) {
+        val keys = if (folders) folderSort else fileSort
+        context.settingsDataStore.edit { prefs ->
+            val next = keys.read(prefs).select(field)
+            prefs[keys.field] = next.field.name
+            prefs[keys.ascending] = next.ascending
+        }
     }
 
     suspend fun setFileViewMode(mode: String) {

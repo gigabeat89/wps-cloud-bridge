@@ -31,6 +31,8 @@ fun CloudBrowserScreen(
     onSelectTypeFilter: (FileTypeFilter) -> Unit,
     onSelectViewMode: (FileViewMode) -> Unit,
     onToggleSort: (FileSortField) -> Unit,
+    onToggleFolderSort: (FileSortField) -> Unit,
+    onGroupFolders: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onItemClick: (CloudItem) -> Unit,
     onTrackedFileClick: (TrackedFileEntity) -> Unit,
@@ -127,7 +129,7 @@ fun CloudBrowserScreen(
                             }
                         }
                     } else {
-                        BrowserFiles(state, onSelectTypeFilter, onToggleSort, onSelectViewMode,
+                        BrowserFiles(state, onSelectTypeFilter, onToggleSort, onToggleFolderSort, onGroupFolders, onSelectViewMode,
                             FileActions(onItemClick, onTrackedFileClick, onExportGoogleDoc, onTogglePinItem,
                                 onTogglePinTracked, onForceSync, onOpenConflict, onShareLink,
                                 rename = { renameTarget = it }, trash = { trashTarget = it }))

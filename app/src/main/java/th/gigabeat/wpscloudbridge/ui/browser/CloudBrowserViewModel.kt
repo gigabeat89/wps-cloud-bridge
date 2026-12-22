@@ -22,6 +22,8 @@ import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.model.Breadcrumb
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
+import th.gigabeat.wpscloudbridge.domain.model.FileOrder
+import th.gigabeat.wpscloudbridge.domain.model.FileSortField
 import th.gigabeat.wpscloudbridge.domain.model.NewDocumentType
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
 
@@ -46,13 +48,6 @@ enum class FileViewMode(val label: String) {
     DETAILS("รายละเอียด"),
     TILES("ไทล์"),
     GRID("ไอคอน")
-}
-
-enum class FileSortField(val label: String) {
-    NAME("ชื่อ"),
-    MODIFIED("แก้ไขล่าสุด"),
-    TYPE("ประเภท"),
-    SIZE("ขนาด")
 }
 
 fun resolveFileTypeLabel(ext: String, mimeType: String, isFolder: Boolean): String = when {
@@ -84,8 +79,9 @@ data class BrowserUiState(
     val searchQuery: String = "",
     val typeFilter: FileTypeFilter = FileTypeFilter.ALL,
     val viewMode: FileViewMode = FileViewMode.DETAILS,
-    val sortField: FileSortField = FileSortField.MODIFIED,
-    val sortAscending: Boolean = false,
+    val groupFolders: Boolean = true,
+    val order: FileOrder = FileOrder(),
+    val folderOrder: FileOrder = FileOrder(),
     val isLoading: Boolean = false,
     val isWorking: Boolean = false,
     val workingMessage: String? = null,
@@ -112,21 +108,30 @@ data class BrowserUiState(
                     FileTypeFilter.GOOGLE_DOCS -> item.isGoogleNativeDoc
                 }
             }
-            val itemComparator: Comparator<CloudItem> = when (sortField) {
-                FileSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-                FileSortField.MODIFIED -> compareBy<CloudItem> { it.modifiedTimeMillis }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-                FileSortField.SIZE -> compareBy<CloudItem> { it.sizeBytes }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-                FileSortField.TYPE -> compareBy<CloudItem, String>(String.CASE_INSENSITIVE_ORDER) {
-                    resolveFileTypeLabel(it.extension, it.mimeType, it.isFolder)
-                }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            val main = order.comparator()
+            if (!groupFolders) return filtered.sortedWith(main)
+            val folders = folderOrder.comparator()
+            return filtered.sortedWith { a, b ->
+                when {
+                    a.isFolder != b.isFolder -> if (a.isFolder) -1 else 1
+                    a.isFolder -> folders.compare(a, b)
+                    else -> main.compare(a, b)
+                }
             }
-            val directed = if (sortAscending) itemComparator else itemComparator.reversed()
-            return filtered.sortedWith(
-                compareByDescending<CloudItem> { it.isFolder }.then(directed)
-            )
         }
+}
+
+internal fun FileOrder.comparator(): Comparator<CloudItem> {
+    val primary: Comparator<CloudItem> = when (field) {
+        FileSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        FileSortField.MODIFIED -> compareBy { it.modifiedTimeMillis }
+        FileSortField.SIZE -> compareBy { it.sizeBytes }
+        FileSortField.TYPE -> compareBy(String.CASE_INSENSITIVE_ORDER) {
+            resolveFileTypeLabel(it.extension, it.mimeType, it.isFolder)
+        }
+    }
+    val order = primary.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+    return if (ascending) order else order.reversed()
 }
 
 sealed class BrowserEvent {
@@ -144,9 +149,6 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private val _items = MutableStateFlow<List<CloudItem>>(emptyList())
     private val _searchQuery = MutableStateFlow("")
     private val _typeFilter = MutableStateFlow(FileTypeFilter.ALL)
-    private val _viewMode = MutableStateFlow(FileViewMode.DETAILS)
-    private val _sortField = MutableStateFlow(FileSortField.MODIFIED)
-    private val _sortAscending = MutableStateFlow(false)
     private val _isLoading = MutableStateFlow(false)
     private val _isWorking = MutableStateFlow(false)
     private val _workingMessage = MutableStateFlow<String?>(null)
@@ -176,14 +178,6 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         Quint(items, query, type, loading, error)
     }
 
-    private val viewPrefsFlow = combine(
-        _viewMode,
-        _sortField,
-        _sortAscending
-    ) { mode, field, asc ->
-        Triple(mode, field, asc)
-    }
-
     private val workFlow = combine(
         _isWorking,
         _workingMessage,
@@ -192,10 +186,11 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         Triple(working, msg, conflict)
     }
 
-    val uiState: StateFlow<BrowserUiState> = combine(baseFlow, filterFlow, viewPrefsFlow, workFlow) { base, filt, viewPrefs, work ->
+    val uiState: StateFlow<BrowserUiState> = combine(
+        baseFlow, filterFlow, container.settingsRepository.settingsFlow, workFlow
+    ) { base, filt, settings, work ->
         val (accounts, tracked, selectedId, sidebar, crumbs) = base
         val (items, query, type, loading, error) = filt
-        val (viewMode, sortField, sortAsc) = viewPrefs
         val (working, msg, conflict) = work
         val effectiveAccountId = selectedId?.takeIf { id -> accounts.any { it.id == id } }
             ?: accounts.firstOrNull()?.id
@@ -214,9 +209,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             trackedByRemoteId = trackedMap,
             searchQuery = query,
             typeFilter = type,
-            viewMode = viewMode,
-            sortField = sortField,
-            sortAscending = sortAsc,
+            viewMode = FileViewMode.entries.firstOrNull { it.name == settings.fileViewMode } ?: FileViewMode.DETAILS,
+            groupFolders = settings.groupFolders,
+            order = settings.order,
+            folderOrder = settings.folderOrder,
             isLoading = loading,
             isWorking = working,
             workingMessage = msg,
@@ -238,13 +234,6 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                     _selectedAccountId.value = first.id
                     loadFolder(first, null, resetCrumbs = true)
                 }
-            }
-        }
-        viewModelScope.launch {
-            container.settingsRepository.settingsFlow.collect { settings ->
-                val parsed = runCatching { FileViewMode.valueOf(settings.fileViewMode) }
-                    .getOrDefault(FileViewMode.DETAILS)
-                _viewMode.value = parsed
             }
         }
     }
@@ -269,19 +258,21 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setViewMode(mode: FileViewMode) {
-        _viewMode.value = mode
         viewModelScope.launch {
             container.settingsRepository.setFileViewMode(mode.name)
         }
     }
 
+    fun setGroupFolders(grouped: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setGroupFolders(grouped) }
+    }
+
     fun toggleSort(field: FileSortField) {
-        if (_sortField.value == field) {
-            _sortAscending.value = !_sortAscending.value
-        } else {
-            _sortField.value = field
-            _sortAscending.value = field == FileSortField.NAME || field == FileSortField.TYPE
-        }
+        viewModelScope.launch { container.settingsRepository.toggleSort(field, folders = false) }
+    }
+
+    fun toggleFolderSort(field: FileSortField) {
+        viewModelScope.launch { container.settingsRepository.toggleSort(field, folders = true) }
     }
 
     fun onSearchQueryChanged(query: String) {

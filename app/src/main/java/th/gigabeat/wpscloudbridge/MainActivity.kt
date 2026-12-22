@@ -228,6 +228,8 @@ private fun WpsCloudBridgeRoot(
                 onSelectTypeFilter = browserViewModel::setTypeFilter,
                 onSelectViewMode = browserViewModel::setViewMode,
                 onToggleSort = browserViewModel::toggleSort,
+                onToggleFolderSort = browserViewModel::toggleFolderSort,
+                onGroupFolders = browserViewModel::setGroupFolders,
                 onRefresh = browserViewModel::refresh,
                 onItemClick = browserViewModel::onItemClick,
                 onTrackedFileClick = browserViewModel::openTrackedFile,

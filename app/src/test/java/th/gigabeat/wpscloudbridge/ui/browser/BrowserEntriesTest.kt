@@ -6,6 +6,8 @@ import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+import th.gigabeat.wpscloudbridge.domain.model.FileOrder
+import th.gigabeat.wpscloudbridge.domain.model.FileSortField
 
 class BrowserEntriesTest {
     private val pinned = TrackedFileEntity(
@@ -43,12 +45,59 @@ class BrowserEntriesTest {
     @Test fun shortcutsKeepAccountsDistinctEvenWithIdenticalRemoteIds() {
         val recent = state.copy(sidebarFilter = SidebarFilter.RECENT_OPENED)
         assertEquals(listOf("accountB_1", "accountA_1"), recent.browserEntries().map { it.key })
-        val alphabetical = recent.copy(sortField = FileSortField.NAME, sortAscending = true)
+        val alphabetical = recent.copy(order = FileOrder(FileSortField.NAME))
         assertEquals("accountA_1", alphabetical.browserEntries().first().key)
     }
 
     @Test fun pinnedAndPendingActionsTargetOriginalTrackedFiles() {
         assertEquals(pinned, state.copy(sidebarFilter = SidebarFilter.PINNED_OFFLINE).browserEntries().single().tracked)
         assertEquals(conflict, state.copy(sidebarFilter = SidebarFilter.PENDING_SYNC).browserEntries().single().tracked)
+    }
+
+    private val directory = state.copy(items = listOf(
+        CloudItem("A", "apple", "", true, 40, 10),
+        CloudItem("D", "Delta.pdf", "", false, 20, 20),
+        CloudItem("C", "Charlie", "", true, 10, 30),
+        CloudItem("B", "Bravo.xlsx", "", false, 30, 40)
+    ))
+
+    private fun BrowserUiState.ids() = browserEntries().joinToString("") { it.key }
+
+    @Test fun folderOrderIsIndependentOfFileOrder() {
+        assertEquals("CABD", directory.ids())
+        val named = directory.copy(folderOrder = FileOrder(FileSortField.NAME))
+        assertEquals("ACBD", named.ids())
+        assertEquals("CABD", named.copy(folderOrder = named.folderOrder.select(FileSortField.NAME)).ids())
+        assertEquals("ACDB", named.copy(order = FileOrder(FileSortField.NAME, false)).ids())
+        assertEquals("ACBD", directory.copy(folderOrder = FileOrder(FileSortField.MODIFIED, true)).ids())
+        assertEquals("ACBD", directory.copy(folderOrder = FileOrder(FileSortField.SIZE)).ids())
+        assertEquals("CABD", directory.copy(folderOrder = FileOrder(FileSortField.SIZE, true)).ids())
+    }
+
+    @Test fun mixedModeInterleavesBothKindsInOneOrder() {
+        val mixed = directory.copy(groupFolders = false)
+        assertEquals("BCDA", mixed.ids())
+        assertEquals("ADCB", mixed.copy(order = FileOrder(FileSortField.MODIFIED, true)).ids())
+        assertEquals("ABCD", mixed.copy(order = FileOrder(FileSortField.NAME)).ids())
+        assertEquals("DCBA", mixed.copy(order = FileOrder(FileSortField.NAME, false)).ids())
+        assertEquals("ABDC", mixed.copy(order = FileOrder(FileSortField.SIZE)).ids())
+        assertEquals("BDAC", mixed.copy(order = FileOrder(FileSortField.TYPE)).ids())
+        assertEquals("D", mixed.copy(typeFilter = FileTypeFilter.PDF).ids())
+    }
+
+    @Test fun mixedSortLeavesFolderOrderIntactWhenRegrouped() {
+        val mixed = directory.copy(groupFolders = false, folderOrder = FileOrder(FileSortField.NAME))
+        val bySize = mixed.copy(order = mixed.order.select(FileSortField.SIZE))
+        assertEquals("ABDC", bySize.ids())
+        assertEquals("ACBD", bySize.copy(groupFolders = true).ids())
+        assertEquals("CDBA", bySize.copy(order = bySize.order.select(FileSortField.SIZE)).ids())
+    }
+
+    @Test fun missingMetadataFallsBackToNameAndShortcutsIgnoreGrouping() {
+        val folders = directory.items.filter { it.isFolder }.map { it.copy(sizeBytes = 0, modifiedTimeMillis = 0) }
+        assertEquals("CA", directory.copy(items = folders).ids())
+        assertEquals("AC", directory.copy(items = folders, folderOrder = FileOrder(FileSortField.SIZE, true)).ids())
+        val recent = state.copy(sidebarFilter = SidebarFilter.RECENT_OPENED)
+        assertEquals(recent.browserEntries(), recent.copy(groupFolders = false).browserEntries())
     }
 }
