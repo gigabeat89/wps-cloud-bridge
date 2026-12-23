@@ -1873,6 +1873,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             )
         )
 
+        val sourcePath = if (isShortcut) effectiveTracked?.remotePathDisplay.orEmpty() else currentSourcePathDisplay()
         previewJob = viewModelScope.launch {
             try {
                 val prepared = container.syncCoordinator.prepareQuickPreview(
@@ -1881,6 +1882,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                     item = item,
                     tracked = effectiveTracked,
                     requestedKind = kind,
+                    sourcePathDisplay = sourcePath,
                     onProgress = { read, total ->
                         val frac = if (total > 0L) (read.toFloat() / total).coerceIn(0f, 1f) else null
                         _modalStates.value = _modalStates.value.let { m ->

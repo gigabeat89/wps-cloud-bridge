@@ -931,6 +931,7 @@ class SyncCoordinator(
         item: CloudItem,
         tracked: TrackedFileEntity?,
         requestedKind: th.gigabeat.wpscloudbridge.util.PreviewKind,
+        sourcePathDisplay: String = "",
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): PreparedPreview {
         val helper = th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
@@ -959,7 +960,7 @@ class SyncCoordinator(
             if (streamSpec != null) {
                 return PreparedPreview.MediaStream(streamSpec.url, streamSpec.headers, requestedKind)
             }
-            val downloaded = prepareLocalFileForPreview(accountId, provider, item, tracked, onProgress)
+            val downloaded = prepareLocalFileForPreview(accountId, provider, item, tracked, sourcePathDisplay, onProgress)
             return PreparedPreview.LocalFile(downloaded, requestedKind)
         }
 
@@ -1020,7 +1021,7 @@ class SyncCoordinator(
 
             // Hybrid offline/local fallback: pure-Kotlin OOXML parser for .docx / .xlsx / .pptx
             if (helper.isOoxmlFile(item.name)) {
-                val file = prepareLocalFileForPreview(accountId, provider, item, tracked, onProgress)
+                val file = prepareLocalFileForPreview(accountId, provider, item, tracked, sourcePathDisplay, onProgress)
                 return PreparedPreview.LocalFile(
                     file = file,
                     resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.OFFICE,
@@ -1030,7 +1031,7 @@ class SyncCoordinator(
             return PreparedPreview.InfoOnly
         }
 
-        val file = prepareLocalFileForPreview(accountId, provider, item, tracked, onProgress)
+        val file = prepareLocalFileForPreview(accountId, provider, item, tracked, sourcePathDisplay, onProgress)
         return PreparedPreview.LocalFile(file, requestedKind)
     }
 
@@ -1039,6 +1040,7 @@ class SyncCoordinator(
         provider: CloudProviderType,
         item: CloudItem,
         tracked: TrackedFileEntity?,
+        sourcePathDisplay: String = "",
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): File {
         if (provider == CloudProviderType.LOCAL_STORAGE) {
@@ -1048,22 +1050,50 @@ class SyncCoordinator(
             }
             return file
         }
-        val localTracked = tracked ?: trackedFileDao.getByKey(TrackedFileEntity.keyOf(accountId, item.id))
+        val localKey = TrackedFileEntity.keyOf(accountId, item.id)
+        val localTracked = tracked ?: trackedFileDao.getByKey(localKey)
         if (localTracked != null) {
             val cached = File(localTracked.localPath)
             if (cached.isFile && (isRemoteUnchanged(localTracked, item) || localTracked.syncStatus != SyncStatus.SYNCED)) {
+                trackedFileDao.touchOpened(localTracked.localKey)
                 return cached
             }
         }
-        val previewDir = File(context.cacheDir, "quick_preview").apply { mkdirs() }
-        // Keep preview cache small by removing stale preview temp files older than 1 hour
-        val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
-        previewDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { runCatching { it.delete() } }
-
-        val safeName = FileUtils.sanitizeFileName(item.name)
-        val keyHash = TrackedFileEntity.keyOf(accountId, item.id).hashCode().toUInt().toString(16)
-        val destFile = File(previewDir, "${keyHash}_$safeName")
-        providerByType(provider).downloadFile(accountId, item.id, destFile, onProgress)
+        val destFile = cacheManager.localFileFor(accountId, item.id, item.name)
+        destFile.parentFile?.mkdirs()
+        val meta = providerByType(provider).downloadFile(accountId, item.id, destFile, onProgress)
+        val hash = withContext(Dispatchers.IO) { FileUtils.sha256(destFile) }
+        val now = System.currentTimeMillis()
+        val resolvedSourcePath = resolveSourcePathDisplay(
+            explicitPath = sourcePathDisplay,
+            itemPath = meta.pathDisplay.ifBlank { item.pathDisplay },
+            existingPath = localTracked?.remotePathDisplay.orEmpty(),
+            fileName = meta.name
+        )
+        val entity = TrackedFileEntity(
+            localKey = localKey,
+            accountId = accountId,
+            provider = provider,
+            remoteFileId = meta.id,
+            parentRemoteId = meta.parentId ?: item.parentId ?: localTracked?.parentRemoteId,
+            remotePathDisplay = resolvedSourcePath,
+            fileName = meta.name,
+            mimeType = meta.mimeType.ifBlank { FileUtils.mimeTypeForFileName(meta.name) },
+            localPath = destFile.absolutePath,
+            remoteEtag = meta.eTag,
+            remoteRevisionId = meta.headRevisionId,
+            remoteMd5 = meta.md5Checksum,
+            remoteModifiedAt = meta.modifiedTimeMillis,
+            lastSyncedSha256 = hash,
+            fileSizeBytes = destFile.length(),
+            syncStatus = SyncStatus.SYNCED,
+            lastError = null,
+            isPinned = localTracked?.isPinned ?: false,
+            lastOpenedAt = now,
+            lastSyncedAt = now
+        )
+        trackedFileDao.upsert(entity)
+        runCatching { runScheduledCleanup() }
         return destFile
     }
 

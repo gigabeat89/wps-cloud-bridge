@@ -1735,18 +1735,14 @@ private fun FileMenuContent(
             if (tracked?.syncStatus == SyncStatus.CONFLICT)
                 action(stringResource(R.string.choose_version), Icons.Outlined.WarningAmber) { actions.conflict(tracked) }
             else if (tracked != null) action(stringResource(R.string.sync_now), Icons.Outlined.Sync) { actions.sync(tracked) }
-            if (tracked != null) {
-                val hasLocalCache = remember(tracked.localKey, tracked.localPath, tracked.lastOpenedAt) {
-                    java.io.File(tracked.localPath).let { it.exists() && it.isFile }
-                }
-                if (hasLocalCache) {
-                    action(stringResource(R.string.clear_cache), Icons.Outlined.CleaningServices) {
-                        actions.clearCache(tracked)
-                    }
-                }
-            }
         }
     }
+    val clearableTracked = if (!folder && !isLocal && tracked != null) {
+        val hasLocalCache = remember(tracked.localKey, tracked.localPath, tracked.lastOpenedAt) {
+            java.io.File(tracked.localPath).let { it.exists() && it.isFile }
+        }
+        if (hasLocalCache) tracked else null
+    } else null
     if (!entry.shortcut) {
         HorizontalDivider()
         if (!isSharedRoot) {
@@ -1763,12 +1759,33 @@ private fun FileMenuContent(
         if (!isSharedRoot) {
             action(stringResource(R.string.rename), Icons.Outlined.DriveFileRenameOutline) { actions.rename(file) }
             HorizontalDivider()
+            if (clearableTracked != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.clear_cache), color = starColor) },
+                    onClick = { onDismiss(); actions.clearCache(clearableTracked) },
+                    leadingIcon = { Icon(Icons.Outlined.CleaningServices, null, tint = starColor) }
+                )
+            }
             action(
                 stringResource(if (isLocal) R.string.delete_permanently else R.string.trash),
                 Icons.Outlined.DeleteOutline,
                 true
             ) { actions.trash(file) }
+        } else if (clearableTracked != null) {
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.clear_cache), color = starColor) },
+                onClick = { onDismiss(); actions.clearCache(clearableTracked) },
+                leadingIcon = { Icon(Icons.Outlined.CleaningServices, null, tint = starColor) }
+            )
         }
+    } else if (clearableTracked != null) {
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.clear_cache), color = starColor) },
+            onClick = { onDismiss(); actions.clearCache(clearableTracked) },
+            leadingIcon = { Icon(Icons.Outlined.CleaningServices, null, tint = starColor) }
+        )
     }
     HorizontalDivider()
     action(stringResource(R.string.properties), Icons.Outlined.Info) { actions.properties(entry) }
