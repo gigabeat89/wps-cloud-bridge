@@ -36,7 +36,9 @@ data class AppSettings(
     val groupFolders: Boolean = true,
     val order: FileOrder = FileOrder(),
     val folderOrder: FileOrder = FileOrder(),
-    val pinnedFolders: List<PinnedFolder> = emptyList()
+    val pinnedFolders: List<PinnedFolder> = emptyList(),
+    val shortcutsExpanded: Boolean = true,
+    val pinnedFoldersExpanded: Boolean = true
 )
 
 class SettingsRepository(private val context: Context) {
@@ -49,6 +51,8 @@ class SettingsRepository(private val context: Context) {
     private val darkKey = booleanPreferencesKey("dark_theme")
     private val fileViewModeKey = stringPreferencesKey("file_view_mode")
     private val pinnedFoldersKey = stringPreferencesKey("pinned_folders_json")
+    private val shortcutsExpandedKey = booleanPreferencesKey("sidebar_shortcuts_expanded")
+    private val pinnedFoldersExpandedKey = booleanPreferencesKey("sidebar_pinned_expanded")
 
     private val groupFoldersKey = booleanPreferencesKey("group_folders")
     private val fileSort = SortKeys("file")
@@ -79,7 +83,9 @@ class SettingsRepository(private val context: Context) {
             order = fileSort.read(prefs),
             folderOrder = folderSort.read(prefs),
             fileViewMode = prefs[fileViewModeKey] ?: "DETAILS",
-            pinnedFolders = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
+            pinnedFolders = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty()),
+            shortcutsExpanded = prefs[shortcutsExpandedKey] ?: true,
+            pinnedFoldersExpanded = prefs[pinnedFoldersExpandedKey] ?: true
         )
     }
 
@@ -128,6 +134,14 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[fileViewModeKey] = mode }
     }
 
+    suspend fun setShortcutsExpanded(expanded: Boolean) {
+        context.settingsDataStore.edit { it[shortcutsExpandedKey] = expanded }
+    }
+
+    suspend fun setPinnedFoldersExpanded(expanded: Boolean) {
+        context.settingsDataStore.edit { it[pinnedFoldersExpandedKey] = expanded }
+    }
+
     suspend fun togglePinnedFolder(folder: PinnedFolder): Boolean {
         var nowPinned = false
         context.settingsDataStore.edit { prefs ->
@@ -148,33 +162,25 @@ class SettingsRepository(private val context: Context) {
     suspend fun unpinFolder(accountId: String, folderId: String) {
         context.settingsDataStore.edit { prefs ->
             val current = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
-            val updated = current.filterNot { it.accountId == accountId && it.folderId == folderId }
+            val updated = current.filterNot {
+                it.accountId == accountId && (it.folderId == folderId || isPathDescendant(it.folderId, folderId))
+            }
             if (updated.size != current.size) {
                 prefs[pinnedFoldersKey] = encodePinnedFolders(updated)
             }
         }
     }
 
-    suspend fun renamePinnedFolder(accountId: String, folderId: String, newName: String) {
+    suspend fun renamePinnedFolder(
+        accountId: String,
+        folderId: String,
+        newName: String,
+        newFolderId: String = folderId
+    ) {
         context.settingsDataStore.edit { prefs ->
             val current = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
-            var changed = false
-            val updated = current.map { pf ->
-                if (pf.accountId != accountId) return@map pf
-                val updatedCrumbs = pf.breadcrumbs.map { crumb ->
-                    if (crumb.id == folderId) {
-                        changed = true
-                        crumb.copy(name = newName)
-                    } else crumb
-                }
-                if (pf.folderId == folderId) {
-                    changed = true
-                    pf.copy(name = newName, breadcrumbs = updatedCrumbs)
-                } else if (updatedCrumbs != pf.breadcrumbs) {
-                    pf.copy(breadcrumbs = updatedCrumbs)
-                } else pf
-            }
-            if (changed) {
+            val updated = rewritePinnedFoldersForRename(current, accountId, folderId, newFolderId, newName)
+            if (updated != current) {
                 prefs[pinnedFoldersKey] = encodePinnedFolders(updated)
             }
         }
@@ -194,25 +200,13 @@ class SettingsRepository(private val context: Context) {
         accountId: String,
         folderId: String,
         newName: String,
-        newParentBreadcrumbs: List<Breadcrumb>
+        newParentBreadcrumbs: List<Breadcrumb>,
+        newFolderId: String = folderId
     ) {
         context.settingsDataStore.edit { prefs ->
             val current = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty())
-            var changed = false
-            val newBase = newParentBreadcrumbs + Breadcrumb(folderId, newName)
-            val updated = current.map { pf ->
-                if (pf.accountId != accountId) return@map pf
-                val idx = pf.breadcrumbs.indexOfFirst { it.id == folderId }
-                if (pf.folderId == folderId) {
-                    changed = true
-                    pf.copy(name = newName, breadcrumbs = newBase)
-                } else if (idx >= 0) {
-                    changed = true
-                    val tail = pf.breadcrumbs.drop(idx + 1)
-                    pf.copy(breadcrumbs = newBase + tail)
-                } else pf
-            }
-            if (changed) {
+            val updated = rewritePinnedFoldersForMove(current, accountId, folderId, newFolderId, newName, newParentBreadcrumbs)
+            if (updated != current) {
                 prefs[pinnedFoldersKey] = encodePinnedFolders(updated)
             }
         }
@@ -230,6 +224,72 @@ internal fun decodePinnedFolders(raw: String): List<PinnedFolder> {
         settingsJson.decodeFromString<List<PinnedFolder>>(raw)
     }.getOrDefault(emptyList())
         .distinctBy { it.key }
+}
+
+internal fun rewritePinnedFoldersForRename(
+    current: List<PinnedFolder>,
+    accountId: String,
+    oldFolderId: String,
+    newFolderId: String,
+    newName: String
+): List<PinnedFolder> = current.map { pf ->
+    if (pf.accountId != accountId) return@map pf
+    val newPfId = rewritePathOrId(pf.folderId, oldFolderId, newFolderId)
+    val updatedCrumbs = pf.breadcrumbs.map { crumb ->
+        val cid = crumb.id ?: return@map crumb
+        when {
+            cid == oldFolderId -> crumb.copy(id = newFolderId, name = newName)
+            oldFolderId != newFolderId && isPathDescendant(cid, oldFolderId) ->
+                crumb.copy(id = rewritePathOrId(cid, oldFolderId, newFolderId))
+            else -> crumb
+        }
+    }
+    val updatedName = if (pf.folderId == oldFolderId) newName else pf.name
+    if (newPfId != pf.folderId || updatedName != pf.name || updatedCrumbs != pf.breadcrumbs) {
+        pf.copy(folderId = newPfId, name = updatedName, breadcrumbs = updatedCrumbs)
+    } else pf
+}
+
+internal fun rewritePinnedFoldersForMove(
+    current: List<PinnedFolder>,
+    accountId: String,
+    oldFolderId: String,
+    newFolderId: String,
+    newName: String,
+    newParentBreadcrumbs: List<Breadcrumb>
+): List<PinnedFolder> {
+    val newBase = newParentBreadcrumbs + Breadcrumb(newFolderId, newName)
+    return current.map { pf ->
+        if (pf.accountId != accountId) return@map pf
+        val idx = pf.breadcrumbs.indexOfFirst { it.id == oldFolderId }
+        when {
+            pf.folderId == oldFolderId -> pf.copy(folderId = newFolderId, name = newName, breadcrumbs = newBase)
+            idx >= 0 -> {
+                val tail = pf.breadcrumbs.drop(idx + 1).map { crumb ->
+                    val cid = crumb.id ?: return@map crumb
+                    if (oldFolderId != newFolderId && isPathDescendant(cid, oldFolderId)) {
+                        crumb.copy(id = rewritePathOrId(cid, oldFolderId, newFolderId))
+                    } else crumb
+                }
+                val newPfId = rewritePathOrId(pf.folderId, oldFolderId, newFolderId)
+                pf.copy(folderId = newPfId, breadcrumbs = newBase + tail)
+            }
+            oldFolderId != newFolderId && isPathDescendant(pf.folderId, oldFolderId) -> {
+                val newPfId = rewritePathOrId(pf.folderId, oldFolderId, newFolderId)
+                pf.copy(folderId = newPfId)
+            }
+            else -> pf
+        }
+    }
+}
+
+private fun isPathDescendant(candidate: String, ancestor: String): Boolean =
+    ancestor.startsWith("/") && candidate.startsWith("$ancestor/")
+
+private fun rewritePathOrId(value: String, oldId: String, newId: String): String = when {
+    value == oldId -> newId
+    oldId != newId && isPathDescendant(value, oldId) -> newId + value.removePrefix(oldId)
+    else -> value
 }
 
 // Keep the original primary keys so existing single-field preferences still work.

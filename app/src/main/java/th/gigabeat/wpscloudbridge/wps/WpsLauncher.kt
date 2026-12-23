@@ -1,6 +1,7 @@
 package th.gigabeat.wpscloudbridge.wps
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -15,6 +16,7 @@ import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.overlay.WpsForegroundAccessibilityService
+import th.gigabeat.wpscloudbridge.util.FileUtils
 import java.io.File
 import kotlin.coroutines.resume
 
@@ -89,6 +91,85 @@ class WpsLauncher(private val context: Context) {
         } catch (e: Exception) {
             LaunchResult.Failure(context.appString(R.string.open_wps_error, e.message.orEmpty()), e)
         }
+    }
+
+    suspend fun openWithSystemApp(localFile: File, mimeType: String): LaunchResult = withContext(Dispatchers.Main) {
+        if (!localFile.exists()) {
+            return@withContext LaunchResult.Failure(context.appString(R.string.local_not_found, localFile.absolutePath))
+        }
+        try {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                localFile
+            )
+            val resolvedMime = resolveSystemMimeType(localFile.name, mimeType)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, resolvedMime)
+                clipData = ClipData.newRawUri(localFile.name, uri)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            context.startActivity(intent)
+            LaunchResult.Success(uri, "SystemApp")
+        } catch (e: ActivityNotFoundException) {
+            LaunchResult.Failure(context.appString(R.string.no_app_to_open, localFile.name), e)
+        } catch (e: Exception) {
+            LaunchResult.Failure(context.appString(R.string.open_local_error, e.message.orEmpty()), e)
+        }
+    }
+
+    suspend fun openWithChooser(localFile: File, mimeType: String): LaunchResult = withContext(Dispatchers.Main) {
+        if (!localFile.exists()) {
+            return@withContext LaunchResult.Failure(context.appString(R.string.local_not_found, localFile.absolutePath))
+        }
+        try {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                localFile
+            )
+            val resolvedMime = resolveSystemMimeType(localFile.name, mimeType)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, resolvedMime)
+                clipData = ClipData.newRawUri(localFile.name, uri)
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val chooser = Intent.createChooser(
+                viewIntent,
+                context.appString(R.string.open_with_chooser_title, localFile.name)
+            ).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            context.startActivity(chooser)
+            LaunchResult.Success(uri, "Chooser")
+        } catch (e: ActivityNotFoundException) {
+            LaunchResult.Failure(context.appString(R.string.no_app_to_open, localFile.name), e)
+        } catch (e: Exception) {
+            LaunchResult.Failure(context.appString(R.string.open_local_error, e.message.orEmpty()), e)
+        }
+    }
+
+    private fun resolveSystemMimeType(fileName: String, mimeType: String): String {
+        val clean = mimeType.trim()
+        if (clean.isNotBlank() && clean != "application/octet-stream") return clean
+        val fromFileUtils = FileUtils.mimeTypeForFileName(fileName)
+        if (fromFileUtils != "application/octet-stream") return fromFileUtils
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val fromSystem = if (ext.isNotEmpty()) {
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        } else null
+        return fromSystem?.takeIf { it.isNotBlank() } ?: "*/*"
     }
 
     fun openGoogleNativeDoc(item: CloudItem): LaunchResult {

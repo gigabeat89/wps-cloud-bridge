@@ -1,5 +1,10 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.Properties
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 plugins {
     id("com.android.application")
@@ -19,6 +24,33 @@ fun prop(key: String, default: String = ""): String =
 
 fun escapeBuildConfig(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+fun encryptBuildSecret(plain: String, label: String): Triple<String, String, String> {
+    if (plain.isBlank()) return Triple("", "", "")
+    fun sha256(input: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+
+    val k1 = sha256("k1:$label:$plain:wps-cloud-bridge-v1")
+    val k2 = sha256("k2:$label:$plain:wps-cloud-bridge-v1")
+    val iv = sha256("iv:$label:$plain:wps-cloud-bridge-v1").copyOf(12)
+    val keyBytes = ByteArray(32) { i -> (k1[i].toInt() xor k2[i].toInt()).toByte() }
+
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+    val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+    val payload = ByteArray(iv.size + encrypted.size).apply {
+        System.arraycopy(iv, 0, this, 0, iv.size)
+        System.arraycopy(encrypted, 0, this, iv.size, encrypted.size)
+    }
+    val encoder = Base64.getEncoder()
+    return Triple(
+        encoder.encodeToString(payload),
+        encoder.encodeToString(k1),
+        encoder.encodeToString(k2)
+    )
+}
+
+val oneDriveClientEncrypted = encryptBuildSecret(prop("DEFAULT_ONEDRIVE_CLIENT_ID"), "onedrive")
 
 val releaseStoreFile = prop("RELEASE_STORE_FILE")
 val releaseStorePassword = prop("RELEASE_STORE_PASSWORD")
@@ -47,8 +79,18 @@ android {
         )
         buildConfigField(
             "String",
-            "DEFAULT_ONEDRIVE_CLIENT_ID",
-            "\"${escapeBuildConfig(prop("DEFAULT_ONEDRIVE_CLIENT_ID"))}\""
+            "ONEDRIVE_CLIENT_ENC_DATA",
+            "\"${escapeBuildConfig(oneDriveClientEncrypted.first)}\""
+        )
+        buildConfigField(
+            "String",
+            "ONEDRIVE_CLIENT_ENC_K1",
+            "\"${escapeBuildConfig(oneDriveClientEncrypted.second)}\""
+        )
+        buildConfigField(
+            "String",
+            "ONEDRIVE_CLIENT_ENC_K2",
+            "\"${escapeBuildConfig(oneDriveClientEncrypted.third)}\""
         )
     }
 

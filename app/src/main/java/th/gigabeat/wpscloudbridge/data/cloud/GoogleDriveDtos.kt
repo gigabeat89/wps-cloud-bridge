@@ -29,17 +29,33 @@ data class DriveFileListResponse(
 )
 
 @Serializable
+data class DriveOwnerDto(
+    val displayName: String? = null,
+    val emailAddress: String? = null
+)
+
+@Serializable
+data class DriveShortcutDetailsDto(
+    val targetId: String? = null,
+    val targetMimeType: String? = null
+)
+
+@Serializable
 data class DriveFileDto(
     val id: String,
     val name: String,
     val mimeType: String,
     val size: String? = null,
+    val createdTime: String? = null,
     val modifiedTime: String? = null,
     val parents: List<String>? = null,
     val headRevisionId: String? = null,
     val md5Checksum: String? = null,
     val webViewLink: String? = null,
-    val trashed: Boolean = false
+    val trashed: Boolean = false,
+    val owners: List<DriveOwnerDto>? = null,
+    val lastModifyingUser: DriveOwnerDto? = null,
+    val shortcutDetails: DriveShortcutDetailsDto? = null
 )
 
 @Serializable

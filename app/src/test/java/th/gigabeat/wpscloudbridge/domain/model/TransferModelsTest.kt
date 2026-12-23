@@ -37,6 +37,9 @@ class TransferModelsTest {
         assertTrue(isSelfOrDescendantDestination("f1", "f2", crumbs))
         assertFalse(isSelfOrDescendantDestination("f3", "f2", crumbs))
         assertFalse(isSelfOrDescendantDestination("f3", null, listOf(Breadcrumb(null, "OneDrive"))))
+        // Local filesystem prefix checks even without matching breadcrumbs
+        assertTrue(isSelfOrDescendantDestination("/sdcard/Work", "/sdcard/Work/2026", emptyList()))
+        assertFalse(isSelfOrDescendantDestination("/sdcard/Work", "/sdcard/Work2", emptyList()))
     }
 
     @Test

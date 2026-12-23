@@ -115,7 +115,7 @@ class OverlayController(
             PixelFormat.TRANSLUCENT
         ).apply {
             // Use absolute Gravity.RIGHT / Gravity.LEFT so HarmonyOS WindowManager always anchors flush to the edge.
-            title = "WpsCloudSyncTab"
+            title = PILL_WINDOW_TITLE
             gravity = Gravity.TOP or (if (onRight) Gravity.RIGHT else Gravity.LEFT)
             x = 0
             y = (screenH * yFraction / 100f).toInt().coerceIn(minTop, maxTop)
@@ -172,6 +172,8 @@ class OverlayController(
         }
     }
 
+    fun isDrawerOpen(): Boolean = drawerView != null
+
     fun hideAll() {
         mainHandler.post {
             attachJob?.cancel()
@@ -196,6 +198,7 @@ class OverlayController(
             dockOnRight = dockedOnRight,
             onClose = { closeDrawer() },
             onOpenApp = {
+                hideAll()
                 val intent = Intent(context, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
@@ -254,7 +257,9 @@ class OverlayController(
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            title = DRAWER_WINDOW_TITLE
+        }
 
         try {
             windowManager.addView(drawer, params)
@@ -379,5 +384,7 @@ class OverlayController(
     companion object {
         private const val TAG = "WpsOverlay"
         private const val IDLE_MINIMIZE_DELAY_MS = 2500L
+        const val PILL_WINDOW_TITLE = "WpsCloudSyncTab"
+        const val DRAWER_WINDOW_TITLE = "WpsCloudSyncDrawer"
     }
 }

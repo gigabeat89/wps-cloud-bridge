@@ -18,6 +18,7 @@ data class OAuthClientConfig(
     val oneDriveClientId: String,
     val isGoogleCustom: Boolean,
     val isOneDriveCustom: Boolean,
+    val isOneDriveBuiltIn: Boolean,
     val packageName: String,
     val signingSha1: String,
     val googleRedirectUri: String,
@@ -29,6 +30,17 @@ class OAuthConfigRepository(private val context: Context) {
     private val customGoogleKey = stringPreferencesKey("custom_google_client_id")
     private val customOneDriveKey = stringPreferencesKey("custom_onedrive_client_id")
 
+    private val builtInOneDriveClientId: String by lazy {
+        BuiltInSecretCipher.decrypt(
+            BuildConfig.ONEDRIVE_CLIENT_ENC_DATA,
+            BuildConfig.ONEDRIVE_CLIENT_ENC_K1,
+            BuildConfig.ONEDRIVE_CLIENT_ENC_K2
+        ).trim()
+    }
+
+    val hasBuiltInOneDriveClient: Boolean
+        get() = builtInOneDriveClientId.isNotBlank()
+
     val packageName: String = context.packageName
 
     val signingSha1: String by lazy { readSigningSha1() }
@@ -36,11 +48,13 @@ class OAuthConfigRepository(private val context: Context) {
     val configFlow: Flow<OAuthClientConfig> = context.settingsDataStore.data.map { prefs ->
         val customGoogle = prefs[customGoogleKey]?.trim().orEmpty()
         val customOneDrive = prefs[customOneDriveKey]?.trim().orEmpty()
+        val oneDriveBuiltIn = builtInOneDriveClientId.isNotBlank()
         OAuthClientConfig(
             googleClientId = customGoogle.ifBlank { BuildConfig.DEFAULT_GOOGLE_CLIENT_ID },
-            oneDriveClientId = customOneDrive.ifBlank { BuildConfig.DEFAULT_ONEDRIVE_CLIENT_ID },
+            oneDriveClientId = if (oneDriveBuiltIn) builtInOneDriveClientId else customOneDrive,
             isGoogleCustom = customGoogle.isNotBlank(),
-            isOneDriveCustom = customOneDrive.isNotBlank(),
+            isOneDriveCustom = !oneDriveBuiltIn && customOneDrive.isNotBlank(),
+            isOneDriveBuiltIn = oneDriveBuiltIn,
             packageName = packageName,
             signingSha1 = signingSha1,
             googleRedirectUri = GOOGLE_REDIRECT_URI,
@@ -53,6 +67,7 @@ class OAuthConfigRepository(private val context: Context) {
         return when (provider) {
             CloudProviderType.GOOGLE_DRIVE -> cfg.googleClientId
             CloudProviderType.ONEDRIVE -> cfg.oneDriveClientId
+            CloudProviderType.LOCAL_STORAGE -> ""
         }
     }
 
@@ -60,10 +75,26 @@ class OAuthConfigRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             val key = when (provider) {
                 CloudProviderType.GOOGLE_DRIVE -> customGoogleKey
-                CloudProviderType.ONEDRIVE -> customOneDriveKey
+                CloudProviderType.ONEDRIVE -> {
+                    if (hasBuiltInOneDriveClient) {
+                        prefs.remove(customOneDriveKey)
+                        return@edit
+                    }
+                    customOneDriveKey
+                }
+                CloudProviderType.LOCAL_STORAGE -> return@edit
             }
             val trimmed = clientId.trim()
             if (trimmed.isBlank()) prefs.remove(key) else prefs[key] = trimmed
+        }
+    }
+
+    suspend fun clearLegacyCustomOneDriveIfBuiltIn() {
+        if (!hasBuiltInOneDriveClient) return
+        context.settingsDataStore.edit { prefs ->
+            if (prefs.contains(customOneDriveKey)) {
+                prefs.remove(customOneDriveKey)
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package th.gigabeat.wpscloudbridge.domain.model
 
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+import java.io.File
 import java.util.Locale
 
 enum class ClipboardMode {
@@ -11,7 +12,33 @@ enum class ClipboardMode {
 enum class TransferOperation {
     MOVE,
     COPY,
-    DELETE
+    DELETE,
+    UPLOAD
+}
+
+data class StagedShareFile(
+    val file: File,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long
+) {
+    val extension: String
+        get() = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+
+    val isSupportedOfficeOrPdf: Boolean
+        get() = CloudItem.isWpsDocument(displayName, mimeType)
+}
+
+data class IncomingShareBatch(
+    val sessionId: String,
+    val sessionDir: File,
+    val files: List<StagedShareFile>
+) {
+    val totalBytes: Long
+        get() = files.sumOf { it.sizeBytes }
+
+    val singleOpenableFile: StagedShareFile?
+        get() = files.singleOrNull()
 }
 
 enum class DuplicateResolution {
@@ -59,6 +86,7 @@ data class TransferState(
     val isRunning: Boolean = false,
     val operation: TransferOperation? = null,
     val isCrossCloud: Boolean = false,
+    val involvesLocal: Boolean = false,
     val currentItemName: String = "",
     val phaseLabel: String = "",
     val completedItems: Int = 0,
@@ -78,7 +106,11 @@ data class TransferSummary(
     val firstError: String? = null,
     val destAccountId: String? = null,
     val destFolderId: String? = null,
-    val clearClipboard: Boolean = false
+    val clearClipboard: Boolean = false,
+    val clearIncomingShare: Boolean = false,
+    val openAfterUpload: Boolean = false,
+    val uploadedItems: List<CloudItem> = emptyList(),
+    val isLocalAccount: Boolean = false
 )
 
 internal fun generateUniqueName(
@@ -110,6 +142,9 @@ internal fun isSelfOrDescendantDestination(
     destBreadcrumbs: List<Breadcrumb>
 ): Boolean {
     if (destFolderId == folderId) return true
+    if (destFolderId != null && folderId.startsWith("/") && destFolderId.startsWith("$folderId/")) {
+        return true
+    }
     return destBreadcrumbs.any { it.id == folderId }
 }
 

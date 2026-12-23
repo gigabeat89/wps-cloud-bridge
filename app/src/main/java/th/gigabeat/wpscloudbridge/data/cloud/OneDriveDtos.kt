@@ -36,12 +36,50 @@ data class GraphDriveItemDto(
     val size: Long = 0L,
     val eTag: String? = null,
     val cTag: String? = null,
+    val createdDateTime: String? = null,
     val lastModifiedDateTime: String? = null,
+    val createdBy: GraphIdentitySetDto? = null,
+    val lastModifiedBy: GraphIdentitySetDto? = null,
     val webUrl: String? = null,
     val folder: GraphFolderFacetDto? = null,
     val file: GraphFileFacetDto? = null,
     val parentReference: GraphParentReferenceDto? = null,
-    val deleted: GraphDeletedFacetDto? = null
+    val deleted: GraphDeletedFacetDto? = null,
+    val remoteItem: GraphRemoteItemDto? = null,
+    val shared: GraphSharedFacetDto? = null
+)
+
+@Serializable
+data class GraphRemoteItemDto(
+    val id: String = "",
+    val name: String? = null,
+    val size: Long = 0L,
+    val eTag: String? = null,
+    val createdDateTime: String? = null,
+    val lastModifiedDateTime: String? = null,
+    val createdBy: GraphIdentitySetDto? = null,
+    val lastModifiedBy: GraphIdentitySetDto? = null,
+    val webUrl: String? = null,
+    val folder: GraphFolderFacetDto? = null,
+    val file: GraphFileFacetDto? = null,
+    val parentReference: GraphParentReferenceDto? = null,
+    val shared: GraphSharedFacetDto? = null
+)
+
+@Serializable
+data class GraphSharedFacetDto(
+    val owner: GraphIdentitySetDto? = null
+)
+
+@Serializable
+data class GraphIdentitySetDto(
+    val user: GraphIdentityDto? = null
+)
+
+@Serializable
+data class GraphIdentityDto(
+    val displayName: String? = null,
+    val email: String? = null
 )
 
 @Serializable

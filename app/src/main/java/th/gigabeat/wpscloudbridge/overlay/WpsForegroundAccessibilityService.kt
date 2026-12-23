@@ -34,6 +34,14 @@ class WpsForegroundAccessibilityService : AccessibilityService() {
             type != AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) return
 
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.packageName?.toString() == packageName &&
+            event.className?.toString()?.contains("MainActivity") == true
+        ) {
+            overlayController?.hideAll()
+            return
+        }
+
         // Primary path: inspect the live interactive window stack so returning to WPS PC
         // (LinuxWindowActivity) from Home / Recents / another app is always detected.
         val windowState = inspectInteractiveWindows()
@@ -79,28 +87,45 @@ class WpsForegroundAccessibilityService : AccessibilityService() {
         val activeWindows = runCatching { windows }.getOrNull()
         if (activeWindows.isNullOrEmpty()) return WindowStackState.UNAVAILABLE
 
+        val drawerOpen = overlayController?.isDrawerOpen() == true
         var wpsVisible = false
-        var ownAppFocused = false
+        var drawerVisible = false
+        var otherAppVisible = false
+        var ownMainActivityFocused = false
 
         for (window in activeWindows) {
+            val title = window.title?.toString().orEmpty()
+            if (title == OverlayController.PILL_WINDOW_TITLE) continue
+            if (title == OverlayController.DRAWER_WINDOW_TITLE) {
+                drawerVisible = true
+                continue
+            }
             if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             if (window.isInPictureInPictureMode) continue
 
-            val title = window.title?.toString().orEmpty()
             val rootPkg = extractRootPackage(window)
-
             val isWpsWindow = rootPkg == WpsLauncher.HSL_PACKAGE ||
                 title == LINUX_WINDOW_ACTIVITY_TITLE
             if (isWpsWindow) {
                 wpsVisible = true
-            }
-
-            if (rootPkg == packageName && (window.isFocused || window.isActive)) {
-                ownAppFocused = true
+            } else if (rootPkg == packageName) {
+                // While our overlay drawer is open, HarmonyOS may omit its window title or report
+                // it as TYPE_APPLICATION under our package; do not confuse it with MainActivity.
+                if (drawerOpen && title.isEmpty()) {
+                    drawerVisible = true
+                } else {
+                    if (window.isFocused || window.isActive) {
+                        ownMainActivityFocused = true
+                    }
+                    otherAppVisible = true
+                }
+            } else {
+                otherAppVisible = true
             }
         }
 
-        return if (wpsVisible && !ownAppFocused) {
+        val keepForDrawer = (drawerVisible || drawerOpen) && !otherAppVisible && !ownMainActivityFocused
+        return if ((wpsVisible && !ownMainActivityFocused) || keepForDrawer) {
             WindowStackState.WPS_VISIBLE
         } else {
             WindowStackState.WPS_NOT_VISIBLE

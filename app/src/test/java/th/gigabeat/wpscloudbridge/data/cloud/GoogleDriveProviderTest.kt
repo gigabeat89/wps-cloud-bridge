@@ -576,6 +576,158 @@ class GoogleDriveProviderTest {
         assertTrue(body.contains("\"name\":\"Report (1).docx\""))
     }
 
+    @Test
+    fun listSharedWithMe_queriesSharedItemsAndResolvesShortcuts() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "files": [
+                    {
+                      "id": "shortcut-1",
+                      "name": "Shared Project",
+                      "mimeType": "application/vnd.google-apps.shortcut",
+                      "owners": [{ "displayName": "Narin Ops", "emailAddress": "narin@example.com" }],
+                      "shortcutDetails": {
+                        "targetId": "real-folder-42",
+                        "targetMimeType": "application/vnd.google-apps.folder"
+                      }
+                    },
+                    {
+                      "id": "shared-sheet-9",
+                      "name": "Budget.xlsx",
+                      "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                      "size": "5120",
+                      "owners": [{ "emailAddress": "finance@example.com" }]
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val items = provider.listSharedWithMe("acc-1")
+        assertEquals(2, items.size)
+        val folder = items[0]
+        val file = items[1]
+
+        assertTrue(folder.isFolder)
+        assertEquals("real-folder-42", folder.id)
+        assertEquals("Shared Project", folder.name)
+        assertEquals("Narin Ops", folder.sharedBy)
+        assertTrue(folder.isSharedWithMe)
+
+        assertFalse(file.isFolder)
+        assertEquals("shared-sheet-9", file.id)
+        assertEquals("finance@example.com", file.sharedBy)
+        assertTrue(file.isSharedWithMe)
+
+        val req = server.takeRequest()
+        assertEquals("GET", req.method)
+        assertEquals("sharedWithMe = true and trashed = false", req.requestUrl?.queryParameter("q"))
+        assertEquals("true", req.requestUrl?.queryParameter("supportsAllDrives"))
+        assertEquals("true", req.requestUrl?.queryParameter("includeItemsFromAllDrives"))
+    }
+
+    @Test
+    fun getMetadataAndComputeFolderStats_parsesDatesPeopleAndSumsNestedFiles() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "id": "file-meta-1",
+                  "name": "Contract.docx",
+                  "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                  "size": "8192",
+                  "createdTime": "2025-02-03T04:05:06Z",
+                  "modifiedTime": "2026-03-04T05:06:07Z",
+                  "md5Checksum": "deadbeef",
+                  "headRevisionId": "rev-7",
+                  "owners": [{ "displayName": "Mod", "emailAddress": "mod@example.com" }],
+                  "lastModifyingUser": { "displayName": "Narin" }
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "files": [
+                    { "id": "sub-1", "name": "Sub", "mimeType": "application/vnd.google-apps.folder" },
+                    { "id": "f-1", "name": "one.pdf", "mimeType": "application/pdf", "size": "1000" }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "files": [
+                    { "id": "f-2", "name": "two.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "size": "2500" }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val meta = provider.getMetadata("acc-1", "file-meta-1")
+        assertEquals(java.time.Instant.parse("2025-02-03T04:05:06Z").toEpochMilli(), meta.createdTimeMillis)
+        assertEquals("Mod (mod@example.com)", meta.owner)
+        assertEquals("Narin", meta.lastModifiedBy)
+        assertEquals("deadbeef", meta.md5Checksum)
+        assertEquals("rev-7", meta.headRevisionId)
+
+        val stats = provider.computeFolderStats("acc-1", "root-folder")
+        assertEquals(2, stats.fileCount)
+        assertEquals(1, stats.folderCount)
+        assertEquals(3500L, stats.totalBytes)
+        assertFalse(stats.isPartial)
+    }
+
+    @Test
+    fun trashListRestoreAndPermanentDeleteCallCorrectDriveEndpoints() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "files": [
+                    { "id": "t-1", "name": "Deleted.docx", "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "trashed": true }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                { "id": "t-1", "name": "Deleted.docx", "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "trashed": false }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(MockResponse().setResponseCode(204))
+
+        val trashed = provider.listTrash("acc-1")
+        assertEquals(1, trashed.size)
+        assertTrue(trashed.single().isTrashed)
+
+        val restored = provider.restoreFromTrash("acc-1", "t-1")
+        assertFalse(restored.isTrashed)
+
+        provider.deletePermanently("acc-1", "t-1")
+
+        val reqList = server.takeRequest()
+        assertEquals("trashed = true", reqList.requestUrl?.queryParameter("q"))
+        val reqRestore = server.takeRequest()
+        assertEquals("PATCH", reqRestore.method)
+        assertTrue(reqRestore.body.readUtf8().contains("\"trashed\":false"))
+        val reqDelete = server.takeRequest()
+        assertEquals("DELETE", reqDelete.method)
+        assertEquals("/drive/v3/files/t-1", reqDelete.requestUrl?.encodedPath)
+    }
+
     private fun sampleTrackedFile(
         remoteRevisionId: String?,
         remoteMd5: String?,

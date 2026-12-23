@@ -8,12 +8,15 @@ import th.gigabeat.wpscloudbridge.data.auth.OAuthConfigRepository
 import th.gigabeat.wpscloudbridge.data.auth.OAuthManager
 import th.gigabeat.wpscloudbridge.data.cloud.GoogleDriveProvider
 import th.gigabeat.wpscloudbridge.data.cloud.OneDriveProvider
+import th.gigabeat.wpscloudbridge.data.cloud.OneDriveTrashStore
+import th.gigabeat.wpscloudbridge.data.local.LocalStorageProvider
 import th.gigabeat.wpscloudbridge.data.local.SettingsRepository
 import th.gigabeat.wpscloudbridge.data.local.db.AppDatabase
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.domain.cloud.CloudProvider
 import th.gigabeat.wpscloudbridge.sync.CacheManager
 import th.gigabeat.wpscloudbridge.sync.CloudTransferManager
+import th.gigabeat.wpscloudbridge.sync.LocalVersionSnapshotManager
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
 import th.gigabeat.wpscloudbridge.sync.SyncForegroundService
 import th.gigabeat.wpscloudbridge.sync.TransferForegroundService
@@ -39,10 +42,14 @@ class AppContainer(private val application: Application) {
         .followRedirects(true)
         .build()
 
+    val oneDriveTrashStore = OneDriveTrashStore(application)
+    val snapshotManager = LocalVersionSnapshotManager(application)
+
     val oneDriveProvider = OneDriveProvider(
         httpClient = okHttpClient,
         accessTokenProvider = { accountId -> oauthManager.getValidAccessToken(accountId) },
-        json = json
+        json = json,
+        trashStore = oneDriveTrashStore
     )
 
     val googleDriveProvider = GoogleDriveProvider(
@@ -51,9 +58,12 @@ class AppContainer(private val application: Application) {
         json = json
     )
 
+    val localStorageProvider = LocalStorageProvider(application)
+
     fun providerFor(type: CloudProviderType): CloudProvider = when (type) {
         CloudProviderType.ONEDRIVE -> oneDriveProvider
         CloudProviderType.GOOGLE_DRIVE -> googleDriveProvider
+        CloudProviderType.LOCAL_STORAGE -> localStorageProvider
     }
 
     val cacheManager = CacheManager(database.trackedFileDao())
@@ -69,14 +79,16 @@ class AppContainer(private val application: Application) {
         templateProvider = templateProvider,
         wpsLauncher = wpsLauncher,
         settingsRepository = settingsRepository,
-        providerByType = ::providerFor
+        providerByType = ::providerFor,
+        snapshotManager = snapshotManager
     )
 
     val transferManager = CloudTransferManager(
         context = application,
         trackedFileDao = database.trackedFileDao(),
         settingsRepository = settingsRepository,
-        providerByType = ::providerFor
+        providerByType = ::providerFor,
+        oneDriveTrashStore = oneDriveTrashStore
     )
 }
 

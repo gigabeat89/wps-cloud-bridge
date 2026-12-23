@@ -47,6 +47,7 @@ class OAuthManager(
             when (provider) {
                 CloudProviderType.GOOGLE_DRIVE -> OAuthConfigRepository.GOOGLE_REDIRECT_URI
                 CloudProviderType.ONEDRIVE -> OAuthConfigRepository.ONEDRIVE_REDIRECT_URI
+                CloudProviderType.LOCAL_STORAGE -> throw UnsupportedOperationException("OAuth is not used for local storage")
             }
         )
         val scopes = when (provider) {
@@ -62,8 +63,10 @@ class OAuthManager(
                 "profile",
                 "offline_access",
                 "Files.ReadWrite",
+                "Files.ReadWrite.All",
                 "User.Read"
             )
+            CloudProviderType.LOCAL_STORAGE -> throw UnsupportedOperationException("OAuth is not used for local storage")
         }
 
         val requestBuilder = AuthorizationRequest.Builder(
@@ -82,6 +85,9 @@ class OAuthManager(
             }
             CloudProviderType.ONEDRIVE -> {
                 requestBuilder.setPromptValues("select_account")
+            }
+            CloudProviderType.LOCAL_STORAGE -> {
+                throw UnsupportedOperationException("OAuth is not used for local storage")
             }
         }
 
@@ -176,6 +182,7 @@ class OAuthManager(
                 Uri.parse("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize"),
                 Uri.parse("https://login.microsoftonline.com/consumers/oauth2/v2.0/token")
             )
+            CloudProviderType.LOCAL_STORAGE -> throw UnsupportedOperationException("OAuth is not used for local storage")
         }
     }
 

@@ -1,7 +1,9 @@
 package th.gigabeat.wpscloudbridge.data.cloud
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -19,11 +21,13 @@ import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.cloud.CloudProvider
 import th.gigabeat.wpscloudbridge.domain.model.CloudAccountProfile
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+import th.gigabeat.wpscloudbridge.domain.model.FolderStats
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.time.Instant
+import java.util.ArrayDeque
 
 class GoogleDriveApiException(
     val code: Int,
@@ -75,6 +79,11 @@ class GoogleDriveProvider(
             listFilesByQuery(accountId, query)
         }
 
+    override suspend fun listSharedWithMe(accountId: String): List<CloudItem> =
+        withContext(Dispatchers.IO) {
+            listFilesByQuery(accountId, "sharedWithMe = true and trashed = false", sharedWithMe = true)
+        }
+
     override suspend fun searchFiles(accountId: String, query: String): List<CloudItem> =
         withContext(Dispatchers.IO) {
             val driveQuery = "name contains '${escapeDriveQuery(query)}' and trashed = false"
@@ -93,6 +102,50 @@ class GoogleDriveProvider(
             val request = newAuthorizedRequest(token, url).get().build()
             val body = executeForBodyString(request)
             json.decodeFromString<DriveFileDto>(body).toCloudItem()
+        }
+
+    override suspend fun computeFolderStats(accountId: String, folderId: String): FolderStats =
+        withContext(Dispatchers.IO) {
+            var fileCount = 0
+            var folderCount = 0
+            var totalBytes = 0L
+            var isPartial = false
+            val visitedFolders = mutableSetOf(folderId)
+            val queue = ArrayDeque<String>()
+            queue.add(folderId)
+
+            while (queue.isNotEmpty()) {
+                coroutineContext.ensureActive()
+                if (visitedFolders.size > MAX_STATS_FOLDERS || (fileCount + folderCount) >= MAX_STATS_ENTRIES) {
+                    isPartial = true
+                    break
+                }
+                val currentId = queue.removeFirst()
+                val children = listChildren(accountId, currentId)
+                for (child in children) {
+                    if (child.isFolder) {
+                        folderCount++
+                        if (visitedFolders.size < MAX_STATS_FOLDERS && visitedFolders.add(child.id)) {
+                            queue.addLast(child.id)
+                        } else if (child.id !in visitedFolders) {
+                            isPartial = true
+                        }
+                    } else {
+                        fileCount++
+                        totalBytes += child.sizeBytes.coerceAtLeast(0L)
+                    }
+                    if ((fileCount + folderCount) >= MAX_STATS_ENTRIES) {
+                        isPartial = true
+                        break
+                    }
+                }
+            }
+            FolderStats(
+                fileCount = fileCount,
+                folderCount = folderCount,
+                totalBytes = totalBytes,
+                isPartial = isPartial
+            )
         }
 
     override suspend fun downloadFile(
@@ -386,6 +439,48 @@ class GoogleDriveProvider(
             }
         }
 
+    override suspend fun listTrash(accountId: String): List<CloudItem> =
+        withContext(Dispatchers.IO) {
+            listFilesByQuery(accountId, "trashed = true")
+        }
+
+    override suspend fun restoreFromTrash(accountId: String, fileId: String): CloudItem =
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+                .addPathSegment(fileId)
+                .addQueryParameter("fields", FILE_FIELDS)
+                .addQueryParameter("supportsAllDrives", "true")
+                .build()
+
+            val payload = json.encodeToString(DriveTrashRequest(trashed = false))
+            val request = newAuthorizedRequest(token, url)
+                .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            val body = executeForBodyString(request)
+            json.decodeFromString<DriveFileDto>(body).toCloudItem()
+        }
+
+    override suspend fun deletePermanently(accountId: String, fileId: String) =
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+                .addPathSegment(fileId)
+                .addQueryParameter("supportsAllDrives", "true")
+                .build()
+
+            val request = newAuthorizedRequest(token, url)
+                .delete()
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (response.code != 404) {
+                    ensureSuccessful(response)
+                }
+            }
+        }
+
     override suspend fun createShareLink(accountId: String, fileId: String): String =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
@@ -432,7 +527,11 @@ class GoogleDriveProvider(
         }
     }
 
-    private suspend fun listFilesByQuery(accountId: String, query: String): List<CloudItem> {
+    private suspend fun listFilesByQuery(
+        accountId: String,
+        query: String,
+        sharedWithMe: Boolean = false
+    ): List<CloudItem> {
         val token = accessTokenProvider(accountId)
         val items = mutableListOf<CloudItem>()
         var pageToken: String? = null
@@ -451,7 +550,7 @@ class GoogleDriveProvider(
             val request = newAuthorizedRequest(token, urlBuilder.build()).get().build()
             val body = executeForBodyString(request)
             val page = json.decodeFromString<DriveFileListResponse>(body)
-            items.addAll(page.files.map { it.toCloudItem() })
+            items.addAll(page.files.map { it.toCloudItem(sharedWithMe = sharedWithMe) })
             pageToken = page.nextPageToken
         } while (!pageToken.isNullOrBlank())
 
@@ -545,19 +644,53 @@ class GoogleDriveProvider(
         }
     }
 
-    private fun DriveFileDto.toCloudItem(): CloudItem = CloudItem(
-        id = id,
-        name = name,
-        mimeType = mimeType,
-        isFolder = mimeType == CloudItem.GOOGLE_FOLDER_MIME,
-        sizeBytes = size?.toLongOrNull() ?: 0L,
-        modifiedTimeMillis = parseModifiedTime(modifiedTime),
-        parentId = parents?.firstOrNull(),
-        headRevisionId = headRevisionId,
-        md5Checksum = md5Checksum,
-        webViewLink = webViewLink,
-        isTrashed = trashed
-    )
+    private fun DriveFileDto.toCloudItem(sharedWithMe: Boolean = false): CloudItem {
+        val resolvedId = if (mimeType == CloudItem.GOOGLE_SHORTCUT_MIME && !shortcutDetails?.targetId.isNullOrBlank()) {
+            shortcutDetails!!.targetId!!
+        } else {
+            id
+        }
+        val resolvedMime = if (mimeType == CloudItem.GOOGLE_SHORTCUT_MIME && !shortcutDetails?.targetMimeType.isNullOrBlank()) {
+            shortcutDetails!!.targetMimeType!!
+        } else {
+            mimeType
+        }
+        val firstOwner = owners?.firstOrNull()
+        val ownerFormatted = formatDriveUser(firstOwner)
+        val sharedByLabel = if (sharedWithMe) {
+            firstOwner?.displayName?.takeIf { it.isNotBlank() } ?: firstOwner?.emailAddress?.takeIf { it.isNotBlank() }
+        } else null
+        return CloudItem(
+            id = resolvedId,
+            name = name,
+            mimeType = resolvedMime,
+            isFolder = resolvedMime == CloudItem.GOOGLE_FOLDER_MIME,
+            sizeBytes = size?.toLongOrNull() ?: 0L,
+            modifiedTimeMillis = parseModifiedTime(modifiedTime),
+            createdTimeMillis = parseModifiedTime(createdTime),
+            parentId = parents?.firstOrNull(),
+            headRevisionId = headRevisionId,
+            md5Checksum = md5Checksum,
+            webViewLink = webViewLink,
+            isTrashed = trashed,
+            sharedBy = sharedByLabel,
+            isSharedWithMe = sharedWithMe,
+            owner = ownerFormatted,
+            lastModifiedBy = formatDriveUser(lastModifyingUser)
+        )
+    }
+
+    private fun formatDriveUser(user: DriveOwnerDto?): String? {
+        if (user == null) return null
+        val name = user.displayName?.takeIf { it.isNotBlank() }
+        val email = user.emailAddress?.takeIf { it.isNotBlank() }
+        return when {
+            name != null && email != null && !name.equals(email, ignoreCase = true) -> "$name ($email)"
+            name != null -> name
+            email != null -> email
+            else -> null
+        }
+    }
 
     private fun parseModifiedTime(value: String?): Long {
         if (value.isNullOrBlank()) return 0L
@@ -570,8 +703,10 @@ class GoogleDriveProvider(
 
     companion object {
         const val FILE_FIELDS =
-            "id,name,mimeType,size,modifiedTime,parents,headRevisionId,md5Checksum,webViewLink,trashed"
+            "id,name,mimeType,size,createdTime,modifiedTime,parents,headRevisionId,md5Checksum,webViewLink,trashed,owners(displayName,emailAddress),lastModifyingUser(displayName,emailAddress),shortcutDetails(targetId,targetMimeType)"
         private const val PAGE_SIZE = 200
+        private const val MAX_STATS_FOLDERS = 40
+        private const val MAX_STATS_ENTRIES = 2000
         private const val DEFAULT_OCTET_STREAM = "application/octet-stream"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM_MEDIA_TYPE = DEFAULT_OCTET_STREAM.toMediaType()

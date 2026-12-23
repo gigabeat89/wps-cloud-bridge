@@ -1,5 +1,6 @@
 package th.gigabeat.wpscloudbridge.ui.browser
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -11,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -19,11 +22,20 @@ import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
+import th.gigabeat.wpscloudbridge.util.FileUtils
 
 @Composable
 fun CloudBrowserScreen(
     state: BrowserUiState,
+    hasAllFilesAccess: Boolean = true,
+    onGrantAllFilesAccess: () -> Unit = {},
     onSelectAccount: (AccountEntity) -> Unit,
+    onSelectBrowseScope: (CloudBrowseScope) -> Unit,
+    onOpenSharedWithMe: () -> Unit,
+    onOpenTrash: () -> Unit = {},
+    onRestoreTrashItems: (List<CloudItem>) -> Unit = {},
+    onDeletePermanentlyItems: (List<CloudItem>) -> Unit = {},
+    onOpenExternalUrl: (String) -> Unit = {},
     onAddAccount: (CloudProviderType) -> Unit,
     onRemoveAccount: (AccountEntity) -> Unit,
     onSelectSidebarFilter: (SidebarFilter) -> Unit,
@@ -38,6 +50,8 @@ fun CloudBrowserScreen(
     onRefresh: () -> Unit,
     onItemClick: (CloudItem) -> Unit,
     onTrackedFileClick: (TrackedFileEntity) -> Unit,
+    onOpenWithOtherApp: (CloudItem) -> Unit,
+    onOpenTrackedWithOtherApp: (TrackedFileEntity) -> Unit,
     onExportGoogleDoc: (CloudItem) -> Unit,
     onCreateNewFile: (NewDocumentType, String) -> Unit,
     onCreateFolder: (String) -> Unit,
@@ -45,41 +59,374 @@ fun CloudBrowserScreen(
     onMoveToTrash: (CloudItem) -> Unit,
     onMoveItemsToTrash: (List<CloudItem>) -> Unit,
     onToggleSelectItem: (CloudItem) -> Unit,
+    onModifierSelectItem: (CloudItem, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onFocusSelectionAnchor: (String?) -> Unit = {},
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onCutItems: (List<CloudItem>) -> Unit,
     onCopyItems: (List<CloudItem>) -> Unit,
     onClearClipboard: () -> Unit,
     onPasteClipboard: () -> Unit,
+    onDropItemsToDestination: (FileDragPayload, FileDropTarget) -> Unit = { _, _ -> },
+    onUploadIncomingShare: (Boolean) -> Unit,
+    onCancelIncomingShare: () -> Unit,
+    onRegisterKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit = {},
+    onRequestKeyFocus: () -> Unit = {},
     onResolveGoogleNativeChoice: (GoogleNativeCrossCloudChoice?) -> Unit,
     onResolveDuplicateChoice: (DuplicateResolution?, Boolean) -> Unit,
     onSetTransferMinimized: (Boolean) -> Unit,
     onCancelTransfer: () -> Unit,
     onShareLink: (CloudItem) -> Unit,
     onTogglePinItem: (CloudItem) -> Unit,
+    onMakeItemsOffline: (List<CloudItem>) -> Unit = {},
     onTogglePinFolder: (CloudItem) -> Unit,
     onTogglePinCurrentFolder: () -> Unit,
     onOpenPinnedFolder: (PinnedFolder) -> Unit,
     onUnpinFolder: (PinnedFolder) -> Unit,
+    onToggleShortcutsExpanded: () -> Unit,
+    onTogglePinnedFoldersExpanded: () -> Unit,
     onTogglePinTracked: (TrackedFileEntity) -> Unit,
+    onClearSyncedOffline: () -> Unit = {},
+    onClearFileCache: (TrackedFileEntity) -> Unit = {},
+    onConfirmForceClearFileCache: () -> Unit = {},
+    onDismissClearFileCachePrompt: () -> Unit = {},
+    onOpenSourceFolder: (TrackedFileEntity) -> Unit = {},
     onForceSync: (TrackedFileEntity) -> Unit,
     onOpenConflict: (TrackedFileEntity) -> Unit,
     onResolveConflict: (ConflictResolutionChoice) -> Unit,
     onDismissConflict: () -> Unit,
+    onOpenProperties: (CloudItem, TrackedFileEntity?, Boolean) -> Unit = { _, _, _ -> },
+    onDismissProperties: () -> Unit = {},
+    onOpenQuickPreview: (CloudItem, TrackedFileEntity?, Boolean) -> Unit = { _, _, _ -> },
+    onRetryQuickPreview: () -> Unit = {},
+    onOpenFromQuickPreview: () -> Unit = {},
+    onDismissQuickPreview: () -> Unit = {},
+    onOpenVersionHistory: (TrackedFileEntity) -> Unit = {},
+    onRestoreVersionSnapshot: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteVersionSnapshot: (String) -> Unit = {},
+    onDismissVersionHistory: () -> Unit = {},
+    onCopyText: (String, String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit
 ) {
     var showAddAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var showClearSyncedOfflineDialog by rememberSaveable { mutableStateOf(false) }
     var newType by rememberSaveable { mutableStateOf<NewDocumentType?>(null) }
     var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CloudItem?>(null) }
     var trashTargets by remember { mutableStateOf<List<CloudItem>>(emptyList()) }
+    var permDeleteTargets by remember { mutableStateOf<List<CloudItem>>(emptyList()) }
     var removeAccountTarget by remember { mutableStateOf<AccountEntity?>(null) }
+    var focusedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(
+        state.selectedAccountId, state.currentFolderId, state.sidebarFilter, state.browseScope
+    ) {
+        focusedKey = null
+    }
+    var keyboardFocusToken by remember { mutableIntStateOf(0) }
+    var isSearchFocused by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
 
     val scope = rememberCoroutineScope()
     var pinned by rememberSaveable { mutableStateOf(true) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
+    val dragController = remember { FileDragDropController() }
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES
     val close = { if (drawer.isOpen) scope.launch { drawer.close() }; Unit }
+    val anyDialogOpen = showAddAccountDialog ||
+        showClearSyncedOfflineDialog ||
+        newType != null ||
+        showCreateFolderDialog ||
+        renameTarget != null ||
+        trashTargets.isNotEmpty() ||
+        permDeleteTargets.isNotEmpty() ||
+        removeAccountTarget != null ||
+        state.conflictPrompt != null ||
+        state.propertiesState != null ||
+        state.quickPreviewState != null ||
+        state.versionHistoryState != null ||
+        state.clearFileCachePrompt != null ||
+        state.transferState.googleNativePrompt != null ||
+        state.transferState.duplicatePrompt != null ||
+        (state.transferState.isRunning && !state.transferState.isMinimized)
+
+    val latestKeyAction by rememberUpdatedState(newValue = { event: KeyEvent ->
+        if (event.action != KeyEvent.ACTION_DOWN) return@rememberUpdatedState false
+        val shortcut = resolveBrowserShortcut(
+            keyCode = event.keyCode,
+            isCtrlPressed = event.isCtrlPressed,
+            isAltPressed = event.isAltPressed,
+            isShiftPressed = event.isShiftPressed,
+            isMetaPressed = event.isMetaPressed,
+            isTextInputFocused = isSearchFocused,
+            hasDialogOpen = anyDialogOpen
+        ) ?: return@rememberUpdatedState false
+
+        val isRepeatAllowed = shortcut == BrowserShortcutAction.MOVE_FOCUS_UP ||
+            shortcut == BrowserShortcutAction.MOVE_FOCUS_DOWN ||
+            shortcut == BrowserShortcutAction.EXTEND_SELECT_UP ||
+            shortcut == BrowserShortcutAction.EXTEND_SELECT_DOWN
+        if (event.repeatCount > 0 && !isRepeatAllowed) return@rememberUpdatedState true
+
+        val visibleEntries = state.browserEntries()
+        val focusedEntry = visibleEntries.firstOrNull { it.key == focusedKey }
+        when (shortcut) {
+            BrowserShortcutAction.FOCUS_SEARCH -> {
+                if (!cloud && state.sidebarFilter != SidebarFilter.PINNED_OFFLINE) {
+                    onSelectSidebarFilter(SidebarFilter.CLOUD_FILES)
+                }
+                runCatching { searchFocusRequester.requestFocus() }
+                true
+            }
+            BrowserShortcutAction.REFRESH -> {
+                if (cloud || state.sidebarFilter == SidebarFilter.PINNED_OFFLINE) {
+                    onRefresh()
+                    true
+                } else false
+            }
+            BrowserShortcutAction.SELECT_ALL -> {
+                if (cloud && state.filteredItems.isNotEmpty()) {
+                    onToggleSelectAll()
+                    true
+                } else false
+            }
+            BrowserShortcutAction.COPY -> {
+                if (state.isTrashScope) return@rememberUpdatedState false
+                val targets = when {
+                    state.isSelectionMode -> state.selectedItems
+                    cloud && focusedEntry != null && !focusedEntry.shortcut -> listOf(focusedEntry.item)
+                    else -> emptyList()
+                }
+                if (targets.isNotEmpty()) {
+                    onCopyItems(targets)
+                    true
+                } else false
+            }
+            BrowserShortcutAction.CUT -> {
+                if (state.isAtSharedRoot || state.isTrashScope) return@rememberUpdatedState false
+                val targets = when {
+                    state.isSelectionMode -> state.selectedItems
+                    cloud && focusedEntry != null && !focusedEntry.shortcut -> listOf(focusedEntry.item)
+                    else -> emptyList()
+                }
+                if (targets.isNotEmpty()) {
+                    onCutItems(targets)
+                    true
+                } else false
+            }
+            BrowserShortcutAction.PASTE -> {
+                if (state.clipboard != null && state.canWriteInCurrentFolder && !state.transferState.isRunning) {
+                    onPasteClipboard()
+                    true
+                } else false
+            }
+            BrowserShortcutAction.RENAME -> {
+                if (state.isSelectionMode) return@rememberUpdatedState true
+                if (!cloud || state.isAtSharedRoot || state.isTrashScope) return@rememberUpdatedState true
+                val target = focusedEntry?.takeIf { !it.shortcut }?.item
+                if (target != null) {
+                    renameTarget = target
+                }
+                true
+            }
+            BrowserShortcutAction.DELETE -> {
+                if (!cloud || state.isAtSharedRoot) return@rememberUpdatedState false
+                val targets = when {
+                    state.isSelectionMode -> state.selectedItems
+                    focusedEntry != null && !focusedEntry.shortcut -> listOf(focusedEntry.item)
+                    else -> emptyList()
+                }
+                if (targets.isNotEmpty()) {
+                    if (state.isTrashScope) permDeleteTargets = targets else trashTargets = targets
+                    true
+                } else false
+            }
+            BrowserShortcutAction.PROPERTIES -> {
+                val targetEntry = when {
+                    state.selectedItems.size == 1 -> {
+                        val selected = state.selectedItems.first()
+                        BrowserEntry(selected, state.trackedByRemoteId[selected.id], shortcut = false)
+                    }
+                    !state.isSelectionMode && focusedEntry != null -> focusedEntry
+                    else -> null
+                }
+                if (targetEntry != null) {
+                    onOpenProperties(targetEntry.item, targetEntry.tracked, targetEntry.shortcut)
+                    true
+                } else false
+            }
+            BrowserShortcutAction.OPEN_FOCUSED -> {
+                if (state.isSelectionMode) return@rememberUpdatedState true
+                if (focusedEntry != null) {
+                    if (focusedEntry.shortcut) onTrackedFileClick(focusedEntry.tracked!!)
+                    else onItemClick(focusedEntry.item)
+                }
+                true
+            }
+            BrowserShortcutAction.TOGGLE_SELECT_FOCUSED -> {
+                if (!cloud) return@rememberUpdatedState true
+                val entry = focusedEntry ?: visibleEntries.firstOrNull() ?: return@rememberUpdatedState true
+                if (!entry.shortcut) {
+                    val prevFocus = focusedKey
+                    focusedKey = entry.key
+                    onModifierSelectItem(entry.item, prevFocus, true, false)
+                }
+                true
+            }
+            BrowserShortcutAction.EXTEND_SELECT_UP, BrowserShortcutAction.EXTEND_SELECT_DOWN -> {
+                if (visibleEntries.isEmpty()) return@rememberUpdatedState false
+                val currentIdx = visibleEntries.indexOfFirst { it.key == focusedKey }
+                val nextIdx = when {
+                    currentIdx < 0 -> if (shortcut == BrowserShortcutAction.EXTEND_SELECT_DOWN) 0 else visibleEntries.lastIndex
+                    shortcut == BrowserShortcutAction.EXTEND_SELECT_DOWN -> (currentIdx + 1).coerceAtMost(visibleEntries.lastIndex)
+                    else -> (currentIdx - 1).coerceAtLeast(0)
+                }
+                val targetEntry = visibleEntries[nextIdx]
+                val prevFocus = focusedKey
+                focusedKey = targetEntry.key
+                keyboardFocusToken++
+                if (cloud && !targetEntry.shortcut) {
+                    val keepExisting = event.isCtrlPressed || event.isMetaPressed
+                    onModifierSelectItem(targetEntry.item, prevFocus, keepExisting, true)
+                }
+                true
+            }
+            BrowserShortcutAction.NAVIGATE_UP -> {
+                if (cloud && state.breadcrumbs.size > 1 && !state.isSelectionMode) {
+                    onNavigateBreadcrumb(state.breadcrumbs.lastIndex - 1)
+                    true
+                } else false
+            }
+            BrowserShortcutAction.ESCAPE -> {
+                when {
+                    isSearchFocused -> {
+                        focusManager.clearFocus()
+                        onRequestKeyFocus()
+                        true
+                    }
+                    state.isSelectionMode -> {
+                        onClearSelection()
+                        true
+                    }
+                    state.searchQuery.isNotBlank() -> {
+                        onSearchQueryChange("")
+                        onSubmitSearch()
+                        true
+                    }
+                    focusedKey != null -> {
+                        focusedKey = null
+                        onFocusSelectionAnchor(null)
+                        true
+                    }
+                    state.clipboard != null -> {
+                        onClearClipboard()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            BrowserShortcutAction.MOVE_FOCUS_UP, BrowserShortcutAction.MOVE_FOCUS_DOWN -> {
+                if (visibleEntries.isEmpty()) return@rememberUpdatedState false
+                val currentIdx = visibleEntries.indexOfFirst { it.key == focusedKey }
+                val nextIdx = when {
+                    currentIdx < 0 -> if (shortcut == BrowserShortcutAction.MOVE_FOCUS_DOWN) 0 else visibleEntries.lastIndex
+                    shortcut == BrowserShortcutAction.MOVE_FOCUS_DOWN -> (currentIdx + 1).coerceAtMost(visibleEntries.lastIndex)
+                    else -> (currentIdx - 1).coerceAtLeast(0)
+                }
+                val nextEntry = visibleEntries[nextIdx]
+                focusedKey = nextEntry.key
+                keyboardFocusToken++
+                if (!state.isSelectionMode && cloud && !nextEntry.shortcut) {
+                    onFocusSelectionAnchor(nextEntry.item.id)
+                }
+                true
+            }
+        }
+    })
+
+    val latestFocusedKey by rememberUpdatedState(focusedKey)
+    val latestIsSelectionMode by rememberUpdatedState(state.isSelectionMode)
+    val latestCloud by rememberUpdatedState(cloud)
+    val latestOnFocusSelectionAnchor by rememberUpdatedState(onFocusSelectionAnchor)
+    val latestOnModifierSelectItem by rememberUpdatedState(onModifierSelectItem)
+    val latestOnItemClick by rememberUpdatedState(onItemClick)
+    val latestOnTrackedFileClick by rememberUpdatedState(onTrackedFileClick)
+    val latestOnOpenWithOtherApp by rememberUpdatedState(onOpenWithOtherApp)
+    val latestOnOpenTrackedWithOtherApp by rememberUpdatedState(onOpenTrackedWithOtherApp)
+    val latestOnOpenQuickPreview by rememberUpdatedState(onOpenQuickPreview)
+    val latestOnOpenVersionHistory by rememberUpdatedState(onOpenVersionHistory)
+    val latestOnExportGoogleDoc by rememberUpdatedState(onExportGoogleDoc)
+    val latestOnTogglePinItem by rememberUpdatedState(onTogglePinItem)
+    val latestOnTogglePinFolder by rememberUpdatedState(onTogglePinFolder)
+    val latestOnTogglePinTracked by rememberUpdatedState(onTogglePinTracked)
+    val latestOnOpenSourceFolder by rememberUpdatedState(onOpenSourceFolder)
+    val latestOnForceSync by rememberUpdatedState(onForceSync)
+    val latestOnOpenConflict by rememberUpdatedState(onOpenConflict)
+    val latestOnClearFileCache by rememberUpdatedState(onClearFileCache)
+    val latestOnShareLink by rememberUpdatedState(onShareLink)
+    val latestOnCutItems by rememberUpdatedState(onCutItems)
+    val latestOnCopyItems by rememberUpdatedState(onCopyItems)
+    val latestOnRestoreTrashItems by rememberUpdatedState(onRestoreTrashItems)
+    val latestOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
+    val latestOnOpenProperties by rememberUpdatedState(onOpenProperties)
+    val latestOnToggleSelectItem by rememberUpdatedState(onToggleSelectItem)
+
+    val latestOnRequestKeyFocus by rememberUpdatedState(onRequestKeyFocus)
+    val stableOnFocusedKeyChange = remember<(String?) -> Unit> {
+        { key ->
+            focusManager.clearFocus()
+            latestOnRequestKeyFocus()
+            focusedKey = key
+            if (!latestIsSelectionMode && latestCloud) {
+                latestOnFocusSelectionAnchor(key)
+            }
+        }
+    }
+
+    val fileActions = remember {
+        FileActions(
+            open = { latestOnItemClick(it) },
+            openTracked = { latestOnTrackedFileClick(it) },
+            openWith = { latestOnOpenWithOtherApp(it) },
+            openTrackedWith = { latestOnOpenTrackedWithOtherApp(it) },
+            preview = { entry -> latestOnOpenQuickPreview(entry.item, entry.tracked, entry.shortcut) },
+            versionHistory = { latestOnOpenVersionHistory(it) },
+            export = { latestOnExportGoogleDoc(it) },
+            pin = { latestOnTogglePinItem(it) },
+            pinFolder = { latestOnTogglePinFolder(it) },
+            pinTracked = { latestOnTogglePinTracked(it) },
+            openSourceFolder = { latestOnOpenSourceFolder(it) },
+            sync = { latestOnForceSync(it) },
+            conflict = { latestOnOpenConflict(it) },
+            clearCache = { latestOnClearFileCache(it) },
+            share = { latestOnShareLink(it) },
+            rename = { renameTarget = it },
+            cut = { latestOnCutItems(listOf(it)) },
+            copy = { latestOnCopyItems(listOf(it)) },
+            trash = { trashTargets = listOf(it) },
+            restoreTrash = { latestOnRestoreTrashItems(listOf(it)) },
+            deletePermanently = { permDeleteTargets = listOf(it) },
+            openExternalUrl = { latestOnOpenExternalUrl(it) },
+            properties = { entry -> latestOnOpenProperties(entry.item, entry.tracked, entry.shortcut) },
+            toggleSelect = {
+                focusManager.clearFocus()
+                latestOnRequestKeyFocus()
+                latestOnToggleSelectItem(it)
+            },
+            modifierSelect = { item, ctrl, shift ->
+                focusManager.clearFocus()
+                latestOnRequestKeyFocus()
+                val prevFocus = latestFocusedKey
+                focusedKey = item.id
+                latestOnModifierSelectItem(item, prevFocus, ctrl, shift)
+            }
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onRegisterKeyHandler { event -> latestKeyAction(event) }
+        onDispose { onRegisterKeyHandler(null) }
+    }
     BackHandler(enabled = !drawer.isOpen && (state.isSelectionMode || !cloud || state.breadcrumbs.size > 1 || state.searchQuery.isNotBlank())) {
         when {
             state.isSelectionMode -> onClearSelection()
@@ -88,32 +435,57 @@ fun CloudBrowserScreen(
             else -> onNavigateBreadcrumb(state.breadcrumbs.lastIndex - 1)
         }
     }
-    val sidebar: @Composable (Modifier) -> Unit = { modifier ->
+    val sidebar: @Composable (Modifier, Boolean) -> Unit = { modifier, dropEnabled ->
         BrowserSidebar(state, modifier,
+            dropEnabled = dropEnabled,
+            hasAllFilesAccess = hasAllFilesAccess,
             select = { close(); onSelectAccount(it) },
             add = { close(); showAddAccountDialog = true },
             remove = { removeAccountTarget = it },
             navigate = { close(); onSelectSidebarFilter(it) },
+            openSharedWithMe = { close(); onOpenSharedWithMe() },
+            openTrash = { close(); onOpenTrash() },
             openPinned = { close(); onOpenPinnedFolder(it) },
             unpinFolder = onUnpinFolder,
+            toggleShortcuts = onToggleShortcutsExpanded,
+            togglePinnedFolders = onTogglePinnedFoldersExpanded,
             settings = { close(); onOpenSettings() })
     }
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
-        val large = maxWidth >= 980.dp
-        LaunchedEffect(large) { if (large && drawer.isOpen) drawer.close() }
-        val sideWidth = (maxWidth * .215f).coerceIn(284.dp, 360.dp)
-        ModalNavigationDrawer(
-            drawerState = drawer, gesturesEnabled = !large,
-            drawerContent = {
-                if (!large) ModalDrawerSheet(drawerState = drawer, modifier = Modifier.width(310.dp),
-                    windowInsets = WindowInsets(0)) { sidebar(Modifier.fillMaxWidth()) }
-            }
+    LaunchedEffect(
+        anyDialogOpen,
+        state.transferState.isRunning,
+        state.selectedAccountId,
+        state.currentFolderId,
+        state.sidebarFilter,
+        state.browseScope
+    ) {
+        if (dragController.isDragging) {
+            dragController.cancelDrag()
+        }
+    }
+    CompositionLocalProvider(LocalFileDragDropController provides dragController) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .imePadding()
+                .fileDragRootHost(dragController, onDropItemsToDestination)
         ) {
-            Row(Modifier.fillMaxSize()) {
-                if (large && pinned) {
-                    sidebar(Modifier.width(sideWidth))
-                    VerticalDivider()
-                }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val large = maxWidth >= 980.dp
+                LaunchedEffect(large) { if (large && drawer.isOpen) drawer.close() }
+                val sideWidth = (maxWidth * .215f).coerceIn(284.dp, 360.dp)
+                ModalNavigationDrawer(
+                    drawerState = drawer, gesturesEnabled = !large && !dragController.isDragging,
+                    drawerContent = {
+                        if (!large) ModalDrawerSheet(drawerState = drawer, modifier = Modifier.width(310.dp),
+                            windowInsets = WindowInsets(0)) { sidebar(Modifier.fillMaxWidth(), drawer.isOpen) }
+                    }
+                ) {
+                    Row(Modifier.fillMaxSize()) {
+                        if (large && pinned) {
+                            sidebar(Modifier.width(sideWidth), true)
+                            VerticalDivider()
+                        }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     Column(Modifier.fillMaxSize().padding(horizontal = when {
                         this@BoxWithConstraints.maxWidth > 1250.dp -> 44.dp
@@ -123,21 +495,49 @@ fun CloudBrowserScreen(
                         if (state.isSelectionMode) {
                             val visibleIds = state.filteredItems.map { it.id }
                             val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in state.selectedItemIds }
+                            val canMakeOffline = !state.isLocalStorage && state.selectedItems.any { !it.isFolder && !it.isGoogleNativeDoc }
                             SelectionActionBar(
                                 selectedCount = state.selectedItemIds.size,
                                 allSelected = allSelected,
+                                isLocal = state.isLocalStorage,
+                                isTrash = state.isTrashScope,
+                                allowMutate = !state.isAtSharedRoot,
+                                canMakeOffline = canMakeOffline && !state.isTrashScope,
                                 onClear = onClearSelection,
                                 onToggleSelectAll = onToggleSelectAll,
+                                onMakeOffline = { onMakeItemsOffline(state.selectedItems) },
+                                onRestore = { onRestoreTrashItems(state.selectedItems) },
                                 onCut = { onCutItems(state.selectedItems) },
                                 onCopy = { onCopyItems(state.selectedItems) },
-                                onDelete = { trashTargets = state.selectedItems }
+                                onDelete = {
+                                    if (state.isTrashScope) permDeleteTargets = state.selectedItems
+                                    else trashTargets = state.selectedItems
+                                }
                             )
                         } else {
-                            BrowserHeader(state, toggle = {
-                                if (large) pinned = !pinned else scope.launch { drawer.open() }
-                            }, { onSelectSidebarFilter(SidebarFilter.CLOUD_FILES) }, onNavigateBreadcrumb, onSearchQueryChange, onSubmitSearch, onRefresh, onSelectViewMode,
-                                folder = { showCreateFolderDialog = true }, create = { newType = it },
-                                togglePinCurrent = onTogglePinCurrentFolder)
+                            BrowserHeader(
+                                state = state,
+                                toggle = { if (large) pinned = !pinned else scope.launch { drawer.open() } },
+                                allFiles = { onSelectSidebarFilter(SidebarFilter.CLOUD_FILES) },
+                                navigate = onNavigateBreadcrumb,
+                                selectScope = onSelectBrowseScope,
+                                change = onSearchQueryChange,
+                                submit = onSubmitSearch,
+                                refresh = onRefresh,
+                                view = onSelectViewMode,
+                                folder = { showCreateFolderDialog = true },
+                                create = { newType = it },
+                                togglePinCurrent = onTogglePinCurrentFolder,
+                                clearSyncedOffline = {
+                                    if (state.syncedOfflineFiles.isNotEmpty()) {
+                                        showClearSyncedOfflineDialog = true
+                                    } else {
+                                        onClearSyncedOffline()
+                                    }
+                                },
+                                searchFocusRequester = searchFocusRequester,
+                                onSearchFocusChanged = { isSearchFocused = it }
+                            )
                         }
                         if (state.transferState.isRunning && state.transferState.isMinimized) {
                             TransferMinimizedBanner(
@@ -158,14 +558,35 @@ fun CloudBrowserScreen(
                                 TextButton(onRefresh) { Text(stringResource(R.string.retry)) }
                             }
                         }
-                        if (state.accounts.isEmpty() && cloud) {
+                        if (cloud && state.isLocalStorage && !hasAllFilesAccess) {
+                            Column(
+                                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(Icons.Outlined.FolderOpen, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(stringResource(R.string.local_permission_title), Modifier.padding(top = 18.dp), style = MaterialTheme.typography.headlineMedium)
+                                Text(
+                                    stringResource(R.string.local_permission_message),
+                                    Modifier.padding(top = 6.dp, bottom = 20.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = onGrantAllFilesAccess,
+                                    colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = androidx.compose.ui.graphics.Color.White)
+                                ) {
+                                    Text(stringResource(R.string.grant_permission))
+                                }
+                            }
+                        } else if (state.accounts.isEmpty() && cloud) {
                             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                                 BridgeMark(84.dp)
                                 Text(stringResource(R.string.connect_cloud), Modifier.padding(top = 20.dp), style = MaterialTheme.typography.headlineMedium)
                                 Text(stringResource(R.string.connect_description), Modifier.padding(top = 6.dp, bottom = 20.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                CloudProviderType.entries.forEach { provider ->
+                                CloudProviderType.cloudProviders.forEach { provider ->
                                     OutlinedButton({ onAddAccount(provider) }, Modifier.width(263.dp).padding(vertical = 4.dp).heightIn(min = 52.dp)) {
                                         ProviderIcon(provider)
                                         Text(stringResource(R.string.connect_provider, provider.displayName), Modifier.padding(start = 12.dp))
@@ -173,40 +594,55 @@ fun CloudBrowserScreen(
                                 }
                             }
                         } else {
-                            BrowserFiles(state, onSelectTypeFilter, onSetOrder, onSetFolderOrder, onGroupFolders, onSelectViewMode,
-                                FileActions(
-                                    open = onItemClick,
-                                    openTracked = onTrackedFileClick,
-                                    export = onExportGoogleDoc,
-                                    pin = onTogglePinItem,
-                                    pinFolder = onTogglePinFolder,
-                                    pinTracked = onTogglePinTracked,
-                                    sync = onForceSync,
-                                    conflict = onOpenConflict,
-                                    share = onShareLink,
-                                    rename = { renameTarget = it },
-                                    cut = { onCutItems(listOf(it)) },
-                                    copy = { onCopyItems(listOf(it)) },
-                                    trash = { trashTargets = listOf(it) },
-                                    toggleSelect = onToggleSelectItem
-                                )
+                            BrowserFiles(
+                                state = state,
+                                focusedKey = focusedKey,
+                                keyboardFocusToken = keyboardFocusToken,
+                                onFocusedKeyChange = stableOnFocusedKeyChange,
+                                filter = onSelectTypeFilter,
+                                setOrder = onSetOrder,
+                                setFolderOrder = onSetFolderOrder,
+                                group = onGroupFolders,
+                                view = onSelectViewMode,
+                                actions = fileActions
                             )
                         }
                     }
-                    state.clipboard?.let { clip ->
-                        if (!state.isSelectionMode) {
-                            ClipboardFloatingBar(
-                                clipboard = clip,
-                                canPaste = cloud && state.selectedAccount != null,
-                                isBusy = state.transferState.isRunning,
-                                onPaste = onPasteClipboard,
-                                onCancel = onClearClipboard,
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                            )
+                    val incomingShare = state.incomingShare
+                    if (incomingShare != null && !state.isSelectionMode) {
+                        val destLabel = state.breadcrumbs.lastOrNull()?.name?.takeIf { it.isNotBlank() }
+                            ?: state.selectedAccount?.provider?.localizedDisplayName()
+                            ?: stringResource(R.string.home)
+                        IncomingShareFloatingBar(
+                            batch = incomingShare,
+                            destinationLabel = destLabel,
+                            canUpload = state.canWriteInCurrentFolder && (!state.isLocalStorage || hasAllFilesAccess),
+                            isLocal = state.isLocalStorage,
+                            isBusy = state.transferState.isRunning || state.isWorking,
+                            onUpload = { onUploadIncomingShare(false) },
+                            onUploadAndOpen = { onUploadIncomingShare(true) },
+                            onCancel = onCancelIncomingShare,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    } else {
+                        state.clipboard?.let { clip ->
+                            if (!state.isSelectionMode) {
+                                ClipboardFloatingBar(
+                                    clipboard = clip,
+                                    canPaste = state.canWriteInCurrentFolder && (!state.isLocalStorage || hasAllFilesAccess),
+                                    isBusy = state.transferState.isRunning,
+                                    onPaste = onPasteClipboard,
+                                    onCancel = onClearClipboard,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                )
+                            }
                         }
+                    }
                     }
                 }
             }
+            }
+            FileDragGhostOverlay(dragController)
         }
     }
 
@@ -218,6 +654,57 @@ fun CloudBrowserScreen(
             onSelectProvider = { provider ->
                 showAddAccountDialog = false
                 onAddAccount(provider)
+            }
+        )
+    }
+
+    if (showClearSyncedOfflineDialog) {
+        val syncedCount = state.syncedOfflineFiles.size
+        val syncedSize = FileUtils.formatBytes(state.syncedOfflineBytes)
+        val unsyncedCount = state.unsyncedOfflineCount
+        AlertDialog(
+            onDismissRequest = { showClearSyncedOfflineDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteSweep,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text(stringResource(R.string.clear_synced_offline_title)) },
+            text = {
+                Text(
+                    if (unsyncedCount > 0) {
+                        stringResource(
+                            R.string.clear_synced_offline_message_with_kept,
+                            syncedCount,
+                            syncedSize,
+                            unsyncedCount
+                        )
+                    } else {
+                        stringResource(
+                            R.string.clear_synced_offline_message,
+                            syncedCount,
+                            syncedSize
+                        )
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearSyncedOfflineDialog = false
+                        onClearSyncedOffline()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(R.string.clear_offline_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearSyncedOfflineDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
             }
         )
     }
@@ -253,6 +740,7 @@ fun CloudBrowserScreen(
             label = stringResource(R.string.new_name),
             initialValue = target.name,
             confirmText = stringResource(R.string.save),
+            selectNameStem = !target.isFolder,
             onDismiss = { renameTarget = null },
             onConfirm = { newName ->
                 renameTarget = null
@@ -263,6 +751,7 @@ fun CloudBrowserScreen(
 
     if (trashTargets.isNotEmpty()) {
         val targets = trashTargets
+        val isLocal = state.isLocalStorage
         AlertDialog(
             onDismissRequest = { trashTargets = emptyList() },
             icon = {
@@ -272,11 +761,15 @@ fun CloudBrowserScreen(
                     tint = MaterialTheme.colorScheme.error
                 )
             },
-            title = { Text(stringResource(R.string.trash_title)) },
+            title = { Text(stringResource(if (isLocal) R.string.delete_local_title else R.string.trash_title)) },
             text = {
                 Text(
-                    if (targets.size == 1) stringResource(R.string.trash_confirmation, targets.first().name)
-                    else stringResource(R.string.trash_multi_confirmation, targets.size)
+                    when {
+                        isLocal && targets.size == 1 -> stringResource(R.string.delete_local_confirmation, targets.first().name)
+                        isLocal -> stringResource(R.string.delete_local_multi_confirmation, targets.size)
+                        targets.size == 1 -> stringResource(R.string.trash_confirmation, targets.first().name)
+                        else -> stringResource(R.string.trash_multi_confirmation, targets.size)
+                    }
                 )
             },
             confirmButton = {
@@ -287,7 +780,7 @@ fun CloudBrowserScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text(stringResource(R.string.trash))
+                    Text(stringResource(if (isLocal) R.string.delete_permanently else R.string.trash))
                 }
             },
             dismissButton = {
@@ -354,6 +847,99 @@ fun CloudBrowserScreen(
             prompt = prompt,
             onResolve = onResolveConflict,
             onDismiss = onDismissConflict
+        )
+    }
+
+    if (permDeleteTargets.isNotEmpty()) {
+        val targets = permDeleteTargets
+        AlertDialog(
+            onDismissRequest = { permDeleteTargets = emptyList() },
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text(stringResource(R.string.trash_perm_delete_title)) },
+            text = {
+                Text(
+                    if (targets.size == 1) stringResource(R.string.trash_perm_delete_single, targets.first().name)
+                    else stringResource(R.string.trash_perm_delete_multi, targets.size)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        permDeleteTargets = emptyList()
+                        onDeletePermanentlyItems(targets)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(R.string.delete_permanently))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { permDeleteTargets = emptyList() }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    state.propertiesState?.let { props ->
+        PropertiesDialog(
+            state = props,
+            onCopyText = onCopyText,
+            onOpenVersionHistory = onOpenVersionHistory,
+            onDismiss = onDismissProperties
+        )
+    }
+
+    state.quickPreviewState?.let { preview ->
+        QuickPreviewDialog(
+            state = preview,
+            onOpenInWps = onOpenFromQuickPreview,
+            onRetry = onRetryQuickPreview,
+            onCopyText = onCopyText,
+            onDismiss = onDismissQuickPreview
+        )
+    }
+
+    state.versionHistoryState?.let { history ->
+        VersionHistoryDialog(
+            state = history,
+            onRestore = onRestoreVersionSnapshot,
+            onDelete = onDeleteVersionSnapshot,
+            onDismiss = onDismissVersionHistory
+        )
+    }
+
+    state.clearFileCachePrompt?.let { target ->
+        AlertDialog(
+            onDismissRequest = onDismissClearFileCachePrompt,
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.CleaningServices,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text(stringResource(R.string.clear_file_cache_unsynced_title)) },
+            text = { Text(stringResource(R.string.clear_file_cache_unsynced_message, target.fileName)) },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmForceClearFileCache,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(R.string.clear_file_cache_force_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissClearFileCachePrompt) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
         )
     }
 }

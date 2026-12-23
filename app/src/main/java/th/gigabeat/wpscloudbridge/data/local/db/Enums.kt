@@ -4,7 +4,16 @@ import androidx.room.TypeConverter
 
 enum class CloudProviderType(val displayName: String) {
     ONEDRIVE("OneDrive"),
-    GOOGLE_DRIVE("Google Drive")
+    GOOGLE_DRIVE("Google Drive"),
+    LOCAL_STORAGE("Local Storage");
+
+    val isCloud: Boolean
+        get() = this != LOCAL_STORAGE
+
+    companion object {
+        val cloudProviders: List<CloudProviderType>
+            get() = listOf(ONEDRIVE, GOOGLE_DRIVE)
+    }
 }
 
 enum class SyncStatus {

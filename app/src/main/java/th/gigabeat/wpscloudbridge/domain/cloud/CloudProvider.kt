@@ -4,6 +4,7 @@ import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.model.CloudAccountProfile
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+import th.gigabeat.wpscloudbridge.domain.model.FolderStats
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
 import java.io.File
 
@@ -14,9 +15,13 @@ interface CloudProvider {
 
     suspend fun listChildren(accountId: String, folderId: String?): List<CloudItem>
 
+    suspend fun listSharedWithMe(accountId: String): List<CloudItem> = emptyList()
+
     suspend fun searchFiles(accountId: String, query: String): List<CloudItem>
 
     suspend fun getMetadata(accountId: String, fileId: String): CloudItem
+
+    suspend fun computeFolderStats(accountId: String, folderId: String): FolderStats? = null
 
     suspend fun downloadFile(
         accountId: String,
@@ -83,6 +88,16 @@ interface CloudProvider {
     }
 
     suspend fun moveToTrash(accountId: String, fileId: String)
+
+    suspend fun listTrash(accountId: String): List<CloudItem> = emptyList()
+
+    suspend fun restoreFromTrash(accountId: String, fileId: String): CloudItem {
+        throw UnsupportedOperationException("restoreFromTrash not supported by $type")
+    }
+
+    suspend fun deletePermanently(accountId: String, fileId: String) {
+        throw UnsupportedOperationException("deletePermanently not supported by $type")
+    }
 
     suspend fun createShareLink(accountId: String, fileId: String): String
 

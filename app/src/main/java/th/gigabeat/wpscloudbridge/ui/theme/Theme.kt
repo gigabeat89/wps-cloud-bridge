@@ -37,6 +37,8 @@ val LocalDark = staticCompositionLocalOf { false }
 val LocalToggleTheme = staticCompositionLocalOf<() -> Unit> { {} }
 val warningColor: Color
     @Composable get() = if (LocalDark.current) Color(0xFFFFB967) else SyncConflictAmberDark
+val starColor: Color
+    @Composable get() = if (LocalDark.current) Color(0xFFFFCA3A) else Color(0xFFE09F00)
 
 @Composable
 fun WpsCloudBridgeTheme(

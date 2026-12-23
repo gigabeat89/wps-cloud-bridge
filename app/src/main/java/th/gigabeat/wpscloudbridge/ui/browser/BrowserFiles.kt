@@ -1,6 +1,8 @@
 package th.gigabeat.wpscloudbridge.ui.browser
 
+import android.os.SystemClock
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -8,8 +10,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,10 +23,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -30,31 +39,54 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.data.cloud.OneDriveTrashStore
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
+import th.gigabeat.wpscloudbridge.util.DefaultOpenBehavior
 import th.gigabeat.wpscloudbridge.util.FileUtils
+import th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
+import th.gigabeat.wpscloudbridge.util.SourcePathFormatter
 
+@Stable
 internal class FileActions(
     val open: (CloudItem) -> Unit,
     val openTracked: (TrackedFileEntity) -> Unit,
+    val openWith: (CloudItem) -> Unit,
+    val openTrackedWith: (TrackedFileEntity) -> Unit,
+    val preview: (BrowserEntry) -> Unit,
+    val versionHistory: (TrackedFileEntity) -> Unit,
     val export: (CloudItem) -> Unit,
     val pin: (CloudItem) -> Unit,
     val pinFolder: (CloudItem) -> Unit,
     val pinTracked: (TrackedFileEntity) -> Unit,
+    val openSourceFolder: (TrackedFileEntity) -> Unit,
     val sync: (TrackedFileEntity) -> Unit,
     val conflict: (TrackedFileEntity) -> Unit,
+    val clearCache: (TrackedFileEntity) -> Unit,
     val share: (CloudItem) -> Unit,
     val rename: (CloudItem) -> Unit,
     val cut: (CloudItem) -> Unit,
     val copy: (CloudItem) -> Unit,
     val trash: (CloudItem) -> Unit,
-    val toggleSelect: (CloudItem) -> Unit
+    val restoreTrash: (CloudItem) -> Unit,
+    val deletePermanently: (CloudItem) -> Unit,
+    val openExternalUrl: (String) -> Unit,
+    val properties: (BrowserEntry) -> Unit,
+    val toggleSelect: (CloudItem) -> Unit,
+    val modifierSelect: (CloudItem, Boolean, Boolean) -> Unit
 )
 
+private val CardShape16 = RoundedCornerShape(16.dp)
+private val RowShape12 = RoundedCornerShape(12.dp)
+private val NameShape8 = RoundedCornerShape(8.dp)
+
+@Immutable
 internal data class BrowserEntry(
     val item: CloudItem,
     val tracked: TrackedFileEntity?,
@@ -64,6 +96,9 @@ internal data class BrowserEntry(
     val key get() = if (shortcut) tracked!!.localKey else item.id
     val isPinned get() = pinned || tracked?.isPinned == true
 }
+
+private class IntRef(var value: Int = 0)
+private class TapTracker(var lastTapUptimeMs: Long = 0L)
 
 internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
     if (sidebarFilter == SidebarFilter.CLOUD_FILES) {
@@ -77,15 +112,54 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
         SidebarFilter.PENDING_SYNC -> trackedFiles.filter { it.syncStatus != SyncStatus.SYNCED }
         else -> trackedFiles
     }
-    return files.map {
-        BrowserEntry(CloudItem(it.remoteFileId, it.fileName, it.mimeType, false, it.fileSizeBytes, it.lastOpenedAt), it, true)
-    }.sortedWith(compareBy(order.comparator()) { it.item })
+    val accountsById = accounts.associateBy { it.id }
+    val query = searchQuery.trim()
+    return files
+        .map {
+            BrowserEntry(
+                CloudItem(
+                    id = it.remoteFileId,
+                    name = it.fileName,
+                    mimeType = it.mimeType,
+                    isFolder = false,
+                    sizeBytes = it.fileSizeBytes,
+                    modifiedTimeMillis = it.lastOpenedAt,
+                    parentId = it.parentRemoteId,
+                    pathDisplay = it.remotePathDisplay
+                ),
+                it,
+                true
+            )
+        }
+        .filter { entry ->
+            val item = entry.item
+            val matchesType = when (typeFilter) {
+                FileTypeFilter.ALL -> true
+                FileTypeFilter.WORD -> item.extension in setOf("docx", "doc", "wps", "rtf")
+                FileTypeFilter.EXCEL -> item.extension in setOf("xlsx", "xls", "et", "csv")
+                FileTypeFilter.PPT -> item.extension in setOf("pptx", "ppt", "dps")
+                FileTypeFilter.PDF -> item.extension == "pdf"
+                FileTypeFilter.GOOGLE_DOCS -> item.isGoogleNativeDoc
+            }
+            if (!matchesType) return@filter false
+            if (query.isEmpty()) return@filter true
+            val tracked = entry.tracked ?: return@filter false
+            val folderPath = SourcePathFormatter.normalizeFolderPath(tracked.remotePathDisplay, tracked.fileName)
+            val accountEmail = accountsById[tracked.accountId]?.email.orEmpty()
+            tracked.fileName.contains(query, ignoreCase = true) ||
+                folderPath.contains(query, ignoreCase = true) ||
+                tracked.provider.displayName.contains(query, ignoreCase = true) ||
+                accountEmail.contains(query, ignoreCase = true)
+        }
+        .sortedWith(compareBy(order.comparator()) { it.item })
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BrowserFiles(
     state: BrowserUiState,
+    focusedKey: String?,
+    keyboardFocusToken: Int = 0,
+    onFocusedKeyChange: (String?) -> Unit,
     filter: (FileTypeFilter) -> Unit,
     setOrder: (FileOrder) -> Unit,
     setFolderOrder: (FileOrder) -> Unit,
@@ -94,27 +168,93 @@ internal fun BrowserFiles(
     actions: FileActions
 ) {
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES
+    val offlineFolder = state.sidebarFilter == SidebarFilter.PINNED_OFFLINE
+    val isLocalBrowse = cloud && state.isLocalStorage
+    val isSharedRoot = state.isAtSharedRoot
+    val isTrash = state.isTrashScope
     val mixed = cloud && !state.groupFolders
     val selectionMode = state.isSelectionMode
+    val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val providerCounts = remember(state.accounts) { state.providerAccountCounts }
     val cutIds = remember(state.clipboard, state.selectedAccountId) {
         val clip = state.clipboard
         if (clip != null && clip.mode == ClipboardMode.MOVE && clip.sourceAccountId == state.selectedAccountId) {
             clip.itemIds
         } else emptySet()
     }
-    val (folders, entries) = remember(state.items, state.trackedFiles, state.selectedAccountId, state.sidebarFilter,
-        state.typeFilter, state.order, state.folderOrder, state.pinnedFolders, mixed) {
+    val (folders, entries) = remember(
+        state.items, state.trackedFiles, state.accounts, state.selectedAccountId, state.sidebarFilter,
+        state.searchQuery, state.typeFilter, state.order, state.folderOrder, state.pinnedFolders, mixed
+    ) {
         val sorted = state.browserEntries()
         if (mixed) emptyList<BrowserEntry>() to sorted else sorted.partition { it.item.isFolder }
     }
-    var expanded by rememberSaveable(state.selectedAccountId, state.currentFolderId, state.sidebarFilter) { mutableStateOf(false) }
-    var focusedKey by rememberSaveable(state.selectedAccountId, state.currentFolderId, state.sidebarFilter) { mutableStateOf<String?>(null) }
+    var expanded by rememberSaveable(state.selectedAccountId, state.currentFolderId, state.sidebarFilter, state.browseScope) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val dragController = LocalFileDragDropController.current
+    val canDragItems = cloud && !isSharedRoot && !isTrash && !state.transferState.isRunning && state.selectedAccount != null
+    val latestState by rememberUpdatedState(state)
+    val latestCanDragItems by rememberUpdatedState(canDragItems)
+    val buildDragPayload = remember<(BrowserEntry, Boolean) -> FileDragPayload?> {
+        { entry, isMouseDrag ->
+            val current = latestState
+            val account = current.selectedAccount
+            if (!latestCanDragItems || entry.shortcut || account == null) {
+                null
+            } else {
+                val itemsToDrag = if (current.isSelectionMode && entry.item.id in current.selectedItemIds) {
+                    current.selectedItems
+                } else {
+                    listOf(entry.item)
+                }
+                if (itemsToDrag.isEmpty()) null else FileDragPayload(
+                    sourceAccountId = account.id,
+                    sourceProvider = account.provider,
+                    sourceFolderId = current.currentFolderId,
+                    sourceIsDirectFolderListing = current.searchQuery.isBlank(),
+                    items = itemsToDrag,
+                    isMouseDrag = isMouseDrag
+                )
+            }
+        }
+    }
+    DisposableEffect(dragController) {
+        onDispose {
+            dragController?.listViewportBounds = null
+        }
+    }
+    LaunchedEffect(dragController?.isDragging) {
+        if (dragController?.isDragging == true) {
+            val edgePx = with(density) { 68.dp.toPx() }
+            val maxSpeedPx = with(density) { 18.dp.toPx() }
+            while (dragController.isDragging) {
+                val viewport = dragController.listViewportBounds
+                val pointer = dragController.pointerInRoot
+                if (viewport != null && pointer != Offset.Unspecified && pointer.x in viewport.left..viewport.right) {
+                    val delta = when {
+                        pointer.y in viewport.top..(viewport.top + edgePx) -> {
+                            val factor = 1f - ((pointer.y - viewport.top) / edgePx).coerceIn(0f, 1f)
+                            -maxSpeedPx * (0.35f + 0.65f * factor)
+                        }
+                        pointer.y in (viewport.bottom - edgePx)..viewport.bottom -> {
+                            val factor = 1f - ((viewport.bottom - pointer.y) / edgePx).coerceIn(0f, 1f)
+                            maxSpeedPx * (0.35f + 0.65f * factor)
+                        }
+                        else -> 0f
+                    }
+                    if (delta != 0f) {
+                        list.scrollBy(delta)
+                    }
+                }
+                delay(16L)
+            }
+        }
+    }
     val sort: (FileSortField) -> Unit = { setOrder(state.order.select(it)) }
     LaunchedEffect(
-        state.selectedAccountId, state.currentFolderId, state.sidebarFilter,
+        state.selectedAccountId, state.currentFolderId, state.sidebarFilter, state.browseScope,
         state.typeFilter, state.viewMode, mixed, state.folderOrder
     ) {
         list.scrollToItem(0)
@@ -136,8 +276,94 @@ internal fun BrowserFiles(
             (if (expanded) folders else folders.take(columns)).chunked(columns)
         }
         val rows = remember(entries, perRow) { entries.chunked(perRow) }
-        val bottomPadding = if (state.clipboard != null) 96.dp else 28.dp
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPadding)) {
+        val hasOneDriveTrashNotice = isTrash && state.selectedAccount?.provider == CloudProviderType.ONEDRIVE
+        LaunchedEffect(keyboardFocusToken, expanded) {
+            if (keyboardFocusToken <= 0) return@LaunchedEffect
+            val targetKey = focusedKey ?: return@LaunchedEffect
+            // If focused folder is hidden behind collapsed folders, expand folders so it is visible.
+            if (!expanded && folders.size > columns &&
+                folders.drop(columns).any { it.key == targetKey }
+            ) {
+                expanded = true
+                return@LaunchedEffect
+            }
+            var targetLazyKey: String? = null
+            var targetLazyIndex = -1
+            var offset = if (hasOneDriveTrashNotice) 1 else 0
+            if (folders.isNotEmpty()) {
+                offset += 1 // "folders" header
+                val dirRowIdx = folderRows.indexOfFirst { row -> row.any { it.key == targetKey } }
+                if (dirRowIdx >= 0) {
+                    targetLazyKey = "dir-" + folderRows[dirRowIdx].first().key
+                    targetLazyIndex = offset + dirRowIdx
+                }
+                offset += folderRows.size
+                if (folders.size > columns) offset += 1 // "expand-folders"
+                offset += 1 // "separator"
+            }
+            if (targetLazyIndex < 0) {
+                offset += 1 // "options" header
+                if (entries.isEmpty() && !state.isLoading && state.errorMessage == null) offset += 1 // "empty"
+                if (details && entries.isNotEmpty()) offset += 1 // "head"
+                val fileRowIdx = rows.indexOfFirst { row -> row.any { it.key == targetKey } }
+                if (fileRowIdx >= 0) {
+                    targetLazyKey = "file-" + rows[fileRowIdx].first().key
+                    targetLazyIndex = offset + fileRowIdx
+                }
+            }
+            if (targetLazyIndex >= 0 && targetLazyKey != null) {
+                val visible = list.layoutInfo.visibleItemsInfo
+                val alreadyFullyVisible = visible.any { info ->
+                    info.key == targetLazyKey &&
+                        info.offset >= list.layoutInfo.viewportStartOffset &&
+                        (info.offset + info.size) <= list.layoutInfo.viewportEndOffset
+                }
+                if (!alreadyFullyVisible) {
+                    list.animateScrollToItem(targetLazyIndex)
+                }
+            }
+        }
+        val bottomPadding = if (state.clipboard != null || state.incomingShare != null) 110.dp else 28.dp
+        LazyColumn(
+            state = list,
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        dragController?.listViewportBounds = coords.boundsInRoot()
+                    }
+                },
+            contentPadding = PaddingValues(bottom = bottomPadding)
+        ) {
+            if (isTrash && state.selectedAccount?.provider == CloudProviderType.ONEDRIVE) {
+                item("onedrive-trash-notice") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = c.surfaceVariant.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, c.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.Info, null, tint = c.primary, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = stringResource(R.string.trash_onedrive_note),
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = { actions.openExternalUrl(OneDriveTrashStore.ONEDRIVE_WEB_RECYCLE_BIN_URL) }
+                            ) {
+                                Text(stringResource(R.string.trash_open_onedrive_web))
+                            }
+                        }
+                    }
+                }
+            }
             if (folders.isNotEmpty()) {
                 item("folders") {
                     SectionTitle(stringResource(R.string.folders), folders.size) {
@@ -145,99 +371,49 @@ internal fun BrowserFiles(
                         GroupSelector(state.groupFolders, group, width)
                     }
                 }
-                items(folderRows, key = { "dir-" + it.first().key }) { row ->
+                items(folderRows, key = { "dir-" + it.first().key }, contentType = { "folder-row" }) { row ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val folderSortField = state.folderOrder.rules.first().field
                         row.forEach { entry ->
                             val isSelected = selectionMode && entry.item.id in state.selectedItemIds
-                            val isFocused = !selectionMode && focusedKey == entry.key
-                            val highlighted = isSelected || isFocused
+                            val isFocused = focusedKey == entry.key
                             val isCut = entry.item.id in cutIds
                             val canSelect = cloud && !entry.shortcut
-                            val shape = RoundedCornerShape(16.dp)
-                            val onLongSelect: (() -> Unit)? = if (canSelect) {
-                                {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    actions.toggleSelect(entry.item)
-                                }
-                            } else null
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .alpha(if (isCut) 0.55f else 1f)
-                                    .clip(shape)
-                                    .background(if (highlighted) c.primaryContainer.copy(alpha = .68f) else Color.Transparent)
-                                    .then(if (highlighted) Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape) else Modifier)
-                                    .semantics { selected = highlighted }
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (selectionMode) actions.toggleSelect(entry.item)
-                                            else focusedKey = entry.key
-                                        },
-                                        onDoubleClick = if (selectionMode) null else {
-                                            {
-                                                focusedKey = entry.key
-                                                entry.openWith(actions)
-                                            }
-                                        },
-                                        onLongClick = onLongSelect
+                            val accountId = state.selectedAccountId
+                            val folderDropTarget = remember(canDragItems, accountId, entry.item, state.breadcrumbs) {
+                                if (canDragItems && accountId != null) {
+                                    FileDropTarget.FolderItem(
+                                        folder = entry.item,
+                                        accountId = accountId,
+                                        breadcrumbs = state.breadcrumbs + Breadcrumb(entry.item.id, entry.item.name)
                                     )
-                            ) {
-                                Column(
-                                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    FolderArt(entry.item.name, folderWidth)
-                                    val nameModifier = Modifier
-                                        .padding(top = 6.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .then(
-                                            if (selectionMode) Modifier
-                                            else Modifier.combinedClickable(
-                                                onClick = {
-                                                    focusedKey = entry.key
-                                                    entry.openWith(actions)
-                                                },
-                                                onLongClick = onLongSelect
-                                            )
-                                        )
-                                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                                    Text(
-                                        entry.item.name,
-                                        nameModifier,
-                                        color = if (highlighted) c.primary else c.onSurface,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val detail = when (state.folderOrder.rules.first().field) {
-                                        FileSortField.MODIFIED -> formatTimestamp(entry.item.modifiedTimeMillis)
-                                        FileSortField.SIZE -> entry.sizeLabel
-                                        else -> ""
-                                    }
-                                    if (detail.isNotEmpty()) Text(
-                                        detail, color = c.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelSmall, maxLines = 1
-                                    )
-                                }
-                                if (!selectionMode) {
-                                    Box(Modifier.align(Alignment.TopEnd)) {
-                                        FileMenu(entry, actions, onOpenMenu = { focusedKey = entry.key })
-                                    }
-                                }
-                                if (selectionMode) {
-                                    SelectionBadge(
-                                        checked = isSelected,
-                                        onToggle = { actions.toggleSelect(entry.item) },
-                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
-                                    )
-                                } else if (entry.isPinned) {
-                                    Box(Modifier.align(Alignment.TopStart).padding(top = 12.dp, start = 4.dp)) {
-                                        PinMark(stringResource(R.string.pinned))
-                                    }
-                                }
+                                } else null
                             }
+                            val isDropHovered = folderDropTarget != null && dragController?.isTargetHovered(folderDropTarget.id) == true
+                            val isBeingDragged = dragController?.isItemBeingDragged(entry.item.id) == true
+                            val isArmed = dragController?.armedItemKey == entry.key
+                            FolderCard(
+                                entry = entry,
+                                folderWidth = folderWidth,
+                                folderSortField = folderSortField,
+                                isLocal = isLocalBrowse,
+                                isSharedRoot = isSharedRoot,
+                                isTrash = isTrash,
+                                focused = isFocused,
+                                selected = isSelected,
+                                selectionMode = selectionMode,
+                                canSelect = canSelect,
+                                isCut = isCut,
+                                dragEnabled = canDragItems && !entry.shortcut,
+                                dropTarget = folderDropTarget,
+                                isDropHovered = isDropHovered,
+                                isBeingDragged = isBeingDragged,
+                                isArmed = isArmed,
+                                onBuildDragPayload = buildDragPayload,
+                                onFocusedKeyChange = onFocusedKeyChange,
+                                actions = actions,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                         if (columns > row.size) Spacer(Modifier.weight((columns - row.size).toFloat()))
                     }
@@ -265,12 +441,12 @@ internal fun BrowserFiles(
             }
             item("options") {
                 val section = when {
-                    cloud && width < 580.dp && state.typeFilter != FileTypeFilter.ALL -> stringResource(state.typeFilter.label)
+                    (cloud || offlineFolder) && width < 580.dp && state.typeFilter != FileTypeFilter.ALL -> stringResource(state.typeFilter.label)
                     mixed -> stringResource(R.string.items)
                     else -> stringResource(R.string.files)
                 }
                 SectionTitle(section, entries.size) {
-                    if (cloud) TypeMenu(state.typeFilter, filter, width < 580.dp)
+                    if (cloud || offlineFolder) TypeMenu(state.typeFilter, filter, width < 580.dp, showGoogleDocs = cloud && !isLocalBrowse)
                     if (width >= 640.dp) OrderButton(state, folders = false, compact = width < 740.dp, setOrder)
                     OptionsMenu(state, setOrder, view)
                     if (cloud && folders.isEmpty()) GroupSelector(state.groupFolders, group, width)
@@ -279,6 +455,8 @@ internal fun BrowserFiles(
             if (entries.isEmpty() && !state.isLoading && state.errorMessage == null) {
                 item("empty") {
                     val message = when {
+                        !cloud && state.searchQuery.isNotBlank() -> stringResource(R.string.no_results)
+                        !cloud && state.typeFilter != FileTypeFilter.ALL -> stringResource(R.string.no_type)
                         !cloud -> when (state.sidebarFilter) {
                             SidebarFilter.PENDING_SYNC -> stringResource(R.string.all_synced)
                             SidebarFilter.PINNED_OFFLINE -> stringResource(R.string.pin_hint)
@@ -287,12 +465,25 @@ internal fun BrowserFiles(
                         state.typeFilter != FileTypeFilter.ALL -> stringResource(R.string.no_type)
                         folders.isNotEmpty() -> stringResource(R.string.no_files)
                         state.searchQuery.isNotBlank() -> stringResource(R.string.no_results)
+                        isTrash -> stringResource(R.string.empty_trash)
+                        isSharedRoot -> stringResource(R.string.empty_shared_with_me)
                         else -> stringResource(R.string.empty_folder)
                     }
                     Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Outlined.CloudQueue, null, Modifier.size(54.dp), c.primary)
+                        Icon(
+                            when {
+                                isTrash -> Icons.Outlined.DeleteOutline
+                                offlineFolder -> Icons.Outlined.StarOutline
+                                isSharedRoot -> Icons.Outlined.PeopleOutline
+                                isLocalBrowse -> Icons.Outlined.FolderOpen
+                                else -> Icons.Outlined.CloudQueue
+                            },
+                            null, Modifier.size(54.dp), if (offlineFolder) starColor else c.primary
+                        )
                         Text(message, Modifier.padding(top = 12.dp), color = c.onSurfaceVariant, textAlign = TextAlign.Center)
-                        if (cloud && state.typeFilter != FileTypeFilter.ALL) TextButton({ filter(FileTypeFilter.ALL) }) { Text(stringResource(R.string.show_all)) }
+                        if ((cloud || offlineFolder) && state.typeFilter != FileTypeFilter.ALL) {
+                            TextButton({ filter(FileTypeFilter.ALL) }) { Text(stringResource(R.string.show_all)) }
+                        }
                     }
                 }
             }
@@ -303,43 +494,77 @@ internal fun BrowserFiles(
                     SortHeader(FileSortField.MODIFIED, state, sort, Modifier.width(150.dp))
                     if (wide) SortHeader(FileSortField.TYPE, state, sort, Modifier.width(120.dp))
                     SortHeader(FileSortField.SIZE, state, sort, Modifier.width(100.dp))
-                    Text(stringResource(R.string.status), Modifier.width(144.dp), c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.status), Modifier.width(136.dp), c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    if (!isLocalBrowse && !isTrash) Spacer(Modifier.width(40.dp))
                     Spacer(Modifier.width(48.dp))
                 }
                 HorizontalDivider()
             }
-            items(rows, key = { "file-" + it.first().key }) { row ->
+            items(rows, key = { "file-" + it.first().key }, contentType = { mode }) { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { entry ->
                         val isSelected = selectionMode && entry.item.id in state.selectedItemIds
-                        val isFocused = !selectionMode && focusedKey == entry.key
+                        val isFocused = focusedKey == entry.key
                         val isCut = entry.item.id in cutIds
                         val canSelect = cloud && !entry.shortcut
-                        val focusEntry = { focusedKey = entry.key }
-                        val toggleEntry = { actions.toggleSelect(entry.item) }
+                        val accountId = state.selectedAccountId
+                        val folderDropTarget = remember(canDragItems, accountId, entry.item, entry.shortcut, state.breadcrumbs) {
+                            if (canDragItems && entry.item.isFolder && !entry.shortcut && accountId != null) {
+                                FileDropTarget.FolderItem(
+                                    folder = entry.item,
+                                    accountId = accountId,
+                                    breadcrumbs = state.breadcrumbs + Breadcrumb(entry.item.id, entry.item.name)
+                                )
+                            } else null
+                        }
+                        val isDropHovered = folderDropTarget != null && dragController?.isTargetHovered(folderDropTarget.id) == true
+                        val isBeingDragged = dragController?.isItemBeingDragged(entry.item.id) == true
+                        val isArmed = dragController?.armedItemKey == entry.key
                         Box(Modifier.weight(1f)) {
+                            val isLocalEntry = isLocalBrowse && !entry.shortcut
+                            val sourceLocation = if (entry.shortcut && entry.tracked != null) {
+                                formatTrackedSourceLocation(entry.tracked, accountsById, providerCounts)
+                            } else null
                             if (mode == FileViewMode.GRID) {
                                 GridFile(
                                     entry = entry,
+                                    sourceLocation = sourceLocation,
+                                    isLocal = isLocalEntry,
+                                    isSharedRoot = isSharedRoot,
+                                    isTrash = isTrash,
                                     focused = isFocused,
                                     selected = isSelected,
                                     selectionMode = selectionMode,
                                     canSelect = canSelect,
                                     isCut = isCut,
-                                    onFocus = focusEntry,
-                                    onToggleSelect = toggleEntry,
+                                    dragEnabled = canDragItems && !entry.shortcut,
+                                    dropTarget = folderDropTarget,
+                                    isDropHovered = isDropHovered,
+                                    isBeingDragged = isBeingDragged,
+                                    isArmed = isArmed,
+                                    onBuildDragPayload = buildDragPayload,
+                                    onFocusedKeyChange = onFocusedKeyChange,
                                     actions = actions
                                 )
                             } else {
                                 FileRow(
                                     entry = entry,
+                                    sourceLocation = sourceLocation,
+                                    isLocal = isLocalEntry,
+                                    isSharedRoot = isSharedRoot,
+                                    isTrash = isTrash,
                                     focused = isFocused,
                                     selected = isSelected,
                                     selectionMode = selectionMode,
                                     canSelect = canSelect,
                                     isCut = isCut,
-                                    onFocus = focusEntry,
-                                    onToggleSelect = toggleEntry,
+                                    dragEnabled = canDragItems && !entry.shortcut,
+                                    dropTarget = folderDropTarget,
+                                    isDropHovered = isDropHovered,
+                                    isBeingDragged = isBeingDragged,
+                                    isArmed = isArmed,
+                                    onBuildDragPayload = buildDragPayload,
+                                    onFocusedKeyChange = onFocusedKeyChange,
                                     actions = actions,
                                     details = details,
                                     wide = wide,
@@ -405,8 +630,14 @@ private fun GroupSelector(grouped: Boolean, group: (Boolean) -> Unit, width: Dp)
 }
 
 @Composable
-private fun TypeMenu(selected: FileTypeFilter, filter: (FileTypeFilter) -> Unit, compact: Boolean) {
+private fun TypeMenu(
+    selected: FileTypeFilter,
+    filter: (FileTypeFilter) -> Unit,
+    compact: Boolean,
+    showGoogleDocs: Boolean = true
+) {
     var open by remember { mutableStateOf(false) }
+    val options = if (showGoogleDocs) FileTypeFilter.entries else FileTypeFilter.entries.filterNot { it == FileTypeFilter.GOOGLE_DOCS }
     Box {
         TextButton({ open = true }, contentPadding = PaddingValues(horizontal = 5.dp)) {
             Icon(if (selected == FileTypeFilter.ALL) Icons.Outlined.Tune else Icons.Outlined.FilterAlt,
@@ -415,7 +646,7 @@ private fun TypeMenu(selected: FileTypeFilter, filter: (FileTypeFilter) -> Unit,
             if (!compact) Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
         }
         DropdownMenu(open, { open = false }) {
-            FileTypeFilter.entries.forEach { type ->
+            options.forEach { type ->
                 DropdownMenuItem({ Text(stringResource(type.label)) }, { open = false; filter(type) },
                     trailingIcon = { if (type == selected) Icon(Icons.Outlined.Check, null) })
             }
@@ -457,17 +688,228 @@ private val BrowserEntry.sizeLabel: String @Composable get() = when {
     else -> "—"
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileRow(
+private fun formatTrackedSourceLocation(
+    tracked: TrackedFileEntity,
+    accountsById: Map<String, AccountEntity>,
+    providerCounts: Map<CloudProviderType, Int>
+): String = SourcePathFormatter.formatSourceLocation(
+    providerLabel = tracked.provider.localizedDisplayName(),
+    accountEmail = accountsById[tracked.accountId]?.email,
+    includeAccountEmail = (providerCounts[tracked.provider] ?: 0) > 1,
+    rawPathDisplay = tracked.remotePathDisplay,
+    fileName = tracked.fileName,
+    rootLabel = stringResource(R.string.my_files)
+)
+
+@Composable
+private fun FolderCard(
     entry: BrowserEntry,
+    folderWidth: Dp,
+    folderSortField: FileSortField,
+    isLocal: Boolean,
+    isSharedRoot: Boolean,
+    isTrash: Boolean,
     focused: Boolean,
     selected: Boolean,
     selectionMode: Boolean,
     canSelect: Boolean,
     isCut: Boolean,
-    onFocus: () -> Unit,
-    onToggleSelect: () -> Unit,
+    dragEnabled: Boolean,
+    dropTarget: FileDropTarget?,
+    isDropHovered: Boolean,
+    isBeingDragged: Boolean,
+    isArmed: Boolean,
+    onBuildDragPayload: (BrowserEntry, Boolean) -> FileDragPayload?,
+    onFocusedKeyChange: (String?) -> Unit,
+    actions: FileActions,
+    modifier: Modifier = Modifier
+) {
+    val c = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val doubleTapTimeoutMs = LocalViewConfiguration.current.doubleTapTimeoutMillis
+    val highlighted = if (selectionMode) selected else focused
+    val folderScale = when {
+        isDropHovered -> 1.04f
+        isArmed -> 1.02f
+        else -> 1f
+    }
+    val shape = CardShape16
+    var contextMenuOpen by remember(entry.key) { mutableStateOf(false) }
+    var contextMenuOffset by remember(entry.key) { mutableStateOf(DpOffset.Zero) }
+    val boxHeightRef = remember(entry.key) { IntRef() }
+    val tapTracker = remember(entry.key) { TapTracker() }
+    val onFocus = remember(entry.key, onFocusedKeyChange) { { onFocusedKeyChange(entry.key) } }
+    val onToggleSelect = remember(entry.key, entry.item, onFocusedKeyChange, actions) {
+        {
+            onFocusedKeyChange(entry.key)
+            actions.toggleSelect(entry.item)
+        }
+    }
+    Box(
+        modifier
+            .onSizeChanged { boxHeightRef.value = it.height }
+            .fileDropTarget(dropTarget, enabled = dropTarget != null)
+            .fileDragAndLongPress(
+                itemKey = entry.key,
+                dragEnabled = dragEnabled,
+                canSelect = canSelect,
+                isSelected = selected,
+                rightClickEnabled = !selectionMode,
+                onRightClick = { pos ->
+                    onFocus()
+                    contextMenuOffset = with(density) {
+                        DpOffset(pos.x.toDp(), (pos.y - boxHeightRef.value).toDp())
+                    }
+                    contextMenuOpen = true
+                },
+                onLongSelect = if (canSelect) onToggleSelect else null,
+                onModifierSelect = if (canSelect) { ctrl, shift -> actions.modifierSelect(entry.item, ctrl, shift) } else null,
+                buildPayload = { onBuildDragPayload(entry, it) }
+            )
+            .then(
+                if (folderScale != 1f) Modifier.graphicsLayer {
+                    scaleX = folderScale
+                    scaleY = folderScale
+                } else Modifier
+            )
+            .alpha(if (isBeingDragged) 0.42f else if (isCut) 0.55f else 1f)
+            .clip(shape)
+            .background(
+                when {
+                    isDropHovered -> c.primaryContainer.copy(alpha = 0.88f)
+                    highlighted || isArmed -> c.primaryContainer.copy(alpha = .68f)
+                    else -> Color.Transparent
+                }
+            )
+            .then(
+                when {
+                    isDropHovered -> Modifier.border(2.dp, c.primary, shape)
+                    selectionMode && selected && focused -> Modifier.border(2.dp, c.primary, shape)
+                    highlighted || isArmed || focused -> Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape)
+                    else -> Modifier
+                }
+            )
+            .semantics { this.selected = highlighted }
+            .clickable {
+                if (selectionMode) {
+                    onToggleSelect()
+                } else {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - tapTracker.lastTapUptimeMs <= doubleTapTimeoutMs) {
+                        tapTracker.lastTapUptimeMs = 0L
+                        onFocus()
+                        entry.openWith(actions)
+                    } else {
+                        tapTracker.lastTapUptimeMs = now
+                        onFocus()
+                    }
+                }
+            }
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            FolderArt(entry.item.name, folderWidth)
+            val nameModifier = Modifier
+                .padding(top = 6.dp)
+                .clip(NameShape8)
+                .then(
+                    if (selectionMode) Modifier
+                    else Modifier.clickable {
+                        tapTracker.lastTapUptimeMs = 0L
+                        onFocus()
+                        entry.openWith(actions)
+                    }
+                )
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+            Text(
+                entry.item.name,
+                nameModifier,
+                color = if (highlighted || isDropHovered || isArmed) c.primary else c.onSurface,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (highlighted || isDropHovered) FontWeight.SemiBold else FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (isDropHovered) {
+                DropHereBadge(Modifier.padding(top = 4.dp))
+            } else {
+                val detail = when (folderSortField) {
+                    FileSortField.MODIFIED -> formatTimestamp(entry.item.modifiedTimeMillis)
+                    FileSortField.SIZE -> entry.sizeLabel
+                    else -> entry.item.sharedBy?.let { stringResource(R.string.shared_by, it) } ?: ""
+                }
+                if (detail.isNotEmpty()) Text(
+                    detail, color = c.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!selectionMode) {
+            Box(Modifier.align(Alignment.TopEnd)) {
+                FileMenu(
+                    entry = entry,
+                    actions = actions,
+                    isLocal = isLocal,
+                    isSharedRoot = isSharedRoot,
+                    isTrash = isTrash,
+                    onOpenMenu = onFocus
+                )
+            }
+            if (contextMenuOpen) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { contextMenuOpen = false },
+                    offset = contextMenuOffset
+                ) {
+                    FileMenuContent(
+                        entry = entry,
+                        actions = actions,
+                        isLocal = isLocal,
+                        isSharedRoot = isSharedRoot,
+                        isTrash = isTrash,
+                        onDismiss = { contextMenuOpen = false }
+                    )
+                }
+            }
+        }
+        if (selectionMode) {
+            SelectionBadge(
+                checked = selected,
+                onToggle = onToggleSelect,
+                modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+            )
+        } else if (entry.isPinned) {
+            Box(Modifier.align(Alignment.TopStart).padding(top = 12.dp, start = 4.dp)) {
+                PinMark(stringResource(R.string.pinned))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileRow(
+    entry: BrowserEntry,
+    sourceLocation: String?,
+    isLocal: Boolean,
+    isSharedRoot: Boolean,
+    isTrash: Boolean,
+    focused: Boolean,
+    selected: Boolean,
+    selectionMode: Boolean,
+    canSelect: Boolean,
+    isCut: Boolean,
+    dragEnabled: Boolean,
+    dropTarget: FileDropTarget?,
+    isDropHovered: Boolean,
+    isBeingDragged: Boolean,
+    isArmed: Boolean,
+    onBuildDragPayload: (BrowserEntry, Boolean) -> FileDragPayload?,
+    onFocusedKeyChange: (String?) -> Unit,
     actions: FileActions,
     details: Boolean,
     wide: Boolean,
@@ -478,192 +920,469 @@ private fun FileRow(
     val tracked = entry.tracked
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
-    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val doubleTapTimeoutMs = LocalViewConfiguration.current.doubleTapTimeoutMillis
     val date = formatTimestamp(item.modifiedTimeMillis).ifEmpty { "—" }
     val thin = tile || width < 510.dp
-    val highlighted = selected || focused
-    val shape = RoundedCornerShape(if (tile) 16.dp else 12.dp)
+    val highlighted = if (selectionMode) selected else focused
+    val shape = if (tile) CardShape16 else RowShape12
     val containerColor = when {
-        highlighted -> c.primaryContainer.copy(alpha = if (tile) .68f else .55f)
+        isDropHovered -> c.primaryContainer.copy(alpha = 0.88f)
+        highlighted || isArmed -> c.primaryContainer.copy(alpha = if (tile) .68f else .55f)
         tile -> c.surfaceVariant
         else -> Color.Transparent
     }
-    val onLongSelect: (() -> Unit)? = if (canSelect) {
+    var contextMenuOpen by remember(entry.key) { mutableStateOf(false) }
+    var contextMenuOffset by remember(entry.key) { mutableStateOf(DpOffset.Zero) }
+    val boxHeightRef = remember(entry.key) { IntRef() }
+    val tapTracker = remember(entry.key) { TapTracker() }
+    val onFocus = remember(entry.key, onFocusedKeyChange) { { onFocusedKeyChange(entry.key) } }
+    val onToggleSelect = remember(entry.key, item, onFocusedKeyChange, actions) {
         {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            onToggleSelect()
+            onFocusedKeyChange(entry.key)
+            actions.toggleSelect(item)
         }
-    } else null
+    }
     val card = Modifier
         .padding(vertical = if (tile) 6.dp else 2.dp)
-        .alpha(if (isCut) 0.55f else 1f)
+        .alpha(if (isBeingDragged) 0.42f else if (isCut) 0.55f else 1f)
         .clip(shape)
         .background(containerColor)
-        .then(if (highlighted) Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape) else Modifier)
+        .then(
+            when {
+                isDropHovered -> Modifier.border(2.dp, c.primary, shape)
+                selectionMode && selected && focused -> Modifier.border(2.dp, c.primary, shape)
+                highlighted || isArmed || focused -> Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape)
+                else -> Modifier
+            }
+        )
         .semantics { this.selected = highlighted }
-    Row(
-        card.fillMaxWidth().heightIn(min = 70.dp).combinedClickable(
-            onClick = {
-                if (selectionMode) onToggleSelect() else onFocus()
-            },
-            onDoubleClick = if (selectionMode) null else {
-                {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { boxHeightRef.value = it.height }
+            .fileDropTarget(dropTarget, enabled = dropTarget != null)
+            .fileDragAndLongPress(
+                itemKey = entry.key,
+                dragEnabled = dragEnabled,
+                canSelect = canSelect,
+                isSelected = selected,
+                rightClickEnabled = !selectionMode,
+                onRightClick = { pos ->
                     onFocus()
-                    entry.openWith(actions)
-                }
-            },
-            onLongClick = onLongSelect
-        ).padding(start = if (tile) 13.dp else 8.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (selectionMode) {
-            Checkbox(
-                checked = selected,
-                onCheckedChange = { onToggleSelect() },
-                modifier = Modifier.padding(end = 4.dp)
+                    contextMenuOffset = with(density) {
+                        DpOffset(pos.x.toDp(), (pos.y - boxHeightRef.value).toDp())
+                    }
+                    contextMenuOpen = true
+                },
+                onLongSelect = if (canSelect) onToggleSelect else null,
+                onModifierSelect = if (canSelect) { ctrl, shift -> actions.modifierSelect(item, ctrl, shift) } else null,
+                buildPayload = { onBuildDragPayload(entry, it) }
             )
-        }
-        if (item.isFolder) FolderArt(item.name, 40.dp) else Paper(item.extension, item.mimeType)
-        Column(Modifier.weight(1f).padding(horizontal = if (thin) 8.dp else 15.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val nameModifier = Modifier
-                    .weight(1f, fill = false)
-                    .clip(RoundedCornerShape(8.dp))
-                    .then(
-                        if (selectionMode) Modifier
-                        else Modifier.combinedClickable(
-                            onClick = {
+    ) {
+        Row(
+            card.fillMaxWidth().heightIn(min = 70.dp).clickable {
+                if (selectionMode) {
+                    onToggleSelect()
+                } else {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - tapTracker.lastTapUptimeMs <= doubleTapTimeoutMs) {
+                        tapTracker.lastTapUptimeMs = 0L
+                        onFocus()
+                        entry.openWith(actions)
+                    } else {
+                        tapTracker.lastTapUptimeMs = now
+                        onFocus()
+                    }
+                }
+            }.padding(start = if (tile) 13.dp else 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.padding(end = 4.dp)
+                )
+            }
+            if (item.isFolder) FolderArt(item.name, 40.dp) else Paper(item.extension, item.mimeType)
+            Column(Modifier.weight(1f).padding(horizontal = if (thin) 8.dp else 15.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val nameModifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(NameShape8)
+                        .then(
+                            if (selectionMode) Modifier
+                            else Modifier.clickable {
+                                tapTracker.lastTapUptimeMs = 0L
                                 onFocus()
                                 entry.openWith(actions)
-                            },
-                            onLongClick = onLongSelect
+                            }
                         )
+                        .padding(horizontal = 4.dp, vertical = 3.dp)
+                    Text(
+                        item.name,
+                        nameModifier,
+                        color = if (highlighted || isDropHovered || isArmed) c.primary else c.onSurface,
+                        style = t.bodyLarge,
+                        fontWeight = if (highlighted || isDropHovered) FontWeight.SemiBold else FontWeight.Medium,
+                        minLines = if (tile) 2 else 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    .padding(horizontal = 4.dp, vertical = 3.dp)
-                Text(
-                    item.name,
-                    nameModifier,
-                    color = if (highlighted) c.primary else c.onSurface,
-                    style = t.bodyLarge,
-                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-                    minLines = if (tile) 2 else 1,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    if (isDropHovered) {
+                        DropHereBadge(Modifier.padding(start = 6.dp))
+                    }
+                    if (entry.isPinned && item.isFolder) {
+                        PinMark(stringResource(R.string.pinned))
+                    }
+                }
+                if (!sourceLocation.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.padding(top = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = c.onSurfaceVariant
+                        )
+                        Text(
+                            text = sourceLocation,
+                            style = t.labelSmall,
+                            color = c.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (!entry.shortcut && !item.sharedBy.isNullOrBlank()) {
+                    Text(
+                        stringResource(R.string.shared_by, item.sharedBy),
+                        style = t.labelSmall,
+                        color = c.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!details) Text("$date  ·  ${entry.sizeLabel}", style = t.labelSmall, color = c.onSurfaceVariant, maxLines = 1)
+                if (tracked?.syncStatus == SyncStatus.ERROR && tracked.lastError != null)
+                    Text(tracked.lastError, color = c.error, style = t.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (thin) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Status(entry, isLocal, isTrash, actions)
+                        if (!selectionMode && entry.canStar(isLocal, isTrash)) {
+                            StarToggleButton(
+                                starred = tracked?.isPinned == true,
+                                onClick = {
+                                    onFocus()
+                                    if (entry.shortcut) actions.pinTracked(tracked!!) else actions.pin(item)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            if (details) {
+                Text(date, Modifier.width(150.dp), c.onSurfaceVariant, style = t.bodyMedium)
+                if (wide) Text(when {
+                    item.isFolder -> stringResource(R.string.folder)
+                    item.extension.isEmpty() && !item.isGoogleNativeDoc -> stringResource(R.string.file)
+                    else -> resolveFileTypeLabel(item.extension, item.mimeType, false)
+                }, Modifier.width(120.dp),
+                    c.onSurfaceVariant, style = t.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(entry.sizeLabel, Modifier.width(100.dp), c.onSurfaceVariant, style = t.bodySmall)
+            }
+            if (!thin) Box(Modifier.width(136.dp)) { Status(entry, isLocal, isTrash, actions) }
+            if (!thin) {
+                if (!selectionMode && entry.canStar(isLocal, isTrash)) {
+                    StarToggleButton(
+                        starred = tracked?.isPinned == true,
+                        onClick = {
+                            onFocus()
+                            if (entry.shortcut) actions.pinTracked(tracked!!) else actions.pin(item)
+                        }
+                    )
+                } else if (!isLocal && !isTrash) {
+                    Spacer(Modifier.width(40.dp))
+                }
+            }
+            if (!selectionMode) {
+                FileMenu(entry, actions, isLocal = isLocal, isSharedRoot = isSharedRoot, isTrash = isTrash, onOpenMenu = onFocus)
+            } else {
+                Spacer(Modifier.width(48.dp))
+            }
+        }
+        if (!selectionMode && contextMenuOpen) {
+            DropdownMenu(
+                expanded = true,
+                onDismissRequest = { contextMenuOpen = false },
+                offset = contextMenuOffset
+            ) {
+                FileMenuContent(
+                    entry = entry,
+                    actions = actions,
+                    isLocal = isLocal,
+                    isSharedRoot = isSharedRoot,
+                    isTrash = isTrash,
+                    onDismiss = { contextMenuOpen = false }
                 )
-                if (entry.isPinned) PinMark(stringResource(if (item.isFolder) R.string.pinned else R.string.offline))
             }
-            if (entry.shortcut && tracked != null) {
-                Text(listOf(tracked.provider.displayName, tracked.remotePathDisplay).filter { it.isNotBlank() }.joinToString(" / "),
-                    style = t.labelSmall, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (!details) Text("$date  ·  ${entry.sizeLabel}", style = t.labelSmall, color = c.onSurfaceVariant, maxLines = 1)
-            if (tracked?.syncStatus == SyncStatus.ERROR && tracked.lastError != null)
-                Text(tracked.lastError, color = c.error, style = t.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (thin) Status(entry, actions)
-        }
-        if (details) {
-            Text(date, Modifier.width(150.dp), c.onSurfaceVariant, style = t.bodyMedium)
-            if (wide) Text(when {
-                item.isFolder -> stringResource(R.string.folder)
-                item.extension.isEmpty() && !item.isGoogleNativeDoc -> stringResource(R.string.file)
-                else -> resolveFileTypeLabel(item.extension, item.mimeType, false)
-            }, Modifier.width(120.dp),
-                c.onSurfaceVariant, style = t.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(entry.sizeLabel, Modifier.width(100.dp), c.onSurfaceVariant, style = t.bodySmall)
-        }
-        if (!thin) Box(Modifier.width(144.dp)) { Status(entry, actions) }
-        if (!selectionMode) {
-            FileMenu(entry, actions, onOpenMenu = onFocus)
-        } else {
-            Spacer(Modifier.width(48.dp))
         }
     }
 }
 
 @Composable
-private fun PinMark(description: String = stringResource(R.string.offline)) {
+private fun PinMark(description: String = stringResource(R.string.pinned)) {
     Icon(Icons.Outlined.PushPin, description, Modifier.padding(start = 7.dp).size(16.dp).rotate(28f), MaterialTheme.colorScheme.primary)
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+private fun BrowserEntry.canStar(isLocal: Boolean, isTrash: Boolean): Boolean =
+    !isLocal && !isTrash && !item.isFolder && !item.isGoogleNativeDoc
+
+@Composable
+private fun StarToggleButton(
+    starred: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = MaterialTheme.colorScheme
+    IconButton(onClick = onClick, modifier = modifier.size(40.dp)) {
+        Icon(
+            imageVector = if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline,
+            contentDescription = stringResource(if (starred) R.string.remove_offline else R.string.make_offline),
+            modifier = Modifier.size(21.dp),
+            tint = if (starred) starColor else c.onSurfaceVariant.copy(alpha = 0.65f)
+        )
+    }
+}
+
+@Composable
+private fun DropHereBadge(modifier: Modifier = Modifier) {
+    val c = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(c.primary)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
+            contentDescription = null,
+            tint = c.onPrimary,
+            modifier = Modifier.size(12.dp)
+        )
+        Text(
+            text = stringResource(R.string.drag_drop_here),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = c.onPrimary,
+            maxLines = 1
+        )
+    }
+}
+
 @Composable
 private fun GridFile(
     entry: BrowserEntry,
+    sourceLocation: String?,
+    isLocal: Boolean,
+    isSharedRoot: Boolean,
+    isTrash: Boolean,
     focused: Boolean,
     selected: Boolean,
     selectionMode: Boolean,
     canSelect: Boolean,
     isCut: Boolean,
-    onFocus: () -> Unit,
-    onToggleSelect: () -> Unit,
+    dragEnabled: Boolean,
+    dropTarget: FileDropTarget?,
+    isDropHovered: Boolean,
+    isBeingDragged: Boolean,
+    isArmed: Boolean,
+    onBuildDragPayload: (BrowserEntry, Boolean) -> FileDragPayload?,
+    onFocusedKeyChange: (String?) -> Unit,
     actions: FileActions
 ) {
     val c = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
-    val highlighted = selected || focused
-    val shape = RoundedCornerShape(16.dp)
-    val onLongSelect: (() -> Unit)? = if (canSelect) {
+    val density = LocalDensity.current
+    val doubleTapTimeoutMs = LocalViewConfiguration.current.doubleTapTimeoutMillis
+    val highlighted = if (selectionMode) selected else focused
+    val cardScale = when {
+        isDropHovered -> 1.04f
+        isArmed -> 1.02f
+        else -> 1f
+    }
+    val shape = CardShape16
+    var contextMenuOpen by remember(entry.key) { mutableStateOf(false) }
+    var contextMenuOffset by remember(entry.key) { mutableStateOf(DpOffset.Zero) }
+    val boxHeightRef = remember(entry.key) { IntRef() }
+    val tapTracker = remember(entry.key) { TapTracker() }
+    val onFocus = remember(entry.key, onFocusedKeyChange) { { onFocusedKeyChange(entry.key) } }
+    val onToggleSelect = remember(entry.key, entry.item, onFocusedKeyChange, actions) {
         {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            onToggleSelect()
+            onFocusedKeyChange(entry.key)
+            actions.toggleSelect(entry.item)
         }
-    } else null
+    }
     Box(
         Modifier
             .padding(vertical = 6.dp)
             .fillMaxWidth()
-            .alpha(if (isCut) 0.55f else 1f)
-            .clip(shape)
-            .background(if (highlighted) c.primaryContainer.copy(alpha = .68f) else c.surfaceVariant.copy(alpha = .66f))
-            .then(if (highlighted) Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape) else Modifier)
-            .semantics { this.selected = highlighted }
-            .combinedClickable(
-                onClick = {
-                    if (selectionMode) onToggleSelect() else onFocus()
+            .onSizeChanged { boxHeightRef.value = it.height }
+            .fileDropTarget(dropTarget, enabled = dropTarget != null)
+            .fileDragAndLongPress(
+                itemKey = entry.key,
+                dragEnabled = dragEnabled,
+                canSelect = canSelect,
+                isSelected = selected,
+                rightClickEnabled = !selectionMode,
+                onRightClick = { pos ->
+                    onFocus()
+                    contextMenuOffset = with(density) {
+                        DpOffset(pos.x.toDp(), (pos.y - boxHeightRef.value).toDp())
+                    }
+                    contextMenuOpen = true
                 },
-                onDoubleClick = if (selectionMode) null else {
-                    {
+                onLongSelect = if (canSelect) onToggleSelect else null,
+                onModifierSelect = if (canSelect) { ctrl, shift -> actions.modifierSelect(entry.item, ctrl, shift) } else null,
+                buildPayload = { onBuildDragPayload(entry, it) }
+            )
+            .then(
+                if (cardScale != 1f) Modifier.graphicsLayer {
+                    scaleX = cardScale
+                    scaleY = cardScale
+                } else Modifier
+            )
+            .alpha(if (isBeingDragged) 0.42f else if (isCut) 0.55f else 1f)
+            .clip(shape)
+            .background(
+                when {
+                    isDropHovered -> c.primaryContainer.copy(alpha = 0.88f)
+                    highlighted || isArmed -> c.primaryContainer.copy(alpha = .68f)
+                    else -> c.surfaceVariant.copy(alpha = .66f)
+                }
+            )
+            .then(
+                when {
+                    isDropHovered -> Modifier.border(2.dp, c.primary, shape)
+                    selectionMode && selected && focused -> Modifier.border(2.dp, c.primary, shape)
+                    highlighted || isArmed || focused -> Modifier.border(1.5.dp, c.primary.copy(alpha = .65f), shape)
+                    else -> Modifier
+                }
+            )
+            .semantics { this.selected = highlighted }
+            .clickable {
+                if (selectionMode) {
+                    onToggleSelect()
+                } else {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - tapTracker.lastTapUptimeMs <= doubleTapTimeoutMs) {
+                        tapTracker.lastTapUptimeMs = 0L
                         onFocus()
                         entry.openWith(actions)
+                    } else {
+                        tapTracker.lastTapUptimeMs = now
+                        onFocus()
                     }
-                },
-                onLongClick = onLongSelect
-            )
+                }
+            }
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (entry.item.isFolder) FolderArt(entry.item.name, 80.dp)
             else Paper(entry.item.extension, entry.item.mimeType, large = true)
             val nameModifier = Modifier
                 .padding(top = 8.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(NameShape8)
                 .then(
                     if (selectionMode) Modifier
-                    else Modifier.combinedClickable(
-                        onClick = {
-                            onFocus()
-                            entry.openWith(actions)
-                        },
-                        onLongClick = onLongSelect
-                    )
+                    else Modifier.clickable {
+                        tapTracker.lastTapUptimeMs = 0L
+                        onFocus()
+                        entry.openWith(actions)
+                    }
                 )
                 .padding(horizontal = 6.dp, vertical = 3.dp)
             Text(
                 entry.item.name,
                 nameModifier,
-                color = if (highlighted) c.primary else c.onSurface,
+                color = if (highlighted || isDropHovered || isArmed) c.primary else c.onSurface,
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (highlighted || isDropHovered) FontWeight.SemiBold else FontWeight.Medium,
                 textAlign = TextAlign.Center,
                 minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (isDropHovered) {
+                DropHereBadge(Modifier.padding(top = 4.dp))
+            }
+            if (!sourceLocation.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        tint = c.onSurfaceVariant
+                    )
+                    Text(
+                        text = sourceLocation,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (!entry.shortcut && !entry.item.sharedBy.isNullOrBlank()) {
+                Text(
+                    stringResource(R.string.shared_by, entry.item.sharedBy),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(entry.sizeLabel, style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
-            Status(entry, actions)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Status(entry, isLocal, isTrash, actions)
+                if (!selectionMode && entry.canStar(isLocal, isTrash)) {
+                    StarToggleButton(
+                        starred = entry.tracked?.isPinned == true,
+                        onClick = {
+                            onFocus()
+                            if (entry.shortcut) actions.pinTracked(entry.tracked!!) else actions.pin(entry.item)
+                        }
+                    )
+                }
+            }
         }
         if (!selectionMode) {
             Box(Modifier.align(Alignment.TopEnd)) {
-                FileMenu(entry, actions, onOpenMenu = onFocus)
+                FileMenu(entry, actions, isLocal = isLocal, isSharedRoot = isSharedRoot, isTrash = isTrash, onOpenMenu = onFocus)
+            }
+            if (contextMenuOpen) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { contextMenuOpen = false },
+                    offset = contextMenuOffset
+                ) {
+                    FileMenuContent(
+                        entry = entry,
+                        actions = actions,
+                        isLocal = isLocal,
+                        isSharedRoot = isSharedRoot,
+                        isTrash = isTrash,
+                        onDismiss = { contextMenuOpen = false }
+                    )
+                }
             }
         }
         if (selectionMode) {
@@ -672,17 +1391,31 @@ private fun GridFile(
                 onToggle = onToggleSelect,
                 modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
             )
-        } else if (entry.isPinned) {
+        } else if (entry.isPinned && entry.item.isFolder) {
             Box(Modifier.padding(top = 16.dp)) {
-                PinMark(stringResource(if (entry.item.isFolder) R.string.pinned else R.string.offline))
+                PinMark(stringResource(R.string.pinned))
             }
         }
     }
 }
 
 @Composable
-private fun Status(entry: BrowserEntry, actions: FileActions) {
+private fun Status(entry: BrowserEntry, isLocal: Boolean, isTrash: Boolean, actions: FileActions) {
     val c = MaterialTheme.colorScheme
+    if (isTrash) {
+        Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp), c.onSurfaceVariant)
+            Text(stringResource(R.string.trash_bin), style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+        }
+        return
+    }
+    if (isLocal) {
+        Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Outlined.TabletAndroid, null, Modifier.size(18.dp), c.onSurfaceVariant)
+            Text(stringResource(R.string.on_device), style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+        }
+        return
+    }
     val status = entry.tracked?.syncStatus
     val (label, icon, color) = when (status) {
         null -> Triple(stringResource(R.string.in_cloud), Icons.Outlined.CloudQueue, c.onSurfaceVariant)
@@ -702,48 +1435,172 @@ private fun Status(entry: BrowserEntry, actions: FileActions) {
 }
 
 @Composable
-private fun FileMenu(entry: BrowserEntry, actions: FileActions, onOpenMenu: (() -> Unit)? = null) {
+private fun FileMenu(
+    entry: BrowserEntry,
+    actions: FileActions,
+    isLocal: Boolean = false,
+    isSharedRoot: Boolean = false,
+    isTrash: Boolean = false,
+    onOpenMenu: (() -> Unit)? = null
+) {
     val folder = entry.item.isFolder
     var open by remember(entry.key) { mutableStateOf(false) }
     val c = MaterialTheme.colorScheme
-    val file = entry.item
-    val tracked = entry.tracked
     Box {
         IconButton({ onOpenMenu?.invoke(); open = true }) {
             Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.more_options), Modifier.size(if (folder) 18.dp else 23.dp),
                 c.onSurfaceVariant.copy(alpha = if (folder) .72f else 1f))
         }
-        DropdownMenu(open, { open = false }) {
-            @Composable fun action(text: String, icon: ImageVector, danger: Boolean = false, run: () -> Unit) {
-                val tint = if (danger) c.error else c.onSurface
-                DropdownMenuItem({ Text(text, color = tint) }, { open = false; run() },
-                    leadingIcon = { Icon(icon, null, tint = tint) })
-            }
-            if (folder && !entry.shortcut) {
-                action(if (entry.pinned) stringResource(R.string.unpin) else stringResource(R.string.pin_folder), Icons.Outlined.PushPin) {
-                    actions.pinFolder(file)
-                }
-            }
-            if (!folder) {
-                action(if (file.isGoogleNativeDoc) stringResource(R.string.open_docs) else stringResource(R.string.open_wps), Icons.AutoMirrored.Outlined.OpenInNew) { entry.openWith(actions) }
-                if (file.isGoogleNativeDoc && !entry.shortcut)
-                    action(stringResource(R.string.export_wps), Icons.Outlined.SaveAs) { actions.export(file) }
-                action(if (tracked?.isPinned == true) stringResource(R.string.unpin) else stringResource(R.string.pin_offline), Icons.Outlined.PushPin) {
-                    if (entry.shortcut) actions.pinTracked(tracked!!) else actions.pin(file)
-                }
-                if (tracked?.syncStatus == SyncStatus.CONFLICT)
-                    action(stringResource(R.string.choose_version), Icons.Outlined.WarningAmber) { actions.conflict(tracked) }
-                else if (tracked != null) action(stringResource(R.string.sync_now), Icons.Outlined.Sync) { actions.sync(tracked) }
-            }
-            if (!entry.shortcut) {
-                HorizontalDivider()
-                action(stringResource(R.string.move), Icons.Outlined.ContentCut) { actions.cut(file) }
-                action(stringResource(R.string.copy), Icons.Outlined.ContentCopy) { actions.copy(file) }
-                action(stringResource(R.string.share_link), Icons.Outlined.Link) { actions.share(file) }
-                action(stringResource(R.string.rename), Icons.Outlined.DriveFileRenameOutline) { actions.rename(file) }
-                HorizontalDivider()
-                action(stringResource(R.string.trash), Icons.Outlined.DeleteOutline, true) { actions.trash(file) }
+        if (open) {
+            DropdownMenu(expanded = true, onDismissRequest = { open = false }) {
+                FileMenuContent(
+                    entry = entry,
+                    actions = actions,
+                    isLocal = isLocal,
+                    isSharedRoot = isSharedRoot,
+                    isTrash = isTrash,
+                    onDismiss = { open = false }
+                )
             }
         }
     }
+}
+
+@Composable
+private fun FileMenuContent(
+    entry: BrowserEntry,
+    actions: FileActions,
+    isLocal: Boolean,
+    isSharedRoot: Boolean,
+    isTrash: Boolean,
+    onDismiss: () -> Unit
+) {
+    val folder = entry.item.isFolder
+    val c = MaterialTheme.colorScheme
+    val file = entry.item
+    val tracked = entry.tracked
+    @Composable fun action(text: String, icon: ImageVector, danger: Boolean = false, run: () -> Unit) {
+        val tint = if (danger) c.error else c.onSurface
+        DropdownMenuItem({ Text(text, color = tint) }, { onDismiss(); run() },
+            leadingIcon = { Icon(icon, null, tint = tint) })
+    }
+    if (isTrash) {
+        action(stringResource(R.string.trash_restore), Icons.Outlined.RestoreFromTrash) {
+            actions.restoreTrash(file)
+        }
+        action(stringResource(R.string.delete_permanently), Icons.Outlined.DeleteForever, danger = true) {
+            actions.deletePermanently(file)
+        }
+        HorizontalDivider()
+        action(stringResource(R.string.properties), Icons.Outlined.Info) { actions.properties(entry) }
+        return
+    }
+    if (folder && !entry.shortcut) {
+        action(if (entry.pinned) stringResource(R.string.unpin) else stringResource(R.string.pin_folder), Icons.Outlined.PushPin) {
+            actions.pinFolder(file)
+        }
+    }
+    if (!folder) {
+        when (QuickPreviewHelper.defaultOpenBehavior(file)) {
+            DefaultOpenBehavior.GOOGLE_DOCS -> {
+                action(stringResource(R.string.open_docs), Icons.AutoMirrored.Outlined.OpenInNew) {
+                    entry.openWith(actions)
+                }
+            }
+            DefaultOpenBehavior.WPS_PC -> {
+                action(stringResource(R.string.open_wps), Icons.AutoMirrored.Outlined.OpenInNew) {
+                    entry.openWith(actions)
+                }
+                if (QuickPreviewHelper.detectKind(file) != null) {
+                    action(stringResource(R.string.quick_preview), Icons.Outlined.Visibility) {
+                        actions.preview(entry)
+                    }
+                }
+            }
+            DefaultOpenBehavior.QUICK_PREVIEW -> {
+                action(stringResource(R.string.quick_preview), Icons.Outlined.Visibility) {
+                    actions.preview(entry)
+                }
+            }
+            DefaultOpenBehavior.SYSTEM_APP -> {
+                action(stringResource(R.string.open_file), Icons.AutoMirrored.Outlined.OpenInNew) {
+                    entry.openWith(actions)
+                }
+            }
+        }
+        if (!file.isGoogleNativeDoc) {
+            action(stringResource(R.string.open_with), Icons.Outlined.Apps) {
+                if (entry.shortcut) actions.openTrackedWith(tracked!!) else actions.openWith(file)
+            }
+        }
+        if (!isLocal) {
+            if (file.isGoogleNativeDoc && !entry.shortcut)
+                action(stringResource(R.string.export_wps), Icons.Outlined.SaveAs) { actions.export(file) }
+            if (entry.shortcut && tracked != null) {
+                action(stringResource(R.string.open_source_folder), Icons.Outlined.FolderOpen) {
+                    actions.openSourceFolder(tracked)
+                }
+            }
+            if (!file.isGoogleNativeDoc) {
+                val isStarredNow = tracked?.isPinned == true
+                DropdownMenuItem(
+                    text = { Text(stringResource(if (isStarredNow) R.string.remove_offline else R.string.make_offline)) },
+                    onClick = {
+                        onDismiss()
+                        if (entry.shortcut) actions.pinTracked(tracked!!) else actions.pin(file)
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isStarredNow) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            contentDescription = null,
+                            tint = if (isStarredNow) starColor else c.onSurface
+                        )
+                    }
+                )
+            }
+            if (tracked != null) {
+                action(stringResource(R.string.version_history), Icons.Outlined.History) {
+                    actions.versionHistory(tracked)
+                }
+            }
+            if (tracked?.syncStatus == SyncStatus.CONFLICT)
+                action(stringResource(R.string.choose_version), Icons.Outlined.WarningAmber) { actions.conflict(tracked) }
+            else if (tracked != null) action(stringResource(R.string.sync_now), Icons.Outlined.Sync) { actions.sync(tracked) }
+            if (tracked != null) {
+                val hasLocalCache = remember(tracked.localKey, tracked.localPath, tracked.lastOpenedAt) {
+                    java.io.File(tracked.localPath).let { it.exists() && it.isFile }
+                }
+                if (hasLocalCache) {
+                    action(stringResource(R.string.clear_cache), Icons.Outlined.CleaningServices) {
+                        actions.clearCache(tracked)
+                    }
+                }
+            }
+        }
+    }
+    if (!entry.shortcut) {
+        HorizontalDivider()
+        if (!isSharedRoot) {
+            action(stringResource(R.string.move), Icons.Outlined.ContentCut) { actions.cut(file) }
+        }
+        action(stringResource(R.string.copy), Icons.Outlined.ContentCopy) { actions.copy(file) }
+        if (isLocal) {
+            if (!folder) {
+                action(stringResource(R.string.share_file), Icons.Outlined.Share) { actions.share(file) }
+            }
+        } else {
+            action(stringResource(R.string.share_link), Icons.Outlined.Link) { actions.share(file) }
+        }
+        if (!isSharedRoot) {
+            action(stringResource(R.string.rename), Icons.Outlined.DriveFileRenameOutline) { actions.rename(file) }
+            HorizontalDivider()
+            action(
+                stringResource(if (isLocal) R.string.delete_permanently else R.string.trash),
+                Icons.Outlined.DeleteOutline,
+                true
+            ) { actions.trash(file) }
+        }
+    }
+    HorizontalDivider()
+    action(stringResource(R.string.properties), Icons.Outlined.Info) { actions.properties(entry) }
 }

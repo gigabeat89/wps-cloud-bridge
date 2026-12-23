@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.appString
+import th.gigabeat.wpscloudbridge.data.cloud.OneDriveTrashStore
 import th.gigabeat.wpscloudbridge.data.local.SettingsRepository
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
@@ -32,6 +33,7 @@ import th.gigabeat.wpscloudbridge.domain.model.DuplicateResolution
 import th.gigabeat.wpscloudbridge.domain.model.FileClipboard
 import th.gigabeat.wpscloudbridge.domain.model.GoogleNativeCrossCloudChoice
 import th.gigabeat.wpscloudbridge.domain.model.GoogleNativePrompt
+import th.gigabeat.wpscloudbridge.domain.model.IncomingShareBatch
 import th.gigabeat.wpscloudbridge.domain.model.TransferOperation
 import th.gigabeat.wpscloudbridge.domain.model.TransferState
 import th.gigabeat.wpscloudbridge.domain.model.TransferSummary
@@ -48,7 +50,8 @@ class CloudTransferManager(
     private val context: Context,
     private val trackedFileDao: TrackedFileDao,
     private val settingsRepository: SettingsRepository,
-    private val providerByType: (CloudProviderType) -> CloudProvider
+    private val providerByType: (CloudProviderType) -> CloudProvider,
+    private val oneDriveTrashStore: OneDriveTrashStore? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -67,11 +70,13 @@ class CloudTransferManager(
         clipboard: FileClipboard,
         destAccount: AccountEntity,
         destFolderId: String?,
-        destBreadcrumbs: List<Breadcrumb>
+        destBreadcrumbs: List<Breadcrumb>,
+        clearClipboardOnComplete: Boolean = true
     ): Boolean {
         if (_state.value.isRunning || clipboard.items.isEmpty()) return false
         val op = if (clipboard.mode == ClipboardMode.MOVE) TransferOperation.MOVE else TransferOperation.COPY
         val isCrossAccount = clipboard.sourceAccountId != destAccount.id
+        val involvesLocal = !clipboard.sourceProvider.isCloud || !destAccount.provider.isCloud
 
         activeJob = scope.launch {
             val stats = MutableStats()
@@ -84,6 +89,7 @@ class CloudTransferManager(
                         isRunning = true,
                         operation = op,
                         isCrossCloud = isCrossAccount,
+                        involvesLocal = involvesLocal,
                         phaseLabel = context.appString(R.string.transfer_preparing),
                         totalItems = clipboard.items.size
                     ),
@@ -118,7 +124,11 @@ class CloudTransferManager(
                                 mode = clipboard.mode,
                                 count = scanResult.googleNativeNames.size,
                                 sampleNames = scanResult.googleNativeNames.take(3),
-                                targetProviderName = destAccount.provider.displayName
+                                targetProviderName = if (destAccount.provider == CloudProviderType.LOCAL_STORAGE) {
+                            context.appString(R.string.local_storage)
+                        } else {
+                            destAccount.provider.displayName
+                        }
                             )
                         ) ?: throw CancellationException("User cancelled transfer")
                     } else {
@@ -147,7 +157,7 @@ class CloudTransferManager(
                             resolveDuplicate = duplicateResolver
                         )
                     }
-                    clearClipboard = clipboard.mode == ClipboardMode.MOVE && stats.failed == 0 && stats.skipped == 0
+                    clearClipboard = clearClipboardOnComplete && clipboard.mode == ClipboardMode.MOVE && stats.failed == 0 && stats.skipped == 0
                 } else if (clipboard.mode == ClipboardMode.MOVE) {
                     val destChildren = loadChildrenMap(destProvider, destAccount.id, destFolderId)
                     val total = clipboard.items.size
@@ -195,7 +205,7 @@ class CloudTransferManager(
                         }
                         _state.update { it.copy(completedItems = index + 1) }
                     }
-                    clearClipboard = stats.failed == 0
+                    clearClipboard = clearClipboardOnComplete && stats.failed == 0
                 } else {
                     // Same-account COPY
                     val validItems = mutableListOf<ClipboardItem>()
@@ -238,7 +248,8 @@ class CloudTransferManager(
                         firstError = stats.firstError,
                         destAccountId = destAccount.id,
                         destFolderId = destFolderId,
-                        clearClipboard = clearClipboard
+                        clearClipboard = clearClipboard,
+                        isLocalAccount = !destAccount.provider.isCloud
                     )
                 )
             } catch (_: CancellationException) {
@@ -252,7 +263,8 @@ class CloudTransferManager(
                         firstError = stats.firstError,
                         destAccountId = destAccount.id,
                         destFolderId = destFolderId,
-                        clearClipboard = false
+                        clearClipboard = false,
+                        isLocalAccount = !destAccount.provider.isCloud
                     )
                 )
             } catch (e: Exception) {
@@ -268,7 +280,8 @@ class CloudTransferManager(
                         firstError = stats.firstError,
                         destAccountId = destAccount.id,
                         destFolderId = destFolderId,
-                        clearClipboard = false
+                        clearClipboard = false,
+                        isLocalAccount = !destAccount.provider.isCloud
                     )
                 )
             } finally {
@@ -287,12 +300,14 @@ class CloudTransferManager(
             val stats = MutableStats()
             val provider = providerByType(account.provider)
             val total = items.size
+            val isLocalAccount = !account.provider.isCloud
             try {
                 updateProgress(
                     TransferState(
                         isRunning = true,
                         operation = TransferOperation.DELETE,
-                        phaseLabel = context.appString(R.string.trashing),
+                        involvesLocal = isLocalAccount,
+                        phaseLabel = context.appString(if (isLocalAccount) R.string.deleting_local else R.string.trashing),
                         totalItems = total
                     ),
                     forceNotify = true
@@ -310,6 +325,9 @@ class CloudTransferManager(
                     )
                     try {
                         provider.moveToTrash(account.id, item.id)
+                        if (account.provider == CloudProviderType.ONEDRIVE) {
+                            oneDriveTrashStore?.recordTrashed(account.id, item)
+                        }
                         cleanupTrashedLocalState(account.id, item)
                         stats.succeeded++
                     } catch (cancelled: CancellationException) {
@@ -328,7 +346,8 @@ class CloudTransferManager(
                         failed = stats.failed,
                         cancelled = false,
                         firstError = stats.firstError,
-                        destAccountId = account.id
+                        destAccountId = account.id,
+                        isLocalAccount = isLocalAccount
                     )
                 )
             } catch (_: CancellationException) {
@@ -340,10 +359,213 @@ class CloudTransferManager(
                         failed = stats.failed,
                         cancelled = true,
                         firstError = stats.firstError,
-                        destAccountId = account.id
+                        destAccountId = account.id,
+                        isLocalAccount = isLocalAccount
                     )
                 )
             } finally {
+                _state.value = TransferState()
+                TransferForegroundService.stop(context)
+            }
+        }
+        return true
+    }
+
+    fun startIncomingUpload(
+        batch: IncomingShareBatch,
+        destAccount: AccountEntity,
+        destFolderId: String?,
+        openAfterUpload: Boolean = false
+    ): Boolean {
+        if (_state.value.isRunning || batch.files.isEmpty()) return false
+        activeJob = scope.launch {
+            val stats = MutableStats()
+            val uploadedItems = mutableListOf<CloudItem>()
+            var applyAllResolution: DuplicateResolution? = null
+            var clearIncoming = false
+            val isLocalAccount = !destAccount.provider.isCloud
+            val destProvider = providerByType(destAccount.provider)
+            val total = batch.files.size
+            try {
+                updateProgress(
+                    TransferState(
+                        isRunning = true,
+                        operation = TransferOperation.UPLOAD,
+                        isCrossCloud = false,
+                        involvesLocal = isLocalAccount,
+                        phaseLabel = context.appString(R.string.transfer_preparing),
+                        totalItems = total
+                    ),
+                    forceNotify = true
+                )
+
+                val destChildren = loadChildrenMap(destProvider, destAccount.id, destFolderId)
+                val duplicateResolver: suspend (String, Boolean, CloudItem, Int) -> DuplicateResolution = { name, isFolder, existing, remaining ->
+                    applyAllResolution ?: run {
+                        val decision = awaitDuplicateDecision(
+                            DuplicatePrompt(
+                                itemName = name,
+                                isFolder = isFolder,
+                                existingItem = existing,
+                                remainingCount = remaining
+                            )
+                        ) ?: throw CancellationException("User cancelled upload")
+                        if (decision.second) {
+                            applyAllResolution = decision.first
+                        }
+                        decision.first
+                    }
+                }
+
+                batch.files.forEachIndexed { index, staged ->
+                    coroutineContext.ensureActive()
+                    val remaining = (total - index - 1).coerceAtLeast(0)
+                    updateProgress(
+                        _state.value.copy(
+                            currentItemName = staged.displayName,
+                            phaseLabel = context.appString(if (isLocalAccount) R.string.transfer_saving_local else R.string.transfer_uploading),
+                            completedItems = index,
+                            totalItems = total,
+                            currentItemProgress = 0f
+                        ),
+                        forceNotify = true
+                    )
+                    try {
+                        val existing = destChildren[staged.displayName.lowercase(Locale.ROOT)]
+                        val resolution = if (existing != null) {
+                            duplicateResolver(staged.displayName, false, existing, remaining)
+                        } else null
+
+                        val progressCallback: (Long, Long) -> Unit = { written, totalBytes ->
+                            val frac = if (totalBytes > 0L) (written.toFloat() / totalBytes).coerceIn(0f, 1f) else null
+                            updateProgress(
+                                _state.value.copy(
+                                    currentItemName = staged.displayName,
+                                    phaseLabel = context.appString(if (isLocalAccount) R.string.transfer_saving_local else R.string.transfer_uploading),
+                                    completedItems = index,
+                                    totalItems = total,
+                                    currentItemProgress = frac
+                                )
+                            )
+                        }
+
+                        val created: CloudItem? = when (resolution) {
+                            DuplicateResolution.SKIP -> {
+                                stats.skipped++
+                                null
+                            }
+                            DuplicateResolution.OVERWRITE -> {
+                                if (existing != null && !existing.isFolder) {
+                                    destProvider.replaceFileContent(
+                                        accountId = destAccount.id,
+                                        fileId = existing.id,
+                                        mimeType = staged.mimeType,
+                                        sourceFile = staged.file,
+                                        onProgress = progressCallback
+                                    )
+                                } else {
+                                    val uniqueName = generateUniqueName(staged.displayName, false, destChildren.keys)
+                                    destProvider.uploadNewFile(
+                                        accountId = destAccount.id,
+                                        parentFolderId = destFolderId,
+                                        fileName = uniqueName,
+                                        mimeType = staged.mimeType,
+                                        sourceFile = staged.file,
+                                        onProgress = progressCallback
+                                    )
+                                }
+                            }
+                            DuplicateResolution.KEEP_BOTH -> {
+                                val uniqueName = generateUniqueName(staged.displayName, false, destChildren.keys)
+                                destProvider.uploadNewFile(
+                                    accountId = destAccount.id,
+                                    parentFolderId = destFolderId,
+                                    fileName = uniqueName,
+                                    mimeType = staged.mimeType,
+                                    sourceFile = staged.file,
+                                    onProgress = progressCallback
+                                )
+                            }
+                            null -> {
+                                destProvider.uploadNewFile(
+                                    accountId = destAccount.id,
+                                    parentFolderId = destFolderId,
+                                    fileName = staged.displayName,
+                                    mimeType = staged.mimeType,
+                                    sourceFile = staged.file,
+                                    onProgress = progressCallback
+                                )
+                            }
+                        }
+
+                        if (created != null) {
+                            destChildren[created.name.lowercase(Locale.ROOT)] = created
+                            uploadedItems += created
+                            stats.succeeded++
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        stats.failed++
+                        stats.recordError(e.message ?: staged.displayName)
+                    }
+                    _state.update { it.copy(completedItems = index + 1, currentItemProgress = null) }
+                }
+
+                clearIncoming = stats.failed == 0
+                if (clearIncoming) {
+                    batch.sessionDir.deleteRecursively()
+                }
+                _events.emit(
+                    TransferSummary(
+                        operation = TransferOperation.UPLOAD,
+                        succeeded = stats.succeeded,
+                        skipped = stats.skipped,
+                        failed = stats.failed,
+                        cancelled = false,
+                        firstError = stats.firstError,
+                        destAccountId = destAccount.id,
+                        destFolderId = destFolderId,
+                        clearIncomingShare = clearIncoming,
+                        openAfterUpload = openAfterUpload,
+                        uploadedItems = uploadedItems.toList(),
+                        isLocalAccount = isLocalAccount
+                    )
+                )
+            } catch (_: CancellationException) {
+                _events.emit(
+                    TransferSummary(
+                        operation = TransferOperation.UPLOAD,
+                        succeeded = stats.succeeded,
+                        skipped = stats.skipped,
+                        failed = stats.failed,
+                        cancelled = true,
+                        firstError = stats.firstError,
+                        destAccountId = destAccount.id,
+                        destFolderId = destFolderId,
+                        clearIncomingShare = false,
+                        isLocalAccount = isLocalAccount
+                    )
+                )
+            } catch (e: Exception) {
+                stats.failed++
+                stats.recordError(e.message)
+                _events.emit(
+                    TransferSummary(
+                        operation = TransferOperation.UPLOAD,
+                        succeeded = stats.succeeded,
+                        skipped = stats.skipped,
+                        failed = stats.failed,
+                        cancelled = false,
+                        firstError = stats.firstError,
+                        destAccountId = destAccount.id,
+                        destFolderId = destFolderId,
+                        clearIncomingShare = false,
+                        isLocalAccount = isLocalAccount
+                    )
+                )
+            } finally {
+                clearPendingPrompts()
                 _state.value = TransferState()
                 TransferForegroundService.stop(context)
             }
@@ -446,19 +668,25 @@ class CloudTransferManager(
                         }
                         if (allMoved) {
                             provider.moveToTrash(accountId, item.id)
+                            if (provider.type == CloudProviderType.ONEDRIVE) {
+                                oneDriveTrashStore?.recordTrashed(accountId, item)
+                            }
                             cleanupTrashedLocalState(accountId, item)
                         }
                         return allMoved
                     } else if (!item.isFolder && !existing.isFolder) {
-                        val moved = if (provider.type == CloudProviderType.ONEDRIVE) {
-                            provider.moveToTrash(accountId, existing.id)
-                            cleanupTrashedLocalState(accountId, existing)
-                            provider.moveItem(accountId, item.id, destFolderId, sourceParentId, null)
-                        } else {
+                        val moved = if (provider.type == CloudProviderType.GOOGLE_DRIVE) {
                             val result = provider.moveItem(accountId, item.id, destFolderId, sourceParentId, null)
                             provider.moveToTrash(accountId, existing.id)
                             cleanupTrashedLocalState(accountId, existing)
                             result
+                        } else {
+                            provider.moveToTrash(accountId, existing.id)
+                            if (provider.type == CloudProviderType.ONEDRIVE) {
+                                oneDriveTrashStore?.recordTrashed(accountId, existing)
+                            }
+                            cleanupTrashedLocalState(accountId, existing)
+                            provider.moveItem(accountId, item.id, destFolderId, sourceParentId, null)
                         }
                         destChildren[item.name.lowercase(Locale.ROOT)] = moved
                         onSameAccountMoved(accountId, item, moved, destBreadcrumbs)
@@ -521,16 +749,24 @@ class CloudTransferManager(
                             return
                         }
                         DuplicateResolution.OVERWRITE -> {
+                            if (existing.id == item.id) {
+                                stats.succeeded++
+                                advanceCompleted(1)
+                                return
+                            }
                             if (!existing.isFolder) {
-                                val copied = if (provider.type == CloudProviderType.ONEDRIVE) {
-                                    provider.moveToTrash(accountId, existing.id)
-                                    cleanupTrashedLocalState(accountId, existing)
-                                    provider.copyFile(accountId, item.id, destFolderId, item.name)
-                                } else {
+                                val copied = if (provider.type == CloudProviderType.GOOGLE_DRIVE) {
                                     val result = provider.copyFile(accountId, item.id, destFolderId, item.name)
                                     provider.moveToTrash(accountId, existing.id)
                                     cleanupTrashedLocalState(accountId, existing)
                                     result
+                                } else {
+                                    provider.moveToTrash(accountId, existing.id)
+                                    if (provider.type == CloudProviderType.ONEDRIVE) {
+                                        oneDriveTrashStore?.recordTrashed(accountId, existing)
+                                    }
+                                    cleanupTrashedLocalState(accountId, existing)
+                                    provider.copyFile(accountId, item.id, destFolderId, item.name)
                                 }
                                 destChildren[item.name.lowercase(Locale.ROOT)] = copied
                                 stats.succeeded++
@@ -679,48 +915,61 @@ class CloudTransferManager(
                 }
             }
 
-            val tempFile = File(tempDir, "${UUID.randomUUID()}.part")
+            val isDirectLocalSource = sourceProvider.type == CloudProviderType.LOCAL_STORAGE && exportTarget == null
+            val isLocalDest = destProvider.type == CloudProviderType.LOCAL_STORAGE
+            val tempFile = if (isDirectLocalSource) File(item.id) else File(tempDir, "${UUID.randomUUID()}.part")
             try {
-                updateProgress(
-                    _state.value.copy(
-                        currentItemName = finalName,
-                        phaseLabel = context.appString(R.string.transfer_downloading),
-                        currentItemProgress = 0f
-                    ),
-                    forceNotify = true
-                )
-                val downloadProgress: (Long, Long) -> Unit = { read, total ->
-                    val frac = if (total > 0L) (read.toFloat() / total).coerceIn(0f, 1f) * 0.5f else null
-                    updateProgress(_state.value.copy(currentItemProgress = frac))
-                }
-                if (exportTarget != null) {
-                    sourceProvider.exportGoogleDocToOffice(
-                        accountId = sourceAccountId,
-                        fileId = item.id,
-                        targetMimeType = exportTarget.mimeType,
-                        destFile = tempFile,
-                        onProgress = downloadProgress
+                if (!isDirectLocalSource) {
+                    updateProgress(
+                        _state.value.copy(
+                            currentItemName = finalName,
+                            phaseLabel = context.appString(R.string.transfer_downloading),
+                            currentItemProgress = 0f
+                        ),
+                        forceNotify = true
                     )
-                } else {
-                    sourceProvider.downloadFile(
-                        accountId = sourceAccountId,
-                        fileId = item.id,
-                        destFile = tempFile,
-                        onProgress = downloadProgress
-                    )
+                    val downloadWeight = if (isLocalDest) 0.85f else 0.5f
+                    val downloadProgress: (Long, Long) -> Unit = { read, total ->
+                        val frac = if (total > 0L) (read.toFloat() / total).coerceIn(0f, 1f) * downloadWeight else null
+                        updateProgress(_state.value.copy(currentItemProgress = frac))
+                    }
+                    if (exportTarget != null) {
+                        sourceProvider.exportGoogleDocToOffice(
+                            accountId = sourceAccountId,
+                            fileId = item.id,
+                            targetMimeType = exportTarget.mimeType,
+                            destFile = tempFile,
+                            onProgress = downloadProgress
+                        )
+                    } else {
+                        sourceProvider.downloadFile(
+                            accountId = sourceAccountId,
+                            fileId = item.id,
+                            destFile = tempFile,
+                            onProgress = downloadProgress
+                        )
+                    }
                 }
 
                 coroutineContext.ensureActive()
+                val uploadBase = when {
+                    isDirectLocalSource -> 0f
+                    isLocalDest -> 0.85f
+                    else -> 0.5f
+                }
+                val uploadWeight = 1f - uploadBase
                 updateProgress(
                     _state.value.copy(
                         currentItemName = finalName,
-                        phaseLabel = context.appString(R.string.transfer_uploading),
-                        currentItemProgress = 0.5f
+                        phaseLabel = context.appString(
+                            if (isLocalDest) R.string.transfer_saving_local else R.string.transfer_uploading
+                        ),
+                        currentItemProgress = uploadBase
                     ),
                     forceNotify = true
                 )
                 val uploadProgress: (Long, Long) -> Unit = { written, total ->
-                    val frac = if (total > 0L) 0.5f + (written.toFloat() / total).coerceIn(0f, 1f) * 0.5f else null
+                    val frac = if (total > 0L) uploadBase + (written.toFloat() / total).coerceIn(0f, 1f) * uploadWeight else null
                     updateProgress(_state.value.copy(currentItemProgress = frac))
                 }
                 val uploaded = if (overwriteTargetId != null) {
@@ -746,6 +995,9 @@ class CloudTransferManager(
                 // Safe Cross-Cloud Move: trash source ONLY AFTER destination upload succeeds!
                 if (mode == ClipboardMode.MOVE) {
                     sourceProvider.moveToTrash(sourceAccountId, item.id)
+                    if (sourceProvider.type == CloudProviderType.ONEDRIVE) {
+                        oneDriveTrashStore?.recordTrashed(sourceAccountId, item)
+                    }
                     cleanupTrashedLocalState(sourceAccountId, item)
                 }
 
@@ -760,7 +1012,9 @@ class CloudTransferManager(
                 advanceCompleted(1)
                 return false
             } finally {
-                tempFile.delete()
+                if (!isDirectLocalSource) {
+                    tempFile.delete()
+                }
             }
         }
 
@@ -805,6 +1059,9 @@ class CloudTransferManager(
             if (folderNode.children.isEmpty()) {
                 if (mode == ClipboardMode.MOVE) {
                     sourceProvider.moveToTrash(sourceAccountId, item.id)
+                    if (sourceProvider.type == CloudProviderType.ONEDRIVE) {
+                        oneDriveTrashStore?.recordTrashed(sourceAccountId, item)
+                    }
                     cleanupTrashedLocalState(sourceAccountId, item)
                 }
                 stats.succeeded++
@@ -833,6 +1090,9 @@ class CloudTransferManager(
 
             if (mode == ClipboardMode.MOVE && allChildrenComplete) {
                 sourceProvider.moveToTrash(sourceAccountId, item.id)
+                if (sourceProvider.type == CloudProviderType.ONEDRIVE) {
+                    oneDriveTrashStore?.recordTrashed(sourceAccountId, item)
+                }
                 cleanupTrashedLocalState(sourceAccountId, item)
             }
             return allChildrenComplete
@@ -893,7 +1153,7 @@ class CloudTransferManager(
         destBreadcrumbs: List<Breadcrumb>
     ) {
         if (original.isFolder) {
-            settingsRepository.movePinnedFolder(accountId, original.id, moved.name, destBreadcrumbs)
+            settingsRepository.movePinnedFolder(accountId, original.id, moved.name, destBreadcrumbs, moved.id)
         } else {
             val key = TrackedFileEntity.keyOf(accountId, original.id)
             val tracked = trackedFileDao.getByKey(key)
@@ -939,6 +1199,7 @@ class CloudTransferManager(
             TransferOperation.MOVE -> context.appString(R.string.transfer_moving_title, newState.completedItems, newState.totalItems)
             TransferOperation.COPY -> context.appString(R.string.transfer_copying_title, newState.completedItems, newState.totalItems)
             TransferOperation.DELETE -> context.appString(R.string.transfer_deleting_title, newState.completedItems, newState.totalItems)
+            TransferOperation.UPLOAD -> context.appString(R.string.transfer_uploading_title, newState.completedItems, newState.totalItems)
             null -> context.appString(R.string.transfer_in_progress)
         }
         val overallPercent = if (newState.totalItems > 0) {

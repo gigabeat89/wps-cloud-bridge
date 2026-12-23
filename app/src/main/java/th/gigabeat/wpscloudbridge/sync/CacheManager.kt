@@ -96,6 +96,37 @@ class CacheManager(
         return deletedKeys.size
     }
 
+    data class OfflineClearResult(
+        val removedCount: Int,
+        val skippedUnsyncedCount: Int,
+        val freedBytes: Long,
+        val removedKeys: List<String> = emptyList()
+    )
+
+    sealed class SingleFileCacheClearResult {
+        data class Cleared(val freedBytes: Long, val localKey: String) : SingleFileCacheClearResult()
+        data class NeedsForceConfirmation(val fileName: String) : SingleFileCacheClearResult()
+        data object NotCached : SingleFileCacheClearResult()
+    }
+
+    suspend fun clearFileCache(localKey: String, force: Boolean = false): SingleFileCacheClearResult {
+        val entity = trackedFileDao.getByKey(localKey) ?: return SingleFileCacheClearResult.NotCached
+        val f = File(entity.localPath)
+        val exists = f.exists() && f.isFile
+        val isEffectivelySynced = entity.syncStatus == SyncStatus.SYNCED && (
+            !exists ||
+                entity.lastSyncedSha256.isBlank() ||
+                FileUtils.sha256(f) == entity.lastSyncedSha256
+            )
+        if (!force && !isEffectivelySynced) {
+            return SingleFileCacheClearResult.NeedsForceConfirmation(entity.fileName)
+        }
+        val size = if (exists) f.length() else 0L
+        deleteFileAndEmptyParents(f)
+        trackedFileDao.deleteByKey(entity.localKey)
+        return SingleFileCacheClearResult.Cleared(freedBytes = size, localKey = entity.localKey)
+    }
+
     suspend fun clearEvictableCache(): Int {
         val allTracked = trackedFileDao.getAll()
         var removed = 0
@@ -107,6 +138,74 @@ class CacheManager(
             }
         }
         return removed
+    }
+
+    /**
+     * Removes ONLY pinned offline files that are safely synced (status == SYNCED and no
+     * unuploaded local file modifications). Unsynced offline files and unpinned cache entries
+     * are preserved.
+     */
+    suspend fun clearSyncedOfflineFiles(): OfflineClearResult {
+        val pinned = trackedFileDao.getAll().filter { it.isPinned }
+        var removed = 0
+        var skippedUnsynced = 0
+        var freedBytes = 0L
+        val removedKeys = mutableListOf<String>()
+
+        for (entity in pinned) {
+            val f = File(entity.localPath)
+            val exists = f.exists() && f.isFile
+            val isEffectivelySynced = entity.syncStatus == SyncStatus.SYNCED && (
+                !exists ||
+                    entity.lastSyncedSha256.isBlank() ||
+                    FileUtils.sha256(f) == entity.lastSyncedSha256
+                )
+            if (isEffectivelySynced) {
+                val size = if (exists) f.length() else 0L
+                deleteFileAndEmptyParents(f)
+                trackedFileDao.deleteByKey(entity.localKey)
+                removed++
+                freedBytes += size
+                removedKeys.add(entity.localKey)
+            } else {
+                skippedUnsynced++
+            }
+        }
+
+        return OfflineClearResult(
+            removedCount = removed,
+            skippedUnsyncedCount = skippedUnsynced,
+            freedBytes = freedBytes,
+            removedKeys = removedKeys
+        )
+    }
+
+    /**
+     * Full clear of ALL pinned offline files, including files with unsynced local changes,
+     * pending uploads, conflicts, or errors. Unpinned cache entries are preserved.
+     */
+    suspend fun clearAllOfflineFiles(): OfflineClearResult {
+        val pinned = trackedFileDao.getAll().filter { it.isPinned }
+        var removed = 0
+        var freedBytes = 0L
+        val removedKeys = mutableListOf<String>()
+
+        for (entity in pinned) {
+            val f = File(entity.localPath)
+            val size = if (f.exists() && f.isFile) f.length() else 0L
+            deleteFileAndEmptyParents(f)
+            trackedFileDao.deleteByKey(entity.localKey)
+            removed++
+            freedBytes += size
+            removedKeys.add(entity.localKey)
+        }
+
+        return OfflineClearResult(
+            removedCount = removed,
+            skippedUnsyncedCount = 0,
+            freedBytes = freedBytes,
+            removedKeys = removedKeys
+        )
     }
 
     fun deleteFileAndEmptyParents(file: File) {

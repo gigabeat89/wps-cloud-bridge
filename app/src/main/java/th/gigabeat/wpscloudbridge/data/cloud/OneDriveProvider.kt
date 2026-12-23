@@ -32,7 +32,8 @@ class OneDriveProvider(
     private val httpClient: OkHttpClient,
     private val accessTokenProvider: suspend (accountId: String) -> String,
     private val baseUrl: String = "https://graph.microsoft.com/v1.0",
-    private val json: Json = Json { ignoreUnknownKeys = true }
+    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val trashStore: OneDriveTrashStore? = null
 ) : CloudProvider {
 
     override val type: CloudProviderType = CloudProviderType.ONEDRIVE
@@ -66,12 +67,19 @@ class OneDriveProvider(
     override suspend fun listChildren(accountId: String, folderId: String?): List<CloudItem> =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
-            val initialUrl = if (folderId.isNullOrBlank()) {
+            val ref = folderId?.takeIf { it.isNotBlank() }?.let { parseItemRef(it) }
+            val initialUrl = if (ref == null) {
                 "$normalizedBaseUrl/me/drive/root/children"
             } else {
-                "$normalizedBaseUrl/me/drive/items/${encodePathSegment(folderId)}/children"
+                "${itemBaseUrl(ref)}/children"
             }
-            fetchPagedItems(initialUrl, token)
+            fetchPagedItems(initialUrl, token, forcedRemoteDriveId = ref?.driveId)
+        }
+
+    override suspend fun listSharedWithMe(accountId: String): List<CloudItem> =
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            fetchPagedItems("$normalizedBaseUrl/me/drive/sharedWithMe", token, sharedWithMe = true)
         }
 
     override suspend fun searchFiles(accountId: String, query: String): List<CloudItem> =
@@ -86,11 +94,9 @@ class OneDriveProvider(
     override suspend fun getMetadata(accountId: String, fileId: String): CloudItem =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
-            val dto = executeJsonGet<GraphDriveItemDto>(
-                "$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}",
-                token
-            )
-            dto.toCloudItem()
+            val ref = parseItemRef(fileId)
+            val dto = executeJsonGet<GraphDriveItemDto>(itemBaseUrl(ref), token)
+            dto.toCloudItem(forcedRemoteDriveId = ref.driveId)
         }
 
     override suspend fun downloadFile(
@@ -100,6 +106,8 @@ class OneDriveProvider(
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
+        val ref = parseItemRef(fileId)
+        val itemUrl = itemBaseUrl(ref)
         val parentDir = destFile.parentFile
         if (parentDir != null && !parentDir.exists()) {
             parentDir.mkdirs()
@@ -107,7 +115,7 @@ class OneDriveProvider(
 
         val tempFile = File(parentDir, "${destFile.name}.download.tmp")
         val request = Request.Builder()
-            .url("$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}/content")
+            .url("$itemUrl/content")
             .header("Authorization", "Bearer $token")
             .get()
             .build()
@@ -154,11 +162,8 @@ class OneDriveProvider(
             throw e
         }
 
-        val dto = executeJsonGet<GraphDriveItemDto>(
-            "$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}",
-            token
-        )
-        dto.toCloudItem()
+        val dto = executeJsonGet<GraphDriveItemDto>(itemUrl, token)
+        dto.toCloudItem(forcedRemoteDriveId = ref.driveId)
     }
 
     override suspend fun uploadUpdate(
@@ -169,12 +174,13 @@ class OneDriveProvider(
     ): UploadResult = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
         val fileLength = sourceFile.length()
-        val encodedId = encodePathSegment(item.remoteFileId)
+        val ref = parseItemRef(item.remoteFileId)
+        val itemUrl = itemBaseUrl(ref)
 
         if (fileLength <= SIMPLE_UPLOAD_MAX_BYTES) {
             val mediaType = item.mimeType.ifBlank { DEFAULT_MIME_TYPE }.toMediaType()
             val requestBuilder = Request.Builder()
-                .url("$normalizedBaseUrl/me/drive/items/$encodedId/content")
+                .url("$itemUrl/content")
                 .header("Authorization", "Bearer $token")
                 .put(sourceFile.asRequestBody(mediaType))
 
@@ -188,9 +194,9 @@ class OneDriveProvider(
                         response.code == 412 -> {
                             val remote = runCatching {
                                 executeJsonGet<GraphDriveItemDto>(
-                                    "$normalizedBaseUrl/me/drive/items/$encodedId",
+                                    itemUrl,
                                     token
-                                ).toCloudItem()
+                                ).toCloudItem(forcedRemoteDriveId = ref.driveId)
                             }.getOrElse {
                                 item.toFallbackCloudItem()
                             }
@@ -205,7 +211,7 @@ class OneDriveProvider(
                         response.isSuccessful -> {
                             val bodyText = response.body?.string().orEmpty()
                             val dto = json.decodeFromString<GraphDriveItemDto>(bodyText)
-                            UploadResult.Success(dto.toCloudItem())
+                            UploadResult.Success(dto.toCloudItem(forcedRemoteDriveId = ref.driveId))
                         }
                         else -> {
                             val err = response.body?.string().orEmpty()
@@ -222,9 +228,9 @@ class OneDriveProvider(
         if (!forceOverwrite && !item.remoteEtag.isNullOrBlank()) {
             val remote = try {
                 executeJsonGet<GraphDriveItemDto>(
-                    "$normalizedBaseUrl/me/drive/items/$encodedId",
+                    itemUrl,
                     token
-                ).toCloudItem()
+                ).toCloudItem(forcedRemoteDriveId = ref.driveId)
             } catch (e: IOException) {
                 return@withContext UploadResult.RetryableError(e)
             }
@@ -233,8 +239,8 @@ class OneDriveProvider(
             }
         }
 
-        val sessionUrl = "$normalizedBaseUrl/me/drive/items/$encodedId/createUploadSession"
-        uploadViaSession(sessionUrl, token, sourceFile)
+        val sessionUrl = "$itemUrl/createUploadSession"
+        uploadViaSession(sessionUrl, token, sourceFile, forcedRemoteDriveId = ref.driveId)
     }
 
     override suspend fun uploadNewFile(
@@ -247,10 +253,11 @@ class OneDriveProvider(
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
         val encodedName = encodePathSegment(fileName)
-        val itemPathPrefix = if (parentFolderId.isNullOrBlank()) {
+        val parentRef = parentFolderId?.takeIf { it.isNotBlank() }?.let { parseItemRef(it) }
+        val itemPathPrefix = if (parentRef == null) {
             "$normalizedBaseUrl/me/drive/root:/$encodedName:"
         } else {
-            "$normalizedBaseUrl/me/drive/items/${encodePathSegment(parentFolderId)}:/$encodedName:"
+            "${itemBaseUrl(parentRef)}:/$encodedName:"
         }
 
         if (sourceFile.length() <= SIMPLE_UPLOAD_MAX_BYTES) {
@@ -266,11 +273,12 @@ class OneDriveProvider(
                 if (!response.isSuccessful) {
                     throw IOException("OneDrive uploadNewFile failed (HTTP ${response.code}): $bodyText")
                 }
-                return@withContext json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+                return@withContext json.decodeFromString<GraphDriveItemDto>(bodyText)
+                    .toCloudItem(forcedRemoteDriveId = parentRef?.driveId)
             }
         }
 
-        when (val result = uploadViaSession("$itemPathPrefix/createUploadSession", token, sourceFile, onProgress)) {
+        when (val result = uploadViaSession("$itemPathPrefix/createUploadSession", token, sourceFile, onProgress, forcedRemoteDriveId = parentRef?.driveId)) {
             is UploadResult.Success -> result.updatedItem
             is UploadResult.Conflict -> throw IOException("Upload conflict for new file: ${result.remoteItem.name}")
             is UploadResult.RetryableError -> throw result.cause
@@ -285,11 +293,12 @@ class OneDriveProvider(
         onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
-        val encodedId = encodePathSegment(fileId)
+        val ref = parseItemRef(fileId)
+        val itemUrl = itemBaseUrl(ref)
         if (sourceFile.length() <= SIMPLE_UPLOAD_MAX_BYTES) {
             val mediaType = mimeType.ifBlank { DEFAULT_MIME_TYPE }.toMediaType()
             val request = Request.Builder()
-                .url("$normalizedBaseUrl/me/drive/items/$encodedId/content")
+                .url("$itemUrl/content")
                 .header("Authorization", "Bearer $token")
                 .put(sourceFile.asProgressRequestBody(mediaType, onProgress))
                 .build()
@@ -298,14 +307,16 @@ class OneDriveProvider(
                 if (!response.isSuccessful) {
                     throw IOException("OneDrive replaceFileContent failed (HTTP ${response.code}): $bodyText")
                 }
-                return@withContext json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+                return@withContext json.decodeFromString<GraphDriveItemDto>(bodyText)
+                    .toCloudItem(forcedRemoteDriveId = ref.driveId)
             }
         }
         when (val result = uploadViaSession(
-            "$normalizedBaseUrl/me/drive/items/$encodedId/createUploadSession",
+            "$itemUrl/createUploadSession",
             token,
             sourceFile,
-            onProgress
+            onProgress,
+            forcedRemoteDriveId = ref.driveId
         )) {
             is UploadResult.Success -> result.updatedItem
             is UploadResult.Conflict -> throw IOException("Upload conflict replacing file: ${result.remoteItem.name}")
@@ -319,10 +330,11 @@ class OneDriveProvider(
         folderName: String
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
-        val url = if (parentFolderId.isNullOrBlank()) {
+        val parentRef = parentFolderId?.takeIf { it.isNotBlank() }?.let { parseItemRef(it) }
+        val url = if (parentRef == null) {
             "$normalizedBaseUrl/me/drive/root/children"
         } else {
-            "$normalizedBaseUrl/me/drive/items/${encodePathSegment(parentFolderId)}/children"
+            "${itemBaseUrl(parentRef)}/children"
         }
         val payload = requestJson.encodeToString(GraphCreateFolderRequest(name = folderName))
         val request = Request.Builder()
@@ -336,7 +348,8 @@ class OneDriveProvider(
             if (!response.isSuccessful) {
                 throw IOException("OneDrive createFolder failed (HTTP ${response.code}): $bodyText")
             }
-            json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+            json.decodeFromString<GraphDriveItemDto>(bodyText)
+                .toCloudItem(forcedRemoteDriveId = parentRef?.driveId)
         }
     }
 
@@ -346,9 +359,10 @@ class OneDriveProvider(
         newName: String
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
+        val ref = parseItemRef(fileId)
         val payload = requestJson.encodeToString(GraphRenameRequest(name = newName))
         val request = Request.Builder()
-            .url("$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}")
+            .url(itemBaseUrl(ref))
             .header("Authorization", "Bearer $token")
             .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
@@ -358,7 +372,8 @@ class OneDriveProvider(
             if (!response.isSuccessful) {
                 throw IOException("OneDrive renameItem failed (HTTP ${response.code}): $bodyText")
             }
-            json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+            json.decodeFromString<GraphDriveItemDto>(bodyText)
+                .toCloudItem(forcedRemoteDriveId = ref.driveId)
         }
     }
 
@@ -370,15 +385,21 @@ class OneDriveProvider(
         newName: String?
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
-        val destParentId = resolveTargetParentId(accountId, targetParentId, token)
+        val ref = parseItemRef(fileId)
+        val destRef = targetParentId?.takeIf { it.isNotBlank() }?.let { parseItemRef(it) }
+        val parentReference = if (destRef?.driveId != null) {
+            GraphParentReferenceDto(id = destRef.itemId, driveId = destRef.driveId)
+        } else {
+            GraphParentReferenceDto(id = resolveTargetParentId(accountId, destRef?.itemId, token))
+        }
         val payload = requestJson.encodeToString(
             GraphMoveRequest(
-                parentReference = GraphParentReferenceDto(id = destParentId),
+                parentReference = parentReference,
                 name = newName?.takeIf { it.isNotBlank() }
             )
         )
         val request = Request.Builder()
-            .url("$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}")
+            .url(itemBaseUrl(ref))
             .header("Authorization", "Bearer $token")
             .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
@@ -388,7 +409,8 @@ class OneDriveProvider(
             if (!response.isSuccessful) {
                 throw IOException("OneDrive moveItem failed (HTTP ${response.code}): $bodyText")
             }
-            json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+            json.decodeFromString<GraphDriveItemDto>(bodyText)
+                .toCloudItem(forcedRemoteDriveId = destRef?.driveId ?: ref.driveId)
         }
     }
 
@@ -399,15 +421,22 @@ class OneDriveProvider(
         newName: String?
     ): CloudItem = withContext(Dispatchers.IO) {
         val token = accessTokenProvider(accountId)
-        val destParentId = resolveTargetParentId(accountId, targetParentId, token)
+        val ref = parseItemRef(fileId)
+        val destRef = targetParentId?.takeIf { it.isNotBlank() }?.let { parseItemRef(it) }
+        val destParentId = destRef?.itemId ?: resolveTargetParentId(accountId, null, token)
+        val parentReference = if (destRef?.driveId != null) {
+            GraphParentReferenceDto(id = destParentId, driveId = destRef.driveId)
+        } else {
+            GraphParentReferenceDto(id = destParentId)
+        }
         val payload = requestJson.encodeToString(
             GraphCopyRequest(
-                parentReference = GraphParentReferenceDto(id = destParentId),
+                parentReference = parentReference,
                 name = newName?.takeIf { it.isNotBlank() }
             )
         )
         val request = Request.Builder()
-            .url("$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}/copy")
+            .url("${itemBaseUrl(ref)}/copy")
             .header("Authorization", "Bearer $token")
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
@@ -422,7 +451,8 @@ class OneDriveProvider(
                         ?: throw IOException("OneDrive copy accepted without monitor Location header")
                 }
                 response.isSuccessful && bodyText.isNotBlank() -> {
-                    immediateItem = json.decodeFromString<GraphDriveItemDto>(bodyText).toCloudItem()
+                    immediateItem = json.decodeFromString<GraphDriveItemDto>(bodyText)
+                        .toCloudItem(forcedRemoteDriveId = destRef?.driveId)
                 }
                 else -> {
                     throw IOException("OneDrive copyFile failed (HTTP ${response.code}): $bodyText")
@@ -446,15 +476,18 @@ class OneDriveProvider(
             when (monitor.status.lowercase(Locale.ROOT)) {
                 "completed" -> {
                     val createdId = monitor.resourceId?.takeIf { it.isNotBlank() }
-                    return@withContext if (createdId != null) {
-                        getMetadata(accountId, createdId)
+                    val lookupId = if (createdId != null && destRef?.driveId != null) {
+                        encodeRemoteItemId(destRef.driveId, createdId)
+                    } else createdId
+                    return@withContext if (lookupId != null) {
+                        getMetadata(accountId, lookupId)
                     } else {
                         CloudItem(
                             id = "",
                             name = newName.orEmpty(),
                             mimeType = DEFAULT_MIME_TYPE,
                             isFolder = false,
-                            parentId = destParentId
+                            parentId = targetParentId ?: destParentId
                         )
                     }
                 }
@@ -482,7 +515,7 @@ class OneDriveProvider(
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
             val request = Request.Builder()
-                .url("$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}")
+                .url(itemBaseUrl(parseItemRef(fileId)))
                 .header("Authorization", "Bearer $token")
                 .delete()
                 .build()
@@ -496,12 +529,66 @@ class OneDriveProvider(
         }
     }
 
+    override suspend fun listTrash(accountId: String): List<CloudItem> =
+        withContext(Dispatchers.IO) {
+            trashStore?.listTrashed(accountId).orEmpty()
+        }
+
+    override suspend fun restoreFromTrash(accountId: String, fileId: String): CloudItem =
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            val ref = parseItemRef(fileId)
+            val request = Request.Builder()
+                .url("${itemBaseUrl(ref)}/restore")
+                .header("Authorization", "Bearer $token")
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            val restored = httpClient.newCall(request).execute().use { response ->
+                val bodyText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    if (response.code == 404) {
+                        trashStore?.removeEntry(accountId, fileId)
+                    }
+                    throw IOException("OneDrive restore failed (HTTP ${response.code}): $bodyText")
+                }
+                json.decodeFromString<GraphDriveItemDto>(bodyText)
+                    .toCloudItem(forcedRemoteDriveId = ref.driveId)
+            }
+            trashStore?.removeEntry(accountId, fileId)
+            restored
+        }
+
+    override suspend fun deletePermanently(accountId: String, fileId: String) {
+        withContext(Dispatchers.IO) {
+            val token = accessTokenProvider(accountId)
+            val ref = parseItemRef(fileId)
+            val request = Request.Builder()
+                .url("${itemBaseUrl(ref)}/permanentDelete")
+                .header("Authorization", "Bearer $token")
+                .post("".toRequestBody(null))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                when {
+                    response.code == 204 || response.code == 200 || response.code == 404 -> {
+                        trashStore?.removeEntry(accountId, fileId)
+                    }
+                    else -> {
+                        val err = response.body?.string().orEmpty()
+                        throw IOException("OneDrive permanentDelete failed (HTTP ${response.code}): $err")
+                    }
+                }
+            }
+        }
+    }
+
     override suspend fun createShareLink(accountId: String, fileId: String): String =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
             val payload = requestJson.encodeToString(GraphCreateLinkRequest(type = "view", scope = "anonymous"))
             val request = Request.Builder()
-                .url("$normalizedBaseUrl/me/drive/items/${encodePathSegment(fileId)}/createLink")
+                .url("${itemBaseUrl(parseItemRef(fileId))}/createLink")
                 .header("Authorization", "Bearer $token")
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
@@ -521,7 +608,8 @@ class OneDriveProvider(
         createSessionUrl: String,
         token: String,
         sourceFile: File,
-        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit = { _, _ -> }
+        onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        forcedRemoteDriveId: String? = null
     ): UploadResult {
         val uploadUrl = try {
             val sessionBody = requestJson.encodeToString(GraphCreateUploadSessionRequest())
@@ -594,7 +682,7 @@ class OneDriveProvider(
 
                 val item = finalItem
                     ?: throw IOException("OneDrive resumable upload finished without returning DriveItem metadata")
-                UploadResult.Success(item.toCloudItem())
+                UploadResult.Success(item.toCloudItem(forcedRemoteDriveId = forcedRemoteDriveId))
             }
         } catch (e: IOException) {
             UploadResult.RetryableError(e)
@@ -611,14 +699,23 @@ class OneDriveProvider(
         return totalRead
     }
 
-    private fun fetchPagedItems(initialUrl: String, token: String): List<CloudItem> {
+    private fun fetchPagedItems(
+        initialUrl: String,
+        token: String,
+        forcedRemoteDriveId: String? = null,
+        sharedWithMe: Boolean = false
+    ): List<CloudItem> {
         val items = mutableListOf<CloudItem>()
         val visited = mutableSetOf<String>()
         var nextUrl: String? = initialUrl
 
         while (!nextUrl.isNullOrBlank() && visited.add(nextUrl)) {
             val page = executeJsonGet<GraphDriveItemListDto>(nextUrl, token)
-            items.addAll(page.value.map { it.toCloudItem() })
+            items.addAll(
+                page.value.map {
+                    it.toCloudItem(forcedRemoteDriveId = forcedRemoteDriveId, sharedWithMe = sharedWithMe)
+                }
+            )
             nextUrl = page.nextLink
         }
 
@@ -643,27 +740,93 @@ class OneDriveProvider(
         }
     }
 
-    private fun GraphDriveItemDto.toCloudItem(): CloudItem {
-        val isFolderItem = folder != null
+    private fun GraphDriveItemDto.toCloudItem(
+        forcedRemoteDriveId: String? = null,
+        sharedWithMe: Boolean = false
+    ): CloudItem {
+        val remote = remoteItem
+        val remoteDriveId = remote?.parentReference?.driveId?.takeIf { it.isNotBlank() }
+            ?: forcedRemoteDriveId?.takeIf { it.isNotBlank() }
+        val rawId = remote?.id?.takeIf { it.isNotBlank() } ?: id
+        val effectiveId = if (remoteDriveId != null) encodeRemoteItemId(remoteDriveId, rawId) else rawId
+        val effectiveName = remote?.name?.takeIf { it.isNotBlank() } ?: name
+        val effectiveFolder = remote?.folder ?: folder
+        val effectiveFile = remote?.file ?: file
+        val isFolderItem = effectiveFolder != null
         val resolvedMimeType = if (isFolderItem) {
             FOLDER_MIME_TYPE
         } else {
-            file?.mimeType?.takeIf { it.isNotBlank() } ?: DEFAULT_MIME_TYPE
+            effectiveFile?.mimeType?.takeIf { it.isNotBlank() } ?: DEFAULT_MIME_TYPE
         }
+        val effectiveParentRef = remote?.parentReference ?: parentReference
+        val effectiveParentId = effectiveParentRef?.id?.takeIf { it.isNotBlank() }?.let { pid ->
+            if (remoteDriveId != null) encodeRemoteItemId(remoteDriveId, pid) else pid
+        }
+        val effectiveSize = if (remote != null && remote.size > 0L) remote.size else size
+        val effectiveCreated = remote?.createdDateTime ?: createdDateTime
+        val effectiveModified = remote?.lastModifiedDateTime ?: lastModifiedDateTime
+        val effectiveEtag = remote?.eTag ?: eTag
+        val effectiveWebUrl = remote?.webUrl ?: webUrl
+        val ownerIdentity = formatGraphIdentity(remote?.shared?.owner ?: shared?.owner)
+        val createdByIdentity = formatGraphIdentity(remote?.createdBy ?: createdBy)
+        val lastModifiedByIdentity = formatGraphIdentity(remote?.lastModifiedBy ?: lastModifiedBy)
+        val sharedByLabel = if (sharedWithMe || remote != null) ownerIdentity else null
+        val hashes = effectiveFile?.hashes
         return CloudItem(
-            id = id,
-            name = name,
+            id = effectiveId,
+            name = effectiveName,
             mimeType = resolvedMimeType,
             isFolder = isFolderItem,
-            sizeBytes = size,
-            modifiedTimeMillis = parseIsoTimestamp(lastModifiedDateTime),
-            parentId = parentReference?.id,
-            pathDisplay = buildPathDisplay(parentReference?.path, name),
-            eTag = eTag,
-            webViewLink = webUrl,
-            isTrashed = deleted != null
+            sizeBytes = effectiveSize,
+            modifiedTimeMillis = parseIsoTimestamp(effectiveModified),
+            createdTimeMillis = parseIsoTimestamp(effectiveCreated),
+            parentId = effectiveParentId,
+            pathDisplay = buildPathDisplay(effectiveParentRef?.path, effectiveName),
+            eTag = effectiveEtag,
+            sha256Checksum = hashes?.sha256Hash?.takeIf { it.isNotBlank() },
+            sha1Checksum = hashes?.sha1Hash?.takeIf { it.isNotBlank() },
+            quickXorHash = hashes?.quickXorHash?.takeIf { it.isNotBlank() },
+            webViewLink = effectiveWebUrl,
+            isTrashed = deleted != null,
+            sharedBy = sharedByLabel,
+            isSharedWithMe = sharedWithMe || remote != null,
+            owner = ownerIdentity,
+            createdBy = createdByIdentity,
+            lastModifiedBy = lastModifiedByIdentity,
+            childCount = effectiveFolder?.childCount
         )
     }
+
+    private fun formatGraphIdentity(identitySet: GraphIdentitySetDto?): String? {
+        val user = identitySet?.user ?: return null
+        val name = user.displayName?.takeIf { it.isNotBlank() }
+        val email = user.email?.takeIf { it.isNotBlank() }
+        return when {
+            name != null && email != null && !name.equals(email, ignoreCase = true) -> "$name ($email)"
+            name != null -> name
+            email != null -> email
+            else -> null
+        }
+    }
+
+    internal data class OneDriveItemRef(val driveId: String?, val itemId: String)
+
+    internal fun parseItemRef(rawId: String): OneDriveItemRef {
+        if (!rawId.startsWith(REMOTE_ITEM_PREFIX)) return OneDriveItemRef(null, rawId)
+        val remainder = rawId.removePrefix(REMOTE_ITEM_PREFIX)
+        val sep = remainder.indexOf(REMOTE_ITEM_SEP)
+        if (sep <= 0 || sep >= remainder.lastIndex) return OneDriveItemRef(null, rawId)
+        val driveId = remainder.substring(0, sep)
+        val itemId = remainder.substring(sep + 1)
+        return OneDriveItemRef(driveId = driveId, itemId = itemId)
+    }
+
+    private fun itemBaseUrl(ref: OneDriveItemRef): String =
+        if (ref.driveId != null) {
+            "$normalizedBaseUrl/drives/${encodePathSegment(ref.driveId)}/items/${encodePathSegment(ref.itemId)}"
+        } else {
+            "$normalizedBaseUrl/me/drive/items/${encodePathSegment(ref.itemId)}"
+        }
 
     private fun TrackedFileEntity.toFallbackCloudItem(): CloudItem = CloudItem(
         id = remoteFileId,
@@ -695,6 +858,8 @@ class OneDriveProvider(
     companion object {
         const val SIMPLE_UPLOAD_MAX_BYTES: Long = 4L * 1024L * 1024L
         const val UPLOAD_CHUNK_SIZE_BYTES: Int = 327680 * 10 // 3,276,800 bytes (multiple of 320 KiB)
+        private const val REMOTE_ITEM_PREFIX = "~od~"
+        private const val REMOTE_ITEM_SEP = "~"
         private const val COPY_MONITOR_MAX_ATTEMPTS: Int = 180
         private const val COPY_MONITOR_POLL_MS: Long = 500L
         private const val DOWNLOAD_BUFFER_SIZE: Int = 8 * 1024
@@ -702,5 +867,8 @@ class OneDriveProvider(
         private const val DEFAULT_MIME_TYPE = "application/octet-stream"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM_MEDIA_TYPE = DEFAULT_MIME_TYPE.toMediaType()
+
+        internal fun encodeRemoteItemId(driveId: String, itemId: String): String =
+            "$REMOTE_ITEM_PREFIX$driveId$REMOTE_ITEM_SEP$itemId"
     }
 }

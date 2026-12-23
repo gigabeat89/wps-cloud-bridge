@@ -63,8 +63,8 @@ class FloatingPillView(
             gravity = Gravity.CENTER
             minimumWidth = dp(31)
             minimumHeight = dp(48)
-            edgeIcon.setImageResource(R.drawable.ic_launcher_foreground)
-            addView(edgeIcon, LinearLayout.LayoutParams(dp(19), dp(19)))
+            edgeIcon.setImageResource(R.drawable.ic_cloud_sync_badge)
+            addView(edgeIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
             addView(edgeDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply {
                 topMargin = dp(5)
             })
@@ -81,7 +81,7 @@ class FloatingPillView(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(46)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            addView(ImageView(context).apply { setImageResource(R.drawable.ic_launcher_foreground) }, dp(24), dp(24))
+            addView(ImageView(context).apply { setImageResource(R.drawable.ic_cloud_sync_badge) }, dp(22), dp(22))
             label.apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setTypeface(typeface, Typeface.BOLD)

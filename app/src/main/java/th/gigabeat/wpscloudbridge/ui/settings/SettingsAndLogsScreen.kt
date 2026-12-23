@@ -3,7 +3,7 @@ package th.gigabeat.wpscloudbridge.ui.settings
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -42,6 +42,7 @@ fun SettingsAndLogsScreen(
     onCacheMaxAgeDaysChange: (Int) -> Unit,
     onCacheMaxSizeMbChange: (Int) -> Unit,
     onClearCacheNow: () -> Unit,
+    onClearAllOfflineFiles: () -> Unit,
     onRetryUpload: (TrackedFileEntity) -> Unit,
     onSaveCustomOAuthClientIds: (String, String) -> Unit,
     onResetCustomOAuthClientIds: () -> Unit,
@@ -52,7 +53,9 @@ fun SettingsAndLogsScreen(
     val prefs = state.settings
     var delay by remember(prefs.debounceMillis) { mutableFloatStateOf(prefs.debounceMillis / 1000f) }
     var clear by rememberSaveable { mutableStateOf(false) }
+    var clearOfflineFull by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
+    var historyExpanded by rememberSaveable { mutableStateOf(false) }
     val logs = state.logs
     val left: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -74,15 +77,64 @@ fun SettingsAndLogsScreen(
                 Text(stringResource(R.string.save_hint), style = t.bodySmall, color = c.onSurfaceVariant)
             }
             Group(stringResource(R.string.local_storage), Icons.Outlined.Storage) {
-                Text(stringResource(R.string.cache_age), style = t.titleSmall)
-                Segments(listOf(3, 7, 14, 30), prefs.cacheMaxAgeDays, onCacheMaxAgeDaysChange,
-                    Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 17.dp)) { Text(stringResource(R.string.days, it), style = t.bodySmall) }
-                Text(stringResource(R.string.cache_size), style = t.titleSmall)
-                Segments(listOf(250, 500, 1024, 2048), prefs.cacheMaxSizeMb, onCacheMaxSizeMbChange,
-                    Modifier.fillMaxWidth().padding(vertical = 10.dp)) { Text("$it", style = t.bodySmall) }
+                val ageOptions = listOf(1, 3, 7, 14, 30, 60, 90)
+                val sizeOptions = listOf(100, 250, 500, 1024, 2048, 5000)
+                SettingDropdownRow(
+                    title = stringResource(R.string.cache_age),
+                    options = ageOptions,
+                    selected = prefs.cacheMaxAgeDays,
+                    onSelect = onCacheMaxAgeDaysChange,
+                    label = { days ->
+                        if (days == 1) stringResource(R.string.day_one)
+                        else stringResource(R.string.days, days)
+                    }
+                )
+                Spacer(Modifier.height(12.dp))
+                SettingDropdownRow(
+                    title = stringResource(R.string.cache_size),
+                    options = sizeOptions,
+                    selected = prefs.cacheMaxSizeMb,
+                    onSelect = onCacheMaxSizeMbChange,
+                    label = { mb -> formatCacheSizeOption(mb) }
+                )
+                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.cache_used, FileUtils.formatBytes(state.cacheSizeBytes)), Modifier.weight(1f), color = c.onSurfaceVariant, style = t.bodySmall)
                     TextButton({ clear = true }) { Text(stringResource(R.string.clear_cache)) }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.offline), style = t.titleSmall)
+                        val offlineSummary = when {
+                            state.offlineCount == 0 -> stringResource(R.string.settings_offline_empty)
+                            state.offlineUnsyncedCount > 0 -> stringResource(
+                                R.string.settings_offline_summary_unsynced,
+                                state.offlineCount,
+                                FileUtils.formatBytes(state.offlineSizeBytes),
+                                state.offlineUnsyncedCount
+                            )
+                            else -> stringResource(
+                                R.string.settings_offline_summary,
+                                state.offlineCount,
+                                FileUtils.formatBytes(state.offlineSizeBytes)
+                            )
+                        }
+                        Text(
+                            offlineSummary,
+                            color = if (state.offlineUnsyncedCount > 0) warningColor else c.onSurfaceVariant,
+                            style = t.bodySmall
+                        )
+                    }
+                    TextButton(
+                        onClick = { clearOfflineFull = true },
+                        enabled = state.offlineCount > 0
+                    ) {
+                        Text(
+                            stringResource(R.string.clear_offline_full),
+                            color = if (state.offlineCount > 0) c.error else c.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                    }
                 }
             }
         }
@@ -144,48 +196,98 @@ fun SettingsAndLogsScreen(
                                 Text(stringResource(R.string.advanced_oauth), Modifier.weight(1f), style = t.titleMedium)
                                 if (wide) Text(if (state.oauthConfig?.isGoogleCustom == true || state.oauthConfig?.isOneDriveCustom == true)
                                     stringResource(R.string.custom) else stringResource(R.string.default_value), style = t.bodySmall, color = c.onSurfaceVariant)
-                                Icon(if (advanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                                Icon(if (advanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    stringResource(if (advanced) R.string.collapse_section else R.string.expand_section))
                             }
                             if (advanced) state.oauthConfig?.let {
                                 OAuthOptions(it, onSaveCustomOAuthClientIds, onResetCustomOAuthClientIds, onCopyText)
                             }
                         }
                     }
+                    Spacer(Modifier.height(18.dp))
                 }
                 item {
-                    Text(stringResource(R.string.sync_history), Modifier.padding(top = 26.dp, bottom = 12.dp), style = t.headlineSmall)
-                    if (logs.isEmpty()) Text(stringResource(R.string.empty_history), color = c.onSurfaceVariant)
-                }
-                items(logs, key = { it.id }) { log ->
-                    Row(Modifier.fillMaxWidth().background(c.surface).padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        val color = when {
-                            log.action == SyncAction.CONFLICT -> warningColor
-                            !log.success || log.action == SyncAction.ERROR -> c.error
-                            else -> c.onSecondaryContainer
-                        }
-                        Icon(if (log.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline, null, tint = color)
-                        Column(Modifier.weight(1f)) {
-                            Text(log.fileName, style = t.titleSmall)
-                            Text(log.message, style = t.bodySmall, color = c.onSurfaceVariant)
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(stringResource(when (log.action) {
-                                SyncAction.DOWNLOAD -> R.string.log_download
-                                SyncAction.UPLOAD -> R.string.log_upload
-                                SyncAction.CREATE -> R.string.create
-                                SyncAction.EXPORT -> R.string.log_export
-                                SyncAction.LINK_LOCAL -> R.string.link
-                                SyncAction.CONFLICT -> R.string.log_conflict
-                                SyncAction.RENAME -> R.string.rename
-                                SyncAction.TRASH -> R.string.trash
-                                SyncAction.ERROR -> R.string.log_error
-                            }), style = t.labelSmall, color = color)
-                            Text(SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(Date(log.timestamp)),
-                                style = t.labelSmall, color = c.onSurfaceVariant)
+                    val headerShape = if (historyExpanded && logs.isNotEmpty()) {
+                        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                    } else {
+                        RoundedCornerShape(20.dp)
+                    }
+                    Surface(shape = headerShape) {
+                        Column {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { historyExpanded = !historyExpanded }.padding(21.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Outlined.History, null, tint = c.primary)
+                                Text(stringResource(R.string.sync_history), Modifier.weight(1f), style = t.titleMedium)
+                                if (logs.isNotEmpty()) {
+                                    Text(
+                                        stringResource(R.string.sync_history_count, logs.size),
+                                        style = t.bodySmall,
+                                        color = c.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    if (historyExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    stringResource(if (historyExpanded) R.string.collapse_section else R.string.expand_section)
+                                )
+                            }
+                            if (historyExpanded && logs.isEmpty()) {
+                                Text(
+                                    stringResource(R.string.empty_history),
+                                    Modifier.padding(start = 21.dp, end = 21.dp, bottom = 20.dp),
+                                    color = c.onSurfaceVariant,
+                                    style = t.bodyMedium
+                                )
+                            } else if (historyExpanded) {
+                                HorizontalDivider()
+                            }
                         }
                     }
-                    HorizontalDivider()
+                }
+                if (historyExpanded && logs.isNotEmpty()) {
+                    itemsIndexed(logs, key = { _, it -> it.id }) { index, log ->
+                        val isLast = index == logs.lastIndex
+                        Surface(
+                            shape = if (isLast) RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp) else RoundedCornerShape(0.dp)
+                        ) {
+                            Column {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    val color = when {
+                                        log.action == SyncAction.CONFLICT -> warningColor
+                                        !log.success || log.action == SyncAction.ERROR -> c.error
+                                        else -> c.onSecondaryContainer
+                                    }
+                                    Icon(if (log.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline, null, tint = color)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(log.fileName, style = t.titleSmall)
+                                        Text(log.message, style = t.bodySmall, color = c.onSurfaceVariant)
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(stringResource(when (log.action) {
+                                            SyncAction.DOWNLOAD -> R.string.log_download
+                                            SyncAction.UPLOAD -> R.string.log_upload
+                                            SyncAction.CREATE -> R.string.create
+                                            SyncAction.EXPORT -> R.string.log_export
+                                            SyncAction.LINK_LOCAL -> R.string.link
+                                            SyncAction.CONFLICT -> R.string.log_conflict
+                                            SyncAction.RENAME -> R.string.rename
+                                            SyncAction.TRASH -> R.string.trash
+                                            SyncAction.ERROR -> R.string.log_error
+                                        }), style = t.labelSmall, color = color)
+                                        Text(SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(Date(log.timestamp)),
+                                            style = t.labelSmall, color = c.onSurfaceVariant)
+                                    }
+                                }
+                                if (!isLast) HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -194,6 +296,54 @@ fun SettingsAndLogsScreen(
         text = { Text(stringResource(R.string.clear_message)) },
         confirmButton = { TextButton({ clear = false; onClearCacheNow() }) { Text(stringResource(R.string.clear_cache), color = c.error) } },
         dismissButton = { TextButton({ clear = false }) { Text(stringResource(R.string.cancel)) } })
+    if (clearOfflineFull) {
+        val offlineSize = FileUtils.formatBytes(state.offlineSizeBytes)
+        AlertDialog(
+            onDismissRequest = { clearOfflineFull = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = c.error
+                )
+            },
+            title = { Text(stringResource(R.string.clear_offline_full_title)) },
+            text = {
+                Text(
+                    if (state.offlineUnsyncedCount > 0) {
+                        stringResource(
+                            R.string.clear_offline_full_message_unsynced,
+                            state.offlineCount,
+                            offlineSize,
+                            state.offlineUnsyncedCount
+                        )
+                    } else {
+                        stringResource(
+                            R.string.clear_offline_full_message,
+                            state.offlineCount,
+                            offlineSize
+                        )
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clearOfflineFull = false
+                        onClearAllOfflineFiles()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.error)
+                ) {
+                    Text(stringResource(R.string.clear_offline_full_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearOfflineFull = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -210,22 +360,104 @@ private fun Group(title: String, icon: ImageVector, content: @Composable ColumnS
 }
 
 @Composable
+private fun <T> SettingDropdownRow(
+    title: String,
+    options: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    label: @Composable (T) -> String
+) {
+    val c = MaterialTheme.colorScheme
+    val t = MaterialTheme.typography
+    var expanded by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(title, Modifier.weight(1f), style = t.titleSmall)
+        Box {
+            Surface(
+                onClick = { expanded = true },
+                shape = RoundedCornerShape(12.dp),
+                color = c.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, c.outline.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    Modifier.padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(label(selected), style = t.bodyMedium, color = c.onSurface)
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = c.onSurfaceVariant
+                    )
+                }
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { option ->
+                    val isSelected = option == selected
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                label(option),
+                                color = if (isSelected) c.primary else c.onSurface
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(option)
+                        },
+                        trailingIcon = if (isSelected) {
+                            { Icon(Icons.Outlined.Check, null, tint = c.primary, modifier = Modifier.size(18.dp)) }
+                        } else null
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatCacheSizeOption(mb: Int): String = when {
+    mb >= 1024 && mb % 1024 == 0 -> "${mb / 1024} GB"
+    mb >= 1000 && mb % 1000 == 0 -> "${mb / 1000} GB"
+    else -> "$mb MB"
+}
+
+@Composable
 private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit, reset: () -> Unit, copy: (String, String) -> Unit) {
     var google by rememberSaveable(cfg.googleClientId) { mutableStateOf(if (cfg.isGoogleCustom) cfg.googleClientId else "") }
     var drive by rememberSaveable(cfg.oneDriveClientId) { mutableStateOf(if (cfg.isOneDriveCustom) cfg.oneDriveClientId else "") }
     var confirm by remember { mutableStateOf(false) }
+    val hideOneDrive = cfg.isOneDriveBuiltIn
     Column(Modifier.padding(start = 22.dp, end = 22.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.oauth_hint), style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(if (hideOneDrive) R.string.oauth_hint_google_only else R.string.oauth_hint),
+            style = MaterialTheme.typography.bodySmall
+        )
         OutlinedTextField(google, { google = it }, Modifier.fillMaxWidth(), label = { Text("Google Client ID") }, singleLine = true)
-        OutlinedTextField(drive, { drive = it }, Modifier.fillMaxWidth(), label = { Text("OneDrive Client ID") }, singleLine = true)
+        if (!hideOneDrive) {
+            OutlinedTextField(drive, { drive = it }, Modifier.fillMaxWidth(), label = { Text("OneDrive Client ID") }, singleLine = true)
+        }
         Row {
-            Button({ save(google, drive) }) { Text(stringResource(R.string.save)) }
+            Button({ save(google, if (hideOneDrive) "" else drive) }) { Text(stringResource(R.string.save)) }
             TextButton({ confirm = true }) { Text(stringResource(R.string.restore_defaults)) }
         }
         HorizontalDivider()
-        Text(stringResource(R.string.registration_details), style = MaterialTheme.typography.titleSmall)
-        listOf(stringResource(R.string.package_name_label) to cfg.packageName, stringResource(R.string.signing_label) to cfg.signingSha1,
-            "Google Redirect URI" to cfg.googleRedirectUri, "OneDrive Redirect URI" to cfg.oneDriveRedirectUri).forEach { (title, value) ->
+        Text(
+            stringResource(if (hideOneDrive) R.string.registration_details_google_only else R.string.registration_details),
+            style = MaterialTheme.typography.titleSmall
+        )
+        val details = buildList {
+            add(stringResource(R.string.package_name_label) to cfg.packageName)
+            add(stringResource(R.string.signing_label) to cfg.signingSha1)
+            add("Google Redirect URI" to cfg.googleRedirectUri)
+            if (!hideOneDrive) add("OneDrive Redirect URI" to cfg.oneDriveRedirectUri)
+        }
+        details.forEach { (title, value) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.labelMedium)
@@ -236,7 +468,7 @@ private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit,
         }
     }
     if (confirm) AlertDialog({ confirm = false }, title = { Text(stringResource(R.string.reset_clients)) },
-        text = { Text(stringResource(R.string.reset_message)) },
+        text = { Text(stringResource(if (hideOneDrive) R.string.reset_message_google_only else R.string.reset_message)) },
         confirmButton = { TextButton({ confirm = false; google = ""; drive = ""; reset() }) { Text(stringResource(R.string.restore_defaults)) } },
         dismissButton = { TextButton({ confirm = false }) { Text(stringResource(R.string.cancel)) } })
 }

@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.appString
+import th.gigabeat.wpscloudbridge.data.local.LocalStorageProvider
 import th.gigabeat.wpscloudbridge.data.local.SettingsRepository
 import th.gigabeat.wpscloudbridge.data.local.db.AccountDao
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
@@ -35,7 +36,9 @@ import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
 import th.gigabeat.wpscloudbridge.domain.model.NewDocumentType
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
+import th.gigabeat.wpscloudbridge.domain.model.generateUniqueName
 import th.gigabeat.wpscloudbridge.util.FileUtils
+import th.gigabeat.wpscloudbridge.util.SourcePathFormatter
 import th.gigabeat.wpscloudbridge.wps.TemplateProvider
 import th.gigabeat.wpscloudbridge.wps.WpsLauncher
 import java.io.File
@@ -51,14 +54,42 @@ class SyncCoordinator(
     private val templateProvider: TemplateProvider,
     private val wpsLauncher: WpsLauncher,
     private val settingsRepository: SettingsRepository,
-    private val providerByType: (CloudProviderType) -> CloudProvider
+    private val providerByType: (CloudProviderType) -> CloudProvider,
+    val snapshotManager: LocalVersionSnapshotManager = LocalVersionSnapshotManager(context)
 ) {
+    enum class OpenTarget {
+        DEFAULT,
+        SYSTEM_APP,
+        APP_CHOOSER
+    }
+
     sealed class OpenOutcome {
         data class OpenedInWps(val trackedFile: TrackedFileEntity, val mode: String) : OpenOutcome()
+        data class OpenedLocalInWps(val file: File, val mode: String) : OpenOutcome()
+        data class OpenedExternal(val fileName: String) : OpenOutcome()
         data class OpenedGoogleDoc(val item: CloudItem) : OpenOutcome()
         data class NeedsConflictResolution(val trackedFile: TrackedFileEntity, val remoteItem: CloudItem) : OpenOutcome()
         data class Error(val message: String, val cause: Throwable? = null) : OpenOutcome()
     }
+
+    sealed class OfflineResult {
+        data class Saved(val trackedFile: TrackedFileEntity, val alreadyLocal: Boolean) : OfflineResult()
+        data class Error(val message: String, val cause: Throwable? = null) : OfflineResult()
+    }
+
+    sealed class RestoreSnapshotResult {
+        data class Restored(val trackedFile: TrackedFileEntity, val openedOutcome: OpenOutcome? = null) : RestoreSnapshotResult()
+        data class Error(val message: String) : RestoreSnapshotResult()
+    }
+
+    data class OfflineSyncSummary(
+        val total: Int = 0,
+        val downloaded: Int = 0,
+        val uploaded: Int = 0,
+        val upToDate: Int = 0,
+        val conflicts: Int = 0,
+        val failed: Int = 0
+    )
 
     enum class UploadOutcome {
         Uploaded,
@@ -127,7 +158,15 @@ class SyncCoordinator(
         )
     }
 
-    suspend fun openCloudFile(accountId: String, item: CloudItem): OpenOutcome {
+    suspend fun openCloudFile(
+        accountId: String,
+        item: CloudItem,
+        target: OpenTarget = OpenTarget.DEFAULT,
+        sourcePathDisplay: String = ""
+    ): OpenOutcome {
+        if (accountId == LocalStorageProvider.LOCAL_ACCOUNT_ID) {
+            return openLocalStorageFile(item, target)
+        }
         if (item.isGoogleNativeDoc) {
             return when (val res = wpsLauncher.openGoogleNativeDoc(item)) {
                 is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedGoogleDoc(item)
@@ -141,6 +180,12 @@ class SyncCoordinator(
         val localKey = TrackedFileEntity.keyOf(accountId, item.id)
         val existing = trackedFileDao.getByKey(localKey)
         val localFile = cacheManager.localFileFor(accountId, item.id, item.name)
+        val resolvedSourcePath = resolveSourcePathDisplay(
+            explicitPath = sourcePathDisplay,
+            itemPath = item.pathDisplay,
+            existingPath = existing?.remotePathDisplay.orEmpty(),
+            fileName = item.name
+        )
 
         // Check if local cached file has pending edits or conflict
         if (existing != null && localFile.exists()) {
@@ -159,7 +204,15 @@ class SyncCoordinator(
                         item
                     )
                 }
-                return launchAndTrack(existing.copy(lastOpenedAt = System.currentTimeMillis()), localFile)
+                return launchAndTrack(
+                    existing.copy(
+                        parentRemoteId = item.parentId ?: existing.parentRemoteId,
+                        remotePathDisplay = resolvedSourcePath,
+                        lastOpenedAt = System.currentTimeMillis()
+                    ),
+                    localFile,
+                    target
+                )
             }
         }
 
@@ -169,13 +222,19 @@ class SyncCoordinator(
             val meta = provider.downloadFile(accountId, item.id, localFile)
             val hash = FileUtils.sha256(localFile)
             val now = System.currentTimeMillis()
+            val finalSourcePath = resolveSourcePathDisplay(
+                explicitPath = sourcePathDisplay,
+                itemPath = meta.pathDisplay.ifBlank { item.pathDisplay },
+                existingPath = existing?.remotePathDisplay.orEmpty(),
+                fileName = meta.name
+            )
             val tracked = TrackedFileEntity(
                 localKey = localKey,
                 accountId = accountId,
                 provider = account.provider,
                 remoteFileId = meta.id,
-                parentRemoteId = meta.parentId ?: item.parentId,
-                remotePathDisplay = meta.pathDisplay.ifBlank { item.pathDisplay },
+                parentRemoteId = meta.parentId ?: item.parentId ?: existing?.parentRemoteId,
+                remotePathDisplay = finalSourcePath,
                 fileName = meta.name,
                 mimeType = meta.mimeType.ifBlank { FileUtils.mimeTypeForFileName(meta.name) },
                 localPath = localFile.absolutePath,
@@ -192,15 +251,292 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
+            snapshotManager.captureSnapshot(localKey, meta.name, localFile, SnapshotReason.DOWNLOADED)
             logAction(accountId, meta.id, meta.name, SyncAction.DOWNLOAD, context.appString(R.string.downloaded), true)
-            launchAndTrack(tracked, localFile)
+            launchAndTrack(tracked, localFile, target)
         } catch (e: Exception) {
+            // If offline and a local cached copy is already available, open it instead of failing.
+            if (existing != null && localFile.exists()) {
+                return launchAndTrack(
+                    existing.copy(
+                        remotePathDisplay = resolvedSourcePath,
+                        lastOpenedAt = System.currentTimeMillis()
+                    ),
+                    localFile,
+                    target
+                )
+            }
             logAction(accountId, item.id, item.name, SyncAction.ERROR, context.appString(R.string.download_failed, e.message.orEmpty()), false)
             OpenOutcome.Error(context.appString(R.string.download_file_error, e.message.orEmpty()), e)
         }
     }
 
-    suspend fun exportGoogleDocAndOpenInWps(accountId: String, item: CloudItem): OpenOutcome {
+    suspend fun openTrackedFile(
+        tracked: TrackedFileEntity,
+        target: OpenTarget = OpenTarget.DEFAULT
+    ): OpenOutcome {
+        val localFile = File(tracked.localPath)
+        val fallbackItem = CloudItem(
+            id = tracked.remoteFileId,
+            name = tracked.fileName,
+            mimeType = tracked.mimeType,
+            isFolder = false,
+            sizeBytes = tracked.fileSizeBytes,
+            modifiedTimeMillis = tracked.remoteModifiedAt,
+            parentId = tracked.parentRemoteId,
+            pathDisplay = tracked.remotePathDisplay,
+            eTag = tracked.remoteEtag,
+            headRevisionId = tracked.remoteRevisionId,
+            md5Checksum = tracked.remoteMd5
+        )
+        if (tracked.syncStatus == SyncStatus.CONFLICT) {
+            val remoteMeta = runCatching {
+                providerByType(tracked.provider).getMetadata(tracked.accountId, tracked.remoteFileId)
+            }.getOrDefault(fallbackItem)
+            return OpenOutcome.NeedsConflictResolution(tracked, remoteMeta)
+        }
+        if (localFile.exists() && localFile.isFile) {
+            return launchAndTrack(
+                tracked.copy(lastOpenedAt = System.currentTimeMillis()),
+                localFile,
+                target
+            )
+        }
+        return openCloudFile(
+            accountId = tracked.accountId,
+            item = fallbackItem,
+            target = target,
+            sourcePathDisplay = tracked.remotePathDisplay
+        )
+    }
+
+    suspend fun makeAvailableOffline(
+        accountId: String,
+        item: CloudItem,
+        sourcePathDisplay: String = ""
+    ): OfflineResult {
+        if (item.isFolder || item.isGoogleNativeDoc) {
+            return OfflineResult.Error(context.appString(R.string.offline_unsupported_item))
+        }
+        val account = accountDao.getById(accountId)
+            ?: return OfflineResult.Error(context.appString(R.string.missing_account))
+        val provider = providerByType(account.provider)
+        val localKey = TrackedFileEntity.keyOf(accountId, item.id)
+        val existing = trackedFileDao.getByKey(localKey)
+        val localFile = cacheManager.localFileFor(accountId, item.id, item.name)
+        val resolvedSourcePath = resolveSourcePathDisplay(
+            explicitPath = sourcePathDisplay,
+            itemPath = item.pathDisplay,
+            existingPath = existing?.remotePathDisplay.orEmpty(),
+            fileName = item.name
+        )
+
+        if (existing != null && localFile.exists()) {
+            val localHash = FileUtils.sha256(localFile)
+            val localDirty = existing.lastSyncedSha256.isNotBlank() && localHash != existing.lastSyncedSha256
+            val remoteSame = isRemoteUnchanged(existing, item)
+            if (remoteSame || localDirty || existing.syncStatus != SyncStatus.SYNCED) {
+                val updated = existing.copy(
+                    isPinned = true,
+                    parentRemoteId = item.parentId ?: existing.parentRemoteId,
+                    remotePathDisplay = resolvedSourcePath,
+                    fileSizeBytes = localFile.length()
+                )
+                trackedFileDao.upsert(updated)
+                return OfflineResult.Saved(updated, alreadyLocal = true)
+            }
+        }
+
+        return try {
+            localFile.parentFile?.mkdirs()
+            val meta = provider.downloadFile(accountId, item.id, localFile)
+            val hash = FileUtils.sha256(localFile)
+            val now = System.currentTimeMillis()
+            val finalSourcePath = resolveSourcePathDisplay(
+                explicitPath = sourcePathDisplay,
+                itemPath = meta.pathDisplay.ifBlank { item.pathDisplay },
+                existingPath = existing?.remotePathDisplay.orEmpty(),
+                fileName = meta.name
+            )
+            val tracked = TrackedFileEntity(
+                localKey = localKey,
+                accountId = accountId,
+                provider = account.provider,
+                remoteFileId = meta.id,
+                parentRemoteId = meta.parentId ?: item.parentId ?: existing?.parentRemoteId,
+                remotePathDisplay = finalSourcePath,
+                fileName = meta.name,
+                mimeType = meta.mimeType.ifBlank { FileUtils.mimeTypeForFileName(meta.name) },
+                localPath = localFile.absolutePath,
+                remoteEtag = meta.eTag,
+                remoteRevisionId = meta.headRevisionId,
+                remoteMd5 = meta.md5Checksum,
+                remoteModifiedAt = meta.modifiedTimeMillis,
+                lastSyncedSha256 = hash,
+                fileSizeBytes = localFile.length(),
+                syncStatus = SyncStatus.SYNCED,
+                lastError = null,
+                isPinned = true,
+                lastOpenedAt = existing?.lastOpenedAt ?: now,
+                lastSyncedAt = now
+            )
+            trackedFileDao.upsert(tracked)
+            snapshotManager.captureSnapshot(localKey, meta.name, localFile, SnapshotReason.DOWNLOADED)
+            logAction(accountId, meta.id, meta.name, SyncAction.DOWNLOAD, context.appString(R.string.saved_offline_log), true)
+            OfflineResult.Saved(tracked, alreadyLocal = false)
+        } catch (e: Exception) {
+            logAction(accountId, item.id, item.name, SyncAction.ERROR, context.appString(R.string.download_failed, e.message.orEmpty()), false)
+            OfflineResult.Error(context.appString(R.string.download_file_error, e.message.orEmpty()), e)
+        }
+    }
+
+    suspend fun removeFromOffline(localKey: String): Boolean {
+        val entity = trackedFileDao.getByKey(localKey) ?: return false
+        trackedFileDao.setPinned(localKey, false)
+        return true
+    }
+
+    suspend fun clearSyncedOfflineFiles(): CacheManager.OfflineClearResult = fileUploadMutex.withLock {
+        val result = cacheManager.clearSyncedOfflineFiles()
+        if (_activeTrackedFileKey.value in result.removedKeys) {
+            _activeTrackedFileKey.value = null
+        }
+        result
+    }
+
+    suspend fun clearFileCache(
+        localKey: String,
+        force: Boolean = false
+    ): CacheManager.SingleFileCacheClearResult {
+        val workManager = WorkManager.getInstance(context)
+        if (force) {
+            workManager.cancelUniqueWork("upload_$localKey")
+        }
+        return fileUploadMutex.withLock {
+            val result = cacheManager.clearFileCache(localKey, force = force)
+            if (result is CacheManager.SingleFileCacheClearResult.Cleared) {
+                workManager.cancelUniqueWork("upload_$localKey")
+                if (_activeTrackedFileKey.value == localKey) {
+                    _activeTrackedFileKey.value = null
+                }
+            }
+            result
+        }
+    }
+
+    suspend fun clearAllOfflineFiles(): CacheManager.OfflineClearResult {
+        val pinnedKeys = trackedFileDao.getAll().filter { it.isPinned }.map { it.localKey }
+        val workManager = WorkManager.getInstance(context)
+        for (key in pinnedKeys) {
+            workManager.cancelUniqueWork("upload_$key")
+        }
+        return fileUploadMutex.withLock {
+            val result = cacheManager.clearAllOfflineFiles()
+            for (key in result.removedKeys) {
+                workManager.cancelUniqueWork("upload_$key")
+            }
+            if (_activeTrackedFileKey.value in result.removedKeys) {
+                _activeTrackedFileKey.value = null
+            }
+            result
+        }
+    }
+
+    suspend fun syncAllOfflineFiles(): OfflineSyncSummary {
+        val offlineFiles = trackedFileDao.getAll().filter { it.isPinned }
+        if (offlineFiles.isEmpty()) return OfflineSyncSummary()
+
+        var downloaded = 0
+        var uploaded = 0
+        var upToDate = 0
+        var conflicts = 0
+        var failed = 0
+
+        for (tracked in offlineFiles) {
+            val localFile = File(tracked.localPath)
+            val localExists = localFile.exists() && localFile.isFile
+            val localHash = if (localExists) FileUtils.sha256(localFile) else ""
+            val localDirty = localExists && tracked.lastSyncedSha256.isNotBlank() && localHash != tracked.lastSyncedSha256
+
+            if (tracked.syncStatus == SyncStatus.CONFLICT) {
+                conflicts++
+                continue
+            }
+
+            if (localDirty || tracked.syncStatus == SyncStatus.PENDING_UPLOAD || tracked.syncStatus == SyncStatus.ERROR) {
+                when (performUploadNow(tracked.localKey, forceOverwrite = false)) {
+                    UploadOutcome.Uploaded -> uploaded++
+                    UploadOutcome.SkippedUnchanged -> upToDate++
+                    UploadOutcome.ConflictDetected -> conflicts++
+                    UploadOutcome.RetryLater, UploadOutcome.Failed, UploadOutcome.NotFound -> failed++
+                }
+                continue
+            }
+
+            try {
+                val provider = providerByType(tracked.provider)
+                val remoteMeta = provider.getMetadata(tracked.accountId, tracked.remoteFileId)
+                if (localExists && isRemoteUnchanged(tracked, remoteMeta)) {
+                    val normalizedPath = resolveSourcePathDisplay(
+                        explicitPath = "",
+                        itemPath = remoteMeta.pathDisplay,
+                        existingPath = tracked.remotePathDisplay,
+                        fileName = remoteMeta.name
+                    )
+                    if (normalizedPath != tracked.remotePathDisplay) {
+                        trackedFileDao.upsert(tracked.copy(remotePathDisplay = normalizedPath))
+                    }
+                    upToDate++
+                } else {
+                    localFile.parentFile?.mkdirs()
+                    val meta = provider.downloadFile(tracked.accountId, tracked.remoteFileId, localFile)
+                    val hash = FileUtils.sha256(localFile)
+                    val now = System.currentTimeMillis()
+                    val updated = tracked.copy(
+                        parentRemoteId = meta.parentId ?: tracked.parentRemoteId,
+                        remotePathDisplay = resolveSourcePathDisplay(
+                            explicitPath = "",
+                            itemPath = meta.pathDisplay,
+                            existingPath = tracked.remotePathDisplay,
+                            fileName = meta.name
+                        ),
+                        fileName = meta.name,
+                        remoteEtag = meta.eTag,
+                        remoteRevisionId = meta.headRevisionId,
+                        remoteMd5 = meta.md5Checksum,
+                        remoteModifiedAt = meta.modifiedTimeMillis,
+                        lastSyncedSha256 = hash,
+                        fileSizeBytes = localFile.length(),
+                        syncStatus = SyncStatus.SYNCED,
+                        lastError = null,
+                        lastSyncedAt = now
+                    )
+                    trackedFileDao.upsert(updated)
+                    snapshotManager.captureSnapshot(tracked.localKey, meta.name, localFile, SnapshotReason.DOWNLOADED)
+                    logAction(tracked.accountId, meta.id, meta.name, SyncAction.DOWNLOAD, context.appString(R.string.saved_offline_log), true)
+                    downloaded++
+                }
+            } catch (e: Exception) {
+                logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.ERROR, context.appString(R.string.download_failed, e.message.orEmpty()), false)
+                failed++
+            }
+        }
+
+        return OfflineSyncSummary(
+            total = offlineFiles.size,
+            downloaded = downloaded,
+            uploaded = uploaded,
+            upToDate = upToDate,
+            conflicts = conflicts,
+            failed = failed
+        )
+    }
+
+    suspend fun exportGoogleDocAndOpenInWps(
+        accountId: String,
+        item: CloudItem,
+        sourcePathDisplay: String = ""
+    ): OpenOutcome {
         val target = item.exportTarget
             ?: return OpenOutcome.Error(context.appString(R.string.no_office_export))
         val account = accountDao.getById(accountId)
@@ -234,7 +570,12 @@ class SyncCoordinator(
                 provider = account.provider,
                 remoteFileId = created.id,
                 parentRemoteId = created.parentId ?: item.parentId,
-                remotePathDisplay = created.pathDisplay.ifBlank { item.pathDisplay },
+                remotePathDisplay = resolveSourcePathDisplay(
+                    explicitPath = sourcePathDisplay,
+                    itemPath = created.pathDisplay.ifBlank { item.pathDisplay },
+                    existingPath = "",
+                    fileName = created.name
+                ),
                 fileName = created.name,
                 mimeType = target.mimeType,
                 localPath = localFile.absolutePath,
@@ -249,6 +590,7 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
+            snapshotManager.captureSnapshot(tracked.localKey, created.name, localFile, SnapshotReason.DOWNLOADED)
             logAction(accountId, created.id, created.name, SyncAction.EXPORT, context.appString(R.string.exported, item.name), true)
             launchAndTrack(tracked, localFile)
         } catch (e: Exception) {
@@ -261,8 +603,12 @@ class SyncCoordinator(
         accountId: String,
         parentFolderId: String?,
         docType: NewDocumentType,
-        rawName: String
+        rawName: String,
+        sourcePathDisplay: String = ""
     ): OpenOutcome {
+        if (accountId == LocalStorageProvider.LOCAL_ACCOUNT_ID) {
+            return createNewLocalFile(parentFolderId, docType, rawName)
+        }
         val account = accountDao.getById(accountId)
             ?: return OpenOutcome.Error(context.appString(R.string.missing_account))
         val provider = providerByType(account.provider)
@@ -296,7 +642,12 @@ class SyncCoordinator(
                 provider = account.provider,
                 remoteFileId = created.id,
                 parentRemoteId = created.parentId ?: parentFolderId,
-                remotePathDisplay = created.pathDisplay,
+                remotePathDisplay = resolveSourcePathDisplay(
+                    explicitPath = sourcePathDisplay,
+                    itemPath = created.pathDisplay,
+                    existingPath = "",
+                    fileName = created.name
+                ),
                 fileName = created.name,
                 mimeType = docType.mimeType,
                 localPath = localFile.absolutePath,
@@ -311,6 +662,7 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
+            snapshotManager.captureSnapshot(tracked.localKey, created.name, localFile, SnapshotReason.DOWNLOADED)
             logAction(accountId, created.id, created.name, SyncAction.CREATE, context.appString(R.string.created_cloud), true)
             launchAndTrack(tracked, localFile)
         } catch (e: Exception) {
@@ -322,7 +674,8 @@ class SyncCoordinator(
     suspend fun linkLocalFileToCloud(
         localSourceFile: File,
         accountId: String,
-        parentFolderId: String? = null
+        parentFolderId: String? = null,
+        sourcePathDisplay: String = ""
     ): OpenOutcome {
         if (!localSourceFile.exists() || !localSourceFile.isFile) {
             return OpenOutcome.Error(context.appString(R.string.missing_local))
@@ -351,7 +704,12 @@ class SyncCoordinator(
                 provider = account.provider,
                 remoteFileId = created.id,
                 parentRemoteId = created.parentId ?: parentFolderId,
-                remotePathDisplay = created.pathDisplay,
+                remotePathDisplay = resolveSourcePathDisplay(
+                    explicitPath = sourcePathDisplay,
+                    itemPath = created.pathDisplay,
+                    existingPath = "",
+                    fileName = created.name
+                ),
                 fileName = created.name,
                 mimeType = mimeType,
                 localPath = cacheFile.absolutePath,
@@ -366,6 +724,7 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
+            snapshotManager.captureSnapshot(tracked.localKey, created.name, cacheFile, SnapshotReason.DOWNLOADED)
             logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, context.appString(R.string.linked_local, account.provider.displayName), true)
             launchAndTrack(tracked, cacheFile)
         } catch (e: Exception) {
@@ -429,6 +788,9 @@ class SyncCoordinator(
             if (activeUploads.incrementAndGet() == 1) {
                 SyncForegroundService.start(context, context.appString(R.string.syncing_file, tracked.fileName))
             }
+
+            // Preserve a local version snapshot before uploading changes to cloud
+            snapshotManager.captureSnapshot(localKey, tracked.fileName, file, SnapshotReason.BEFORE_UPLOAD)
 
             trackedFileDao.updateStatus(localKey, SyncStatus.UPLOADING, null)
             try {
@@ -496,16 +858,229 @@ class SyncCoordinator(
         trackedFileDao.setPinned(localKey, !entity.isPinned)
     }
 
-    private suspend fun launchAndTrack(tracked: TrackedFileEntity, localFile: File): OpenOutcome {
+    fun listSnapshots(localKey: String): List<LocalVersionSnapshot> =
+        snapshotManager.listSnapshots(localKey)
+
+    fun deleteSnapshot(localKey: String, snapshotId: String): Boolean =
+        snapshotManager.deleteSnapshot(localKey, snapshotId)
+
+    suspend fun restoreSnapshot(
+        localKey: String,
+        snapshotId: String,
+        openInWpsAfter: Boolean = false
+    ): RestoreSnapshotResult = fileUploadMutex.withLock {
+        val tracked = trackedFileDao.getByKey(localKey)
+            ?: return@withLock RestoreSnapshotResult.Error(context.appString(R.string.snapshot_file_missing))
+        val (_, snapshotFile) = snapshotManager.resolveSnapshotFile(localKey, snapshotId)
+            ?: return@withLock RestoreSnapshotResult.Error(context.appString(R.string.snapshot_not_found))
+        val targetFile = File(tracked.localPath)
+        try {
+            if (targetFile.isFile) {
+                // Back up current working copy before overwriting so restore itself can be undone
+                snapshotManager.captureSnapshot(localKey, tracked.fileName, targetFile, SnapshotReason.BEFORE_RESTORE)
+            }
+            targetFile.parentFile?.mkdirs()
+            val tempFile = File(targetFile.parentFile, ".restore_${System.nanoTime()}.tmp")
+            try {
+                snapshotFile.copyTo(tempFile, overwrite = true)
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+            } catch (e: Exception) {
+                tempFile.delete()
+                throw e
+            }
+            val restoredEntity = tracked.copy(
+                fileSizeBytes = targetFile.length(),
+                syncStatus = SyncStatus.PENDING_UPLOAD,
+                lastError = null
+            )
+            trackedFileDao.upsert(restoredEntity)
+            logAction(
+                tracked.accountId,
+                tracked.remoteFileId,
+                tracked.fileName,
+                SyncAction.UPLOAD,
+                context.appString(R.string.snapshot_restored_log),
+                true
+            )
+            enqueueUpload(localKey, forceOverwrite = false)
+            val openOutcome = if (openInWpsAfter) {
+                launchAndTrack(restoredEntity.copy(lastOpenedAt = System.currentTimeMillis()), targetFile)
+            } else null
+            RestoreSnapshotResult.Restored(restoredEntity, openOutcome)
+        } catch (e: Exception) {
+            RestoreSnapshotResult.Error(e.message ?: context.appString(R.string.snapshot_restore_failed))
+        }
+    }
+
+    suspend fun prepareLocalFileForPreview(
+        accountId: String,
+        provider: CloudProviderType,
+        item: CloudItem,
+        tracked: TrackedFileEntity?,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): File {
+        if (provider == CloudProviderType.LOCAL_STORAGE) {
+            val file = File(item.id)
+            if (!file.exists() || !file.isFile) {
+                throw java.io.IOException(context.appString(R.string.local_not_found, item.name))
+            }
+            return file
+        }
+        val localTracked = tracked ?: trackedFileDao.getByKey(TrackedFileEntity.keyOf(accountId, item.id))
+        if (localTracked != null) {
+            val cached = File(localTracked.localPath)
+            if (cached.isFile && (isRemoteUnchanged(localTracked, item) || localTracked.syncStatus != SyncStatus.SYNCED)) {
+                return cached
+            }
+        }
+        val previewDir = File(context.cacheDir, "quick_preview").apply { mkdirs() }
+        // Keep preview cache small by removing stale preview temp files older than 1 hour
+        val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+        previewDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { runCatching { it.delete() } }
+
+        val safeName = FileUtils.sanitizeFileName(item.name)
+        val keyHash = TrackedFileEntity.keyOf(accountId, item.id).hashCode().toUInt().toString(16)
+        val destFile = File(previewDir, "${keyHash}_$safeName")
+        providerByType(provider).downloadFile(accountId, item.id, destFile, onProgress)
+        return destFile
+    }
+
+    private suspend fun openLocalStorageFile(
+        item: CloudItem,
+        target: OpenTarget = OpenTarget.DEFAULT
+    ): OpenOutcome {
+        val localFile = File(item.id)
+        if (!localFile.exists() || !localFile.isFile) {
+            return OpenOutcome.Error(context.appString(R.string.local_not_found, item.name))
+        }
+        val mime = item.mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: FileUtils.mimeTypeForFileName(localFile.name)
+        return when (target) {
+            OpenTarget.APP_CHOOSER -> {
+                when (val launch = wpsLauncher.openWithChooser(localFile, mime)) {
+                    is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedExternal(localFile.name)
+                    is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+                }
+            }
+            OpenTarget.SYSTEM_APP -> {
+                when (val launch = wpsLauncher.openWithSystemApp(localFile, mime)) {
+                    is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedExternal(localFile.name)
+                    is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+                }
+            }
+            OpenTarget.DEFAULT -> {
+                if (CloudItem.isWpsDocument(item.name, mime)) {
+                    when (val launch = wpsLauncher.openInWps(localFile, mime)) {
+                        is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedLocalInWps(localFile, launch.mode)
+                        is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+                    }
+                } else {
+                    when (val launch = wpsLauncher.openWithSystemApp(localFile, mime)) {
+                        is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedExternal(localFile.name)
+                        is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun createNewLocalFile(
+        parentFolderId: String?,
+        docType: NewDocumentType,
+        rawName: String
+    ): OpenOutcome {
+        val provider = providerByType(CloudProviderType.LOCAL_STORAGE)
+        val cleanBase = FileUtils.sanitizeFileName(rawName.trim())
+        val finalName = if (cleanBase.endsWith(".${docType.extension}", ignoreCase = true)) {
+            cleanBase
+        } else {
+            "$cleanBase.${docType.extension}"
+        }
+        val tempFile = File(File(context.cacheDir, "new_docs").apply { mkdirs() }, finalName)
+        return try {
+            val existingLower = provider.listChildren(LocalStorageProvider.LOCAL_ACCOUNT_ID, parentFolderId)
+                .mapTo(mutableSetOf()) { it.name.lowercase(java.util.Locale.ROOT) }
+            val uniqueName = generateUniqueName(finalName, isFolder = false, existingLowerNames = existingLower)
+            templateProvider.copyTemplateTo(docType, tempFile)
+            val created = provider.uploadNewFile(
+                accountId = LocalStorageProvider.LOCAL_ACCOUNT_ID,
+                parentFolderId = parentFolderId,
+                fileName = uniqueName,
+                mimeType = docType.mimeType,
+                sourceFile = tempFile
+            )
+            tempFile.delete()
+            val createdFile = File(created.id)
+            when (val launch = wpsLauncher.openInWps(createdFile, docType.mimeType)) {
+                is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedLocalInWps(createdFile, launch.mode)
+                is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+            }
+        } catch (e: Exception) {
+            tempFile.delete()
+            OpenOutcome.Error(context.appString(R.string.new_file_error, e.message.orEmpty()), e)
+        }
+    }
+
+    private suspend fun launchAndTrack(
+        tracked: TrackedFileEntity,
+        localFile: File,
+        target: OpenTarget = OpenTarget.DEFAULT
+    ): OpenOutcome {
         ensureWatcherRunning()
         fileObserver.ensureWatching(localFile)
         trackedFileDao.upsert(tracked)
-        _activeTrackedFileKey.value = tracked.localKey
 
-        return when (val launch = wpsLauncher.openInWps(localFile, tracked.mimeType)) {
-            is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedInWps(tracked, launch.mode)
-            is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+        val resolvedMime = tracked.mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: FileUtils.mimeTypeForFileName(localFile.name)
+        val isWpsDoc = CloudItem.isWpsDocument(tracked.fileName, resolvedMime)
+        if (isWpsDoc) {
+            _activeTrackedFileKey.value = tracked.localKey
         }
+
+        return when (target) {
+            OpenTarget.APP_CHOOSER -> {
+                when (val launch = wpsLauncher.openWithChooser(localFile, resolvedMime)) {
+                    is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedExternal(tracked.fileName)
+                    is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+                }
+            }
+            OpenTarget.SYSTEM_APP -> {
+                when (val launch = wpsLauncher.openWithSystemApp(localFile, resolvedMime)) {
+                    is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedExternal(tracked.fileName)
+                    is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+                }
+            }
+            OpenTarget.DEFAULT -> {
+                if (isWpsDoc) {
+                    when (val launch = wpsLauncher.openInWps(localFile, resolvedMime)) {
+                        is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedInWps(tracked, launch.mode)
+                        is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+                    }
+                } else {
+                    when (val launch = wpsLauncher.openWithSystemApp(localFile, resolvedMime)) {
+                        is WpsLauncher.LaunchResult.Success -> OpenOutcome.OpenedExternal(tracked.fileName)
+                        is WpsLauncher.LaunchResult.Failure -> OpenOutcome.Error(launch.message, launch.cause)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveSourcePathDisplay(
+        explicitPath: String,
+        itemPath: String,
+        existingPath: String,
+        fileName: String
+    ): String {
+        val explicit = SourcePathFormatter.normalizeFolderPath(explicitPath, fileName)
+        if (explicit.isNotEmpty()) return explicit
+        val fromItem = SourcePathFormatter.normalizeFolderPath(itemPath, fileName)
+        if (fromItem.isNotEmpty()) return fromItem
+        return SourcePathFormatter.normalizeFolderPath(existingPath, fileName)
     }
 
     private fun isRemoteUnchanged(existing: TrackedFileEntity, remote: CloudItem): Boolean {

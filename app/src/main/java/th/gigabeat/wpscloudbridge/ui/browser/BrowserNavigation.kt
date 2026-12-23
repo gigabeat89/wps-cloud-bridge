@@ -1,5 +1,7 @@
 package th.gigabeat.wpscloudbridge.ui.browser
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -8,9 +10,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -47,16 +54,23 @@ internal val SidebarFilter.title: String @Composable get() = when (this) {
 internal fun BrowserSidebar(
     state: BrowserUiState,
     modifier: Modifier,
+    dropEnabled: Boolean = true,
+    hasAllFilesAccess: Boolean = true,
     select: (AccountEntity) -> Unit,
     add: () -> Unit,
     remove: (AccountEntity) -> Unit,
     navigate: (SidebarFilter) -> Unit,
+    openSharedWithMe: () -> Unit,
+    openTrash: () -> Unit,
     openPinned: (PinnedFolder) -> Unit,
     unpinFolder: (PinnedFolder) -> Unit,
+    toggleShortcuts: () -> Unit,
+    togglePinnedFolders: () -> Unit,
     settings: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
+    val dragController = LocalFileDragDropController.current
     Column(modifier.fillMaxHeight().background(sideGradient()).padding(horizontal = 16.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Row(Modifier.padding(start = 8.dp, top = 30.dp, bottom = 28.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -64,69 +78,183 @@ internal fun BrowserSidebar(
                 Spacer(Modifier.width(12.dp))
                 Text("WPS Cloud Bridge", style = t.titleLarge, fontWeight = FontWeight.Bold)
             }
-            Text(stringResource(R.string.shortcuts), Modifier.padding(start = 14.dp, bottom = 6.dp), c.onSurfaceVariant, style = t.labelMedium)
-            for (filter in SidebarFilter.entries) {
-                if (filter == SidebarFilter.CLOUD_FILES) continue
-                val icon = when (filter) {
-                    SidebarFilter.CLOUD_FILES -> Icons.Outlined.CloudQueue
-                    SidebarFilter.RECENT_OPENED -> Icons.Outlined.Schedule
-                    SidebarFilter.PINNED_OFFLINE -> Icons.Outlined.PushPin
-                    SidebarFilter.PENDING_SYNC -> Icons.Outlined.CloudSync
-                }
-                val count = when (filter) {
-                    SidebarFilter.PENDING_SYNC -> state.attentionCount
-                    SidebarFilter.PINNED_OFFLINE -> state.trackedFiles.count { it.isPinned }
-                    else -> 0
-                }
-                SideAction(filter.title, icon, state.sidebarFilter == filter, count, filter == SidebarFilter.PENDING_SYNC) {
-                    navigate(filter)
+            CollapsibleSectionHeader(
+                title = stringResource(R.string.shortcuts),
+                expanded = state.shortcutsExpanded,
+                badgeCount = if (!state.shortcutsExpanded) state.attentionCount else 0,
+                attention = true,
+                onToggle = toggleShortcuts,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+            AnimatedVisibility(visible = state.shortcutsExpanded) {
+                Column {
+                    if (state.hasCloudAccount) {
+                        SideAction(
+                            title = stringResource(R.string.shared_with_me),
+                            icon = Icons.Outlined.PeopleOutline,
+                            active = state.isSharedWithMeScope,
+                            click = openSharedWithMe
+                        )
+                    }
+                    for (filter in SidebarFilter.entries) {
+                        if (filter == SidebarFilter.CLOUD_FILES) continue
+                        val icon = when (filter) {
+                            SidebarFilter.CLOUD_FILES -> Icons.Outlined.CloudQueue
+                            SidebarFilter.RECENT_OPENED -> Icons.Outlined.Schedule
+                            SidebarFilter.PINNED_OFFLINE -> if (state.sidebarFilter == filter) Icons.Filled.Star else Icons.Outlined.StarOutline
+                            SidebarFilter.PENDING_SYNC -> Icons.Outlined.CloudSync
+                        }
+                        val count = when (filter) {
+                            SidebarFilter.PENDING_SYNC -> state.attentionCount
+                            SidebarFilter.PINNED_OFFLINE -> state.offlineFiles.size
+                            else -> 0
+                        }
+                        SideAction(filter.title, icon, state.sidebarFilter == filter, count, filter == SidebarFilter.PENDING_SYNC) {
+                            navigate(filter)
+                        }
+                    }
+                    if (state.hasCloudAccount) {
+                        SideAction(
+                            title = stringResource(R.string.trash_bin),
+                            icon = Icons.Outlined.DeleteOutline,
+                            active = state.isTrashScope,
+                            click = openTrash
+                        )
+                    }
                 }
             }
             if (state.pinnedFolders.isNotEmpty()) {
                 val accountsById = state.accounts.associateBy { it.id }
-                Text(stringResource(R.string.pinned_folders), Modifier.padding(start = 14.dp, top = 22.dp, bottom = 8.dp),
-                    c.onSurfaceVariant, style = t.labelMedium)
-                state.pinnedFolders.forEach { folder ->
-                    key(folder.key) {
-                        val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES &&
-                            state.selectedAccountId == folder.accountId &&
-                            state.currentFolderId == folder.folderId
-                        val account = accountsById[folder.accountId]
-                        val parentNames = folder.breadcrumbs.drop(1).dropLast(1).map { it.name }.filter { it.isNotBlank() }
-                        val subtitle = buildList {
-                            account?.provider?.displayName?.let(::add)
-                            if (parentNames.isNotEmpty()) add(parentNames.joinToString(" / "))
-                        }.joinToString(" · ")
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
-                                .background(if (active) c.primaryContainer else Color.Transparent)
-                                .semantics { selected = active }.clickable { openPinned(folder) }
-                                .padding(start = 12.dp, top = 7.dp, bottom = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FolderArt(folder.name, 26.dp)
-                            Column(Modifier.weight(1f).padding(start = 11.dp)) {
-                                Text(folder.name, color = if (active) c.onPrimaryContainer else c.onSurface,
-                                    style = t.bodyLarge, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (subtitle.isNotEmpty()) {
-                                    Text(subtitle, style = t.labelSmall, color = c.onSurfaceVariant,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                CollapsibleSectionHeader(
+                    title = stringResource(R.string.pinned_folders),
+                    expanded = state.pinnedFoldersExpanded,
+                    badgeCount = if (!state.pinnedFoldersExpanded) state.pinnedFolders.size else 0,
+                    attention = false,
+                    onToggle = togglePinnedFolders,
+                    modifier = Modifier.padding(top = 18.dp, bottom = 4.dp)
+                )
+                AnimatedVisibility(visible = state.pinnedFoldersExpanded) {
+                    Column {
+                        state.pinnedFolders.forEach { folder ->
+                            key(folder.key) {
+                                val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES &&
+                                    state.selectedAccountId == folder.accountId &&
+                                    state.currentFolderId == folder.folderId
+                                val account = accountsById[folder.accountId]
+                                val parentNames = folder.breadcrumbs.drop(1).dropLast(1).map { it.name }.filter { it.isNotBlank() }
+                                val accountLabel = account?.provider?.localizedDisplayName()
+                                val subtitle = buildList {
+                                    accountLabel?.let(::add)
+                                    if (parentNames.isNotEmpty()) add(parentNames.joinToString(" / "))
+                                }.joinToString(" · ")
+                                val dropTarget = remember(folder) { FileDropTarget.PinnedDestination(folder) }
+                                val canDropHere = dropEnabled && account != null && (account.provider.isCloud || hasAllFilesAccess)
+                                val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
+                                val rowShape = RoundedCornerShape(15.dp)
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .fileDropTarget(
+                                            target = dropTarget,
+                                            enabled = canDropHere,
+                                            priority = DROP_PRIORITY_NAVIGATION,
+                                            clipToListViewport = false
+                                        )
+                                        .clip(rowShape)
+                                        .background(
+                                            when {
+                                                isDropHovered -> c.primaryContainer
+                                                active -> c.primaryContainer
+                                                else -> Color.Transparent
+                                            }
+                                        )
+                                        .then(
+                                            if (isDropHovered) Modifier.border(2.dp, c.primary, rowShape)
+                                            else Modifier
+                                        )
+                                        .semantics { selected = active }.clickable { openPinned(folder) }
+                                        .padding(start = 12.dp, top = 7.dp, bottom = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FolderArt(folder.name, 26.dp)
+                                    Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                                        Text(folder.name, color = if (active || isDropHovered) c.onPrimaryContainer else c.onSurface,
+                                            style = t.bodyLarge, fontWeight = if (active || isDropHovered) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (subtitle.isNotEmpty()) {
+                                            Text(subtitle, style = t.labelSmall, color = c.onSurfaceVariant,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    if (isDropHovered) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
+                                            contentDescription = stringResource(R.string.drag_drop_here),
+                                            tint = c.primary,
+                                            modifier = Modifier.padding(end = 10.dp).size(20.dp)
+                                        )
+                                    } else {
+                                        var options by remember { mutableStateOf(false) }
+                                        Box {
+                                            IconButton({ options = true }, Modifier.size(36.dp)) {
+                                                Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.more_options),
+                                                    tint = c.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            }
+                                            DropdownMenu(options, { options = false }) {
+                                                DropdownMenuItem(
+                                                    { Text(stringResource(R.string.unpin)) },
+                                                    { options = false; unpinFolder(folder) },
+                                                    leadingIcon = { Icon(Icons.Outlined.PushPin, null) }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            var options by remember { mutableStateOf(false) }
-                            Box {
-                                IconButton({ options = true }, Modifier.size(36.dp)) {
-                                    Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.more_options),
-                                        tint = c.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                }
-                                DropdownMenu(options, { options = false }) {
-                                    DropdownMenuItem(
-                                        { Text(stringResource(R.string.unpin)) },
-                                        { options = false; unpinFolder(folder) },
-                                        leadingIcon = { Icon(Icons.Outlined.PushPin, null) }
-                                    )
-                                }
+                        }
+                    }
+                }
+            }
+            val localAccounts = state.accounts.filter { !it.provider.isCloud }
+            val cloudAccounts = state.accounts.filter { it.provider.isCloud }
+            if (localAccounts.isNotEmpty()) {
+                Text(stringResource(R.string.on_this_device), Modifier.padding(start = 14.dp, top = 24.dp, bottom = 9.dp),
+                    c.onSurfaceVariant, style = t.labelMedium)
+                localAccounts.forEach { account ->
+                    key(account.id) {
+                        val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
+                        val accountLabel = account.provider.localizedDisplayName()
+                        val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
+                        val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
+                        val rowShape = RoundedCornerShape(15.dp)
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .fileDropTarget(
+                                    target = dropTarget,
+                                    enabled = dropEnabled && hasAllFilesAccess,
+                                    priority = DROP_PRIORITY_NAVIGATION,
+                                    clipToListViewport = false
+                                )
+                                .clip(rowShape)
+                                .background(if (active || isDropHovered) c.primaryContainer else Color.Transparent)
+                                .then(if (isDropHovered) Modifier.border(2.dp, c.primary, rowShape) else Modifier)
+                                .semantics { selected = active }.clickable { select(account) }
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ProviderIcon(account.provider)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(accountLabel, color = if (active || isDropHovered) c.onPrimaryContainer else c.onSurface,
+                                    style = t.bodyLarge, fontWeight = if (isDropHovered) FontWeight.SemiBold else FontWeight.Medium)
+                                Text(stringResource(R.string.internal_storage), style = t.labelSmall, color = c.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (isDropHovered) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
+                                    contentDescription = stringResource(R.string.drag_drop_here),
+                                    tint = c.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
@@ -134,30 +262,51 @@ internal fun BrowserSidebar(
             }
             Text(stringResource(R.string.accounts), Modifier.padding(start = 14.dp, top = 24.dp, bottom = 9.dp),
                 c.onSurfaceVariant, style = t.labelMedium)
-            state.accounts.forEach { account ->
+            cloudAccounts.forEach { account ->
                 key(account.id) {
                     val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
+                    val accountLabel = account.provider.localizedDisplayName()
+                    val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
+                    val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
+                    val rowShape = RoundedCornerShape(15.dp)
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
-                            .background(if (active) c.primaryContainer else Color.Transparent)
+                        Modifier.fillMaxWidth()
+                            .fileDropTarget(
+                                target = dropTarget,
+                                enabled = dropEnabled,
+                                priority = DROP_PRIORITY_NAVIGATION,
+                                clipToListViewport = false
+                            )
+                            .clip(rowShape)
+                            .background(if (active || isDropHovered) c.primaryContainer else Color.Transparent)
+                            .then(if (isDropHovered) Modifier.border(2.dp, c.primary, rowShape) else Modifier)
                             .semantics { selected = active }.clickable { select(account) }
                             .padding(start = 13.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ProviderIcon(account.provider)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text(account.provider.displayName, color = if (active) c.onPrimaryContainer else c.onSurface,
-                                style = t.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(accountLabel, color = if (active || isDropHovered) c.onPrimaryContainer else c.onSurface,
+                                style = t.bodyLarge, fontWeight = if (isDropHovered) FontWeight.SemiBold else FontWeight.Medium)
                             Text(account.email, style = t.labelSmall, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        var options by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton({ options = true }) {
-                                Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.manage_account), tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                            }
-                            DropdownMenu(options, { options = false }) {
-                                DropdownMenuItem({ Text(stringResource(R.string.remove_account), color = c.error) }, { options = false; remove(account) },
-                                    leadingIcon = { Icon(Icons.Outlined.PersonRemove, null, tint = c.error) })
+                        if (isDropHovered) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
+                                contentDescription = stringResource(R.string.drag_drop_here),
+                                tint = c.primary,
+                                modifier = Modifier.padding(end = 12.dp).size(20.dp)
+                            )
+                        } else {
+                            var options by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton({ options = true }) {
+                                    Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.manage_account), tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                }
+                                DropdownMenu(options, { options = false }) {
+                                    DropdownMenuItem({ Text(stringResource(R.string.remove_account), color = c.error) }, { options = false; remove(account) },
+                                        leadingIcon = { Icon(Icons.Outlined.PersonRemove, null, tint = c.error) })
+                                }
                             }
                         }
                     }
@@ -170,7 +319,12 @@ internal fun BrowserSidebar(
             val fraction = (account.quotaUsedBytes.toFloat() / account.quotaTotalBytes).coerceIn(0f, 1f)
             Column(Modifier.padding(horizontal = 14.dp, vertical = 19.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Row {
-                    Text(stringResource(R.string.provider_storage, account.provider.displayName), Modifier.weight(1f), style = t.labelMedium, fontWeight = FontWeight.Bold)
+                    val storageLabel = if (account.provider == CloudProviderType.LOCAL_STORAGE) {
+                        account.provider.localizedDisplayName()
+                    } else {
+                        stringResource(R.string.provider_storage, account.provider.localizedDisplayName())
+                    }
+                    Text(storageLabel, Modifier.weight(1f), style = t.labelMedium, fontWeight = FontWeight.Bold)
                     Text("${(fraction * 100).toInt()}%", color = c.onSurfaceVariant, style = t.labelSmall)
                 }
                 Box(Modifier.fillMaxWidth().height(6.dp).background(c.outline.copy(.18f), CircleShape)) {
@@ -188,6 +342,47 @@ internal fun BrowserSidebar(
                 Icon(if (LocalDark.current) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, stringResource(R.string.toggle_theme))
             }
         }
+    }
+}
+
+@Composable
+private fun CollapsibleSectionHeader(
+    title: String,
+    expanded: Boolean,
+    badgeCount: Int = 0,
+    attention: Boolean = false,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = MaterialTheme.colorScheme
+    val t = MaterialTheme.typography
+    val rotation by animateFloatAsState(targetValue = if (expanded) 180f else 0f, label = "sectionChevron")
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggle)
+            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(title, Modifier.weight(1f), color = c.onSurfaceVariant, style = t.labelMedium)
+        if (badgeCount > 0) {
+            Text(
+                "$badgeCount",
+                Modifier
+                    .background(if (attention) Color(0xFFFFAB3F) else c.surfaceVariant, CircleShape)
+                    .padding(horizontal = 7.dp, vertical = 1.dp),
+                color = if (attention) Color(0xFF472500) else c.onSurfaceVariant,
+                style = t.labelSmall
+            )
+        }
+        Icon(
+            imageVector = Icons.Outlined.ExpandMore,
+            contentDescription = stringResource(if (expanded) R.string.collapse_section else R.string.expand_section),
+            modifier = Modifier.size(18.dp).rotate(rotation),
+            tint = c.onSurfaceVariant
+        )
     }
 }
 
@@ -213,16 +408,25 @@ private fun SideAction(title: String, icon: ImageVector, active: Boolean = false
 @Composable
 internal fun BrowserHeader(
     state: BrowserUiState, toggle: () -> Unit, allFiles: () -> Unit, navigate: (Int) -> Unit,
+    selectScope: (CloudBrowseScope) -> Unit,
     change: (String) -> Unit, submit: () -> Unit, refresh: () -> Unit,
     view: (FileViewMode) -> Unit, folder: () -> Unit, create: (NewDocumentType) -> Unit,
-    togglePinCurrent: () -> Unit
+    togglePinCurrent: () -> Unit,
+    clearSyncedOffline: () -> Unit = {},
+    searchFocusRequester: FocusRequester,
+    onSearchFocusChanged: (Boolean) -> Unit
 ) {
     val c = MaterialTheme.colorScheme
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES && state.selectedAccount != null
+    val offlineFolder = state.sidebarFilter == SidebarFilter.PINNED_OFFLINE
+    val showSearchAndSync = cloud || offlineFolder
     val nested = cloud && state.breadcrumbs.size > 1
+    val showScopeSwitcher = cloud && !state.isLocalStorage
     val title = when {
         nested -> state.breadcrumbs.last().name
-        cloud -> state.selectedAccount!!.provider.displayName
+        state.isTrashScope -> stringResource(R.string.trash_bin)
+        state.isSharedWithMeScope -> stringResource(R.string.shared_with_me)
+        cloud -> state.selectedAccount!!.provider.localizedDisplayName()
         else -> state.sidebarFilter.title
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -237,8 +441,40 @@ internal fun BrowserHeader(
                 if (nested && !narrow) IconButton({ navigate(state.breadcrumbs.lastIndex - 1) }) {
                     Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.back), tint = c.primary)
                 }
-                Text(title, Modifier.weight(1f), style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (offlineFolder) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = null,
+                        tint = starColor,
+                        modifier = Modifier.size(if (compact) 24.dp else 30.dp)
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (offlineFolder) {
+                        val offlineSummary = if (state.offlineFiles.isEmpty()) {
+                            stringResource(R.string.offline_folder_subtitle_empty)
+                        } else {
+                            stringResource(
+                                R.string.offline_folder_subtitle,
+                                state.offlineFiles.size,
+                                FileUtils.formatBytes(state.offlineTotalBytes)
+                            )
+                        }
+                        Text(
+                            text = offlineSummary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 if (nested) {
                     val pinnedNow = state.isCurrentFolderPinned
                     IconButton(togglePinCurrent) {
@@ -250,12 +486,57 @@ internal fun BrowserHeader(
                         )
                     }
                 }
-                if (cloud && !compact) {
-                    SearchBox(state.searchQuery, change, submit, Modifier.width((this@BoxWithConstraints.maxWidth * .27f).coerceAtMost(300.dp)))
-                    IconButton(refresh) { Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh), tint = c.primary) }
+                if (showSearchAndSync && !compact) {
+                    SearchBox(
+                        query = state.searchQuery,
+                        change = change,
+                        submit = submit,
+                        placeholder = stringResource(if (offlineFolder) R.string.search_offline_files else R.string.search_files),
+                        focusRequester = searchFocusRequester,
+                        onFocusChanged = onSearchFocusChanged,
+                        modifier = Modifier.width((this@BoxWithConstraints.maxWidth * .27f).coerceAtMost(300.dp))
+                    )
+                    IconButton(refresh) {
+                        Icon(
+                            if (offlineFolder) Icons.Outlined.Sync else Icons.Outlined.Refresh,
+                            stringResource(if (offlineFolder) R.string.sync_offline_files else R.string.refresh),
+                            tint = c.primary
+                        )
+                    }
                 }
-                if (!narrow && state.accounts.isNotEmpty()) ViewSwitcher(state.viewMode, view)
-                if (cloud) {
+                if (!narrow && (state.accounts.isNotEmpty() || offlineFolder)) ViewSwitcher(state.viewMode, view)
+                if (offlineFolder && state.offlineFiles.isNotEmpty()) {
+                    if (narrow) {
+                        IconButton(clearSyncedOffline) {
+                            Icon(
+                                Icons.Outlined.DeleteSweep,
+                                stringResource(R.string.clear_synced_offline),
+                                tint = c.error
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = clearSyncedOffline,
+                            modifier = Modifier.heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            border = BorderStroke(1.dp, c.outline.copy(alpha = 0.45f))
+                        ) {
+                            Icon(
+                                Icons.Outlined.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = c.error
+                            )
+                            Text(
+                                stringResource(R.string.clear_synced_offline),
+                                Modifier.padding(start = 6.dp),
+                                color = c.error,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                if (state.canWriteInCurrentFolder) {
                     var open by remember { mutableStateOf(false) }
                     Box {
                         Button({ open = true }, Modifier.heightIn(min = 48.dp),
@@ -276,22 +557,121 @@ internal fun BrowserHeader(
                     }
                 }
             }
-            if (compact && state.accounts.isNotEmpty()) {
+            if (showScopeSwitcher) {
+                Row(
+                    modifier = Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Segments(
+                        options = listOf(CloudBrowseScope.MY_FILES, CloudBrowseScope.SHARED_WITH_ME, CloudBrowseScope.TRASH),
+                        selected = state.browseScope,
+                        onSelect = selectScope,
+                        equalWidth = false
+                    ) { scopeItem ->
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = when (scopeItem) {
+                                    CloudBrowseScope.MY_FILES -> Icons.Outlined.CloudQueue
+                                    CloudBrowseScope.SHARED_WITH_ME -> Icons.Outlined.PeopleOutline
+                                    CloudBrowseScope.TRASH -> Icons.Outlined.DeleteOutline
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(
+                                    when (scopeItem) {
+                                        CloudBrowseScope.MY_FILES -> R.string.my_files
+                                        CloudBrowseScope.SHARED_WITH_ME -> R.string.shared_with_me
+                                        CloudBrowseScope.TRASH -> R.string.trash_bin
+                                    }
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+            if (compact && (state.accounts.isNotEmpty() || offlineFolder)) {
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (cloud) {
-                        SearchBox(state.searchQuery, change, submit, Modifier.weight(1f))
-                        IconButton(refresh) { Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh), tint = c.primary) }
+                    if (showSearchAndSync) {
+                        SearchBox(
+                            query = state.searchQuery,
+                            change = change,
+                            submit = submit,
+                            placeholder = stringResource(if (offlineFolder) R.string.search_offline_files else R.string.search_files),
+                            focusRequester = searchFocusRequester,
+                            onFocusChanged = onSearchFocusChanged,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(refresh) {
+                            Icon(
+                                if (offlineFolder) Icons.Outlined.Sync else Icons.Outlined.Refresh,
+                                stringResource(if (offlineFolder) R.string.sync_offline_files else R.string.refresh),
+                                tint = c.primary
+                            )
+                        }
                     } else Spacer(Modifier.weight(1f))
                     if (narrow) ViewSwitcher(state.viewMode, view)
                 }
             }
             if (nested) {
+                val dragController = LocalFileDragDropController.current
+                val accountId = state.selectedAccountId
                 val scroll = rememberScrollState()
                 LaunchedEffect(state.currentFolderId) { scroll.scrollTo(scroll.maxValue) }
                 Row(Modifier.horizontalScroll(scroll), verticalAlignment = Alignment.CenterVertically) {
                     state.breadcrumbs.forEachIndexed { index, crumb ->
                         if (index > 0) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), c.onSurfaceVariant)
-                        TextButton({ navigate(index) }) { Text(crumb.name.ifEmpty { stringResource(R.string.home) }, maxLines = 1) }
+                        val crumbLabel = crumb.name.ifEmpty { stringResource(R.string.home) }
+                        val isParentCrumb = accountId != null &&
+                            index < state.breadcrumbs.lastIndex &&
+                            crumb.id != SHARED_ROOT_BREADCRUMB_ID &&
+                            crumb.id != TRASH_ROOT_BREADCRUMB_ID &&
+                            !state.isTrashScope
+                        val dropTarget = if (isParentCrumb) {
+                            FileDropTarget.BreadcrumbFolder(
+                                index = index,
+                                crumb = crumb,
+                                accountId = accountId!!,
+                                breadcrumbs = state.breadcrumbs.take(index + 1),
+                                label = crumbLabel
+                            )
+                        } else null
+                        val isDropHovered = dropTarget != null && dragController?.isTargetHovered(dropTarget.id) == true
+                        val pillShape = RoundedCornerShape(12.dp)
+                        TextButton(
+                            onClick = { navigate(index) },
+                            modifier = Modifier
+                                .fileDropTarget(
+                                    target = dropTarget,
+                                    enabled = isParentCrumb,
+                                    priority = DROP_PRIORITY_NAVIGATION,
+                                    clipToListViewport = false
+                                )
+                                .then(
+                                    if (isDropHovered) {
+                                        Modifier
+                                            .clip(pillShape)
+                                            .background(c.primaryContainer)
+                                            .border(2.dp, c.primary, pillShape)
+                                    } else Modifier
+                                )
+                        ) {
+                            Text(
+                                crumbLabel,
+                                maxLines = 1,
+                                fontWeight = if (isDropHovered) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isDropHovered) c.primary else c.primary
+                            )
+                        }
                     }
                 }
             }
@@ -300,18 +680,36 @@ internal fun BrowserHeader(
 }
 
 @Composable
-private fun SearchBox(query: String, change: (String) -> Unit, submit: () -> Unit, modifier: Modifier) {
+private fun SearchBox(
+    query: String,
+    change: (String) -> Unit,
+    submit: () -> Unit,
+    placeholder: String,
+    focusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier
+) {
     val c = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
     val search = { focus.clearFocus(); submit() }
-    BasicTextField(query, change, modifier.clip(RoundedCornerShape(15.dp)).background(c.surfaceVariant),
-        singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.onSurface),
-        cursorBrush = SolidColor(c.primary), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { search() })) { field ->
+    BasicTextField(
+        value = query,
+        onValueChange = change,
+        modifier = modifier
+            .clip(RoundedCornerShape(15.dp))
+            .background(c.surfaceVariant)
+            .focusRequester(focusRequester)
+            .onFocusChanged { onFocusChanged(it.isFocused) },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.onSurface),
+        cursorBrush = SolidColor(c.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { search() })
+    ) { field ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(search) { Icon(Icons.Outlined.Search, stringResource(R.string.search), tint = c.onSurfaceVariant) }
             Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) Text(stringResource(R.string.search_files), color = c.onSurfaceVariant, maxLines = 1)
+                if (query.isEmpty()) Text(placeholder, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 field()
             }
             if (query.isNotEmpty()) IconButton({ change(""); search() }) {

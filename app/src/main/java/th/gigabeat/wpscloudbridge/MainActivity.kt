@@ -13,13 +13,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.KeyEvent
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -43,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -53,58 +58,188 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.overlay.WpsForegroundAccessibilityService
 import th.gigabeat.wpscloudbridge.ui.browser.BrowserEvent
 import th.gigabeat.wpscloudbridge.ui.browser.CloudBrowserScreen
 import th.gigabeat.wpscloudbridge.ui.browser.CloudBrowserViewModel
+import th.gigabeat.wpscloudbridge.ui.browser.HardwareModifierState
+import th.gigabeat.wpscloudbridge.ui.browser.LocalHardwareModifierState
 import th.gigabeat.wpscloudbridge.ui.onboarding.AccessOption
 import th.gigabeat.wpscloudbridge.ui.onboarding.OnboardingScreen
 import th.gigabeat.wpscloudbridge.ui.settings.SettingsAndLogsScreen
 import th.gigabeat.wpscloudbridge.ui.settings.SettingsViewModel
 import th.gigabeat.wpscloudbridge.ui.theme.WpsCloudBridgeTheme
+import th.gigabeat.wpscloudbridge.util.DisplayRefreshRateHelper
+import th.gigabeat.wpscloudbridge.util.IncomingShareParser
 
 class MainActivity : ComponentActivity() {
+
+    private var hardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
+    private val consumedDownKeyCodes = mutableSetOf<Int>()
+    private var keyInterceptContainer: KeyInterceptFrameLayout? = null
+    val hardwareModifierState = HardwareModifierState()
+    private val _pendingShareIntent = MutableStateFlow<Intent?>(null)
+    val pendingShareIntent: StateFlow<Intent?> = _pendingShareIntent.asStateFlow()
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(newBase.localized())
     }
 
+    private fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
+        hardwareModifierState.updateFromKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_UP && consumedDownKeyCodes.remove(event.keyCode)) {
+            return true
+        }
+        if (hardwareKeyHandler?.invoke(event) == true) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                consumedDownKeyCodes.add(event.keyCode)
+            }
+            return true
+        }
+        return false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handleHardwareKeyEvent(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    fun requestKeyContainerFocus(forceSelf: Boolean = false) {
+        keyInterceptContainer?.let { container ->
+            if (forceSelf) {
+                if (!container.isFocused) {
+                    container.requestFocus()
+                }
+            } else if (!container.hasFocus()) {
+                container.requestFocus()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DisplayRefreshRateHelper.applyPreferredRefreshRate(this)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        DisplayRefreshRateHelper.applyPreferredRefreshRate(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        consumedDownKeyCodes.clear()
+        hardwareModifierState.reset()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            consumedDownKeyCodes.clear()
+            hardwareModifierState.reset()
+        } else {
+            requestKeyContainerFocus()
+        }
+    }
+
+    private inner class KeyInterceptFrameLayout(context: Context) : FrameLayout(context) {
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            // FOCUS_BEFORE_DESCENDANTS ensures container.requestFocus() focuses this container
+            // itself rather than delegating into ComposeView (which would focus the search box).
+            descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        }
+
+        // Runs at ViewPreImeInputStage (Stage 1) — before Android's EarlyPostImeInputStage
+        // checkForLeavingTouchModeAndConsume() can swallow the first Space/Enter press.
+        override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
+            if (handleHardwareKeyEvent(event)) return true
+            return super.dispatchKeyEventPreIme(event)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureIncomingShareIfPresent(intent)
+    }
+
+    private fun captureIncomingShareIfPresent(intent: Intent?) {
+        if (IncomingShareParser.isShareIntent(intent) && intent != null) {
+            _pendingShareIntent.value = Intent(intent)
+            // Clear action on the activity's stored intent so config changes do not re-trigger it.
+            setIntent(Intent(this, MainActivity::class.java))
+        }
+    }
+
+    fun consumePendingShareIntent() {
+        _pendingShareIntent.value = null
+    }
+
+    fun setHardwareKeyHandler(handler: ((KeyEvent) -> Boolean)?) {
+        hardwareKeyHandler = handler
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        captureIncomingShareIfPresent(intent)
         val container = (application as WpsCloudBridgeApplication).container
 
-        setContent {
-            val settings by container.settingsRepository.settingsFlow.collectAsState(initial = null)
-            val dark = settings?.darkTheme ?: isSystemInDarkTheme()
-            val scope = rememberCoroutineScope()
-            SideEffect {
-                WindowCompat.getInsetsController(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
+        val composeView = ComposeView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setContent {
+                val settings by container.settingsRepository.settingsFlow.collectAsState(initial = null)
+                val dark = settings?.darkTheme ?: isSystemInDarkTheme()
+                val scope = rememberCoroutineScope()
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !dark
+                        isAppearanceLightNavigationBars = !dark
+                    }
                 }
-            }
-            WpsCloudBridgeTheme(dark, toggle = {
-                scope.launch { container.settingsRepository.setDarkTheme(!dark) }
-            }) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.surface
-                ) {
-                    WpsCloudBridgeRoot(
-                        activity = this,
-                        container = container
-                    )
+                WpsCloudBridgeTheme(dark, toggle = {
+                    scope.launch { container.settingsRepository.setDarkTheme(!dark) }
+                }) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.surface
+                    ) {
+                        CompositionLocalProvider(LocalHardwareModifierState provides hardwareModifierState) {
+                            WpsCloudBridgeRoot(
+                                activity = this@MainActivity,
+                                container = container
+                            )
+                        }
+                    }
                 }
             }
         }
+        val rootContainer = KeyInterceptFrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(composeView)
+        }
+        keyInterceptContainer = rootContainer
+        setContentView(rootContainer)
+        rootContainer.requestFocus()
+        DisplayRefreshRateHelper.applyPreferredRefreshRate(this)
     }
 }
 
 @Composable
 private fun WpsCloudBridgeRoot(
-    activity: ComponentActivity,
+    activity: MainActivity,
     container: AppContainer
 ) {
     val navController = rememberNavController()
@@ -127,12 +262,16 @@ private fun WpsCloudBridgeRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                val hadAllFiles = hasAllFiles
                 hasAllFiles = checkAllFilesAccess()
                 hasOverlay = Settings.canDrawOverlays(activity)
                 hasA11y = isAccessibilityEnabled(activity)
                 hasNotif = checkNotificationPermission(activity)
                 if (hasAllFiles) {
                     container.syncCoordinator.ensureWatcherRunning()
+                    if (!hadAllFiles && browserViewModel.uiState.value.isLocalStorage) {
+                        browserViewModel.refresh()
+                    }
                 }
                 settingsViewModel.refreshCacheSize()
             }
@@ -154,6 +293,7 @@ private fun WpsCloudBridgeRoot(
     }
 
     LaunchedEffect(Unit) {
+        container.oauthConfigRepository.clearLegacyCustomOneDriveIfBuiltIn()
         if (checkAllFilesAccess()) {
             container.syncCoordinator.ensureWatcherRunning()
             scope.launch { container.syncCoordinator.runScheduledCleanup() }
@@ -168,7 +308,15 @@ private fun WpsCloudBridgeRoot(
                     copyToClipboard(activity, "Share Link", event.url)
                     Toast.makeText(activity, activity.getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
                 }
+                is BrowserEvent.ShareLocalFile -> shareLocalFile(activity, event.filePath, event.mimeType)
                 is BrowserEvent.LaunchAuthIntent -> authLauncher.launch(event.intent)
+                is BrowserEvent.OpenExternalUrl -> {
+                    runCatching {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(event.url)))
+                    }.onFailure {
+                        Toast.makeText(activity, it.message ?: event.url, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
@@ -181,6 +329,19 @@ private fun WpsCloudBridgeRoot(
 
     val currentSettings = settings ?: return
     val startDestination = if (currentSettings.onboardingCompleted) "browser" else "onboarding"
+    val pendingShare by activity.pendingShareIntent.collectAsState()
+
+    LaunchedEffect(pendingShare, currentSettings.onboardingCompleted) {
+        val shareIntent = pendingShare ?: return@LaunchedEffect
+        activity.consumePendingShareIntent()
+        browserViewModel.handleIncomingShareIntent(activity, shareIntent)
+        if (currentSettings.onboardingCompleted && navController.currentDestination?.route != "browser") {
+            navController.navigate("browser") {
+                launchSingleTop = true
+                popUpTo("browser") { inclusive = false }
+            }
+        }
+    }
 
     val access = listOf(
         AccessOption(stringResource(R.string.all_files_access), stringResource(R.string.all_files_description),
@@ -225,7 +386,15 @@ private fun WpsCloudBridgeRoot(
             val browserState by browserViewModel.uiState.collectAsState()
             CloudBrowserScreen(
                 state = browserState,
+                hasAllFilesAccess = hasAllFiles,
+                onGrantAllFilesAccess = { openAllFilesAccessSettings(activity) },
                 onSelectAccount = browserViewModel::selectAccount,
+                onSelectBrowseScope = browserViewModel::selectBrowseScope,
+                onOpenSharedWithMe = browserViewModel::openSharedWithMeShortcut,
+                onOpenTrash = browserViewModel::openTrashShortcut,
+                onRestoreTrashItems = browserViewModel::restoreFromTrash,
+                onDeletePermanentlyItems = browserViewModel::deletePermanentlyFromTrash,
+                onOpenExternalUrl = browserViewModel::openExternalUrl,
                 onAddAccount = browserViewModel::startAddAccount,
                 onRemoveAccount = browserViewModel::removeAccount,
                 onSelectSidebarFilter = browserViewModel::selectSidebarFilter,
@@ -240,6 +409,8 @@ private fun WpsCloudBridgeRoot(
                 onRefresh = browserViewModel::refresh,
                 onItemClick = browserViewModel::onItemClick,
                 onTrackedFileClick = browserViewModel::openTrackedFile,
+                onOpenWithOtherApp = browserViewModel::openItemWithOtherApp,
+                onOpenTrackedWithOtherApp = browserViewModel::openTrackedFileWithOtherApp,
                 onExportGoogleDoc = browserViewModel::exportGoogleDocToWps,
                 onCreateNewFile = browserViewModel::createNewFile,
                 onCreateFolder = browserViewModel::createFolder,
@@ -247,33 +418,63 @@ private fun WpsCloudBridgeRoot(
                 onMoveToTrash = browserViewModel::moveToTrash,
                 onMoveItemsToTrash = browserViewModel::moveItemsToTrash,
                 onToggleSelectItem = browserViewModel::toggleSelectItem,
+                onModifierSelectItem = browserViewModel::handleModifierSelect,
+                onFocusSelectionAnchor = browserViewModel::setSelectionAnchor,
                 onToggleSelectAll = browserViewModel::toggleSelectAllVisible,
                 onClearSelection = browserViewModel::clearSelection,
                 onCutItems = { browserViewModel.stageClipboard(th.gigabeat.wpscloudbridge.domain.model.ClipboardMode.MOVE, it) },
                 onCopyItems = { browserViewModel.stageClipboard(th.gigabeat.wpscloudbridge.domain.model.ClipboardMode.COPY, it) },
                 onClearClipboard = browserViewModel::clearClipboard,
                 onPasteClipboard = browserViewModel::pasteClipboard,
+                onDropItemsToDestination = browserViewModel::moveItemsToDestination,
+                onUploadIncomingShare = browserViewModel::uploadIncomingShare,
+                onCancelIncomingShare = browserViewModel::clearIncomingShare,
+                onRegisterKeyHandler = activity::setHardwareKeyHandler,
+                onRequestKeyFocus = { activity.requestKeyContainerFocus(forceSelf = true) },
                 onResolveGoogleNativeChoice = browserViewModel::resolveGoogleNativeChoice,
                 onResolveDuplicateChoice = browserViewModel::resolveDuplicateChoice,
                 onSetTransferMinimized = browserViewModel::setTransferMinimized,
                 onCancelTransfer = browserViewModel::cancelTransfer,
                 onShareLink = browserViewModel::shareItemLink,
                 onTogglePinItem = browserViewModel::togglePin,
+                onMakeItemsOffline = browserViewModel::makeItemsAvailableOffline,
                 onTogglePinFolder = browserViewModel::togglePinFolder,
                 onTogglePinCurrentFolder = browserViewModel::togglePinCurrentFolder,
                 onOpenPinnedFolder = browserViewModel::openPinnedFolder,
                 onUnpinFolder = browserViewModel::unpinFolder,
+                onToggleShortcutsExpanded = browserViewModel::toggleShortcutsExpanded,
+                onTogglePinnedFoldersExpanded = browserViewModel::togglePinnedFoldersExpanded,
                 onTogglePinTracked = browserViewModel::togglePinTracked,
+                onClearSyncedOffline = browserViewModel::clearSyncedOfflineFiles,
+                onClearFileCache = browserViewModel::clearFileCache,
+                onConfirmForceClearFileCache = browserViewModel::confirmForceClearFileCache,
+                onDismissClearFileCachePrompt = browserViewModel::dismissClearFileCachePrompt,
+                onOpenSourceFolder = browserViewModel::openSourceFolder,
                 onForceSync = browserViewModel::forceSync,
                 onOpenConflict = browserViewModel::openConflictPrompt,
                 onResolveConflict = browserViewModel::resolveConflict,
                 onDismissConflict = browserViewModel::dismissConflictPrompt,
+                onOpenProperties = browserViewModel::openProperties,
+                onDismissProperties = browserViewModel::dismissProperties,
+                onOpenQuickPreview = browserViewModel::openQuickPreview,
+                onRetryQuickPreview = browserViewModel::retryQuickPreview,
+                onOpenFromQuickPreview = browserViewModel::openFromQuickPreview,
+                onDismissQuickPreview = browserViewModel::dismissQuickPreview,
+                onOpenVersionHistory = browserViewModel::openVersionHistory,
+                onRestoreVersionSnapshot = browserViewModel::restoreVersionSnapshot,
+                onDeleteVersionSnapshot = browserViewModel::deleteVersionSnapshot,
+                onDismissVersionHistory = browserViewModel::dismissVersionHistory,
+                onCopyText = { label, text ->
+                    copyToClipboard(activity, label, text)
+                    Toast.makeText(activity, activity.getString(R.string.copied, label), Toast.LENGTH_SHORT).show()
+                },
                 onOpenSettings = { navController.navigate("settings") }
             )
         }
 
         composable("settings") {
             val settingsState by settingsViewModel.uiState.collectAsState()
+            LaunchedEffect(Unit) { settingsViewModel.refreshCacheSize() }
             SettingsAndLogsScreen(
                 state = settingsState,
                 options = access,
@@ -286,6 +487,7 @@ private fun WpsCloudBridgeRoot(
                 onCacheMaxAgeDaysChange = settingsViewModel::setCacheMaxAgeDays,
                 onCacheMaxSizeMbChange = settingsViewModel::setCacheMaxSizeMb,
                 onClearCacheNow = settingsViewModel::clearCacheNow,
+                onClearAllOfflineFiles = settingsViewModel::clearAllOfflineFiles,
                 onRetryUpload = settingsViewModel::retryUpload,
                 onSaveCustomOAuthClientIds = settingsViewModel::saveCustomOAuthClientIds,
                 onResetCustomOAuthClientIds = settingsViewModel::resetCustomOAuthClientIds,
@@ -355,6 +557,21 @@ private fun openAppDetailsSettings(context: Context) {
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+private fun shareLocalFile(context: Context, filePath: String, mimeType: String) {
+    try {
+        val file = java.io.File(filePath)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_file)))
+    } catch (e: Exception) {
+        Toast.makeText(context, context.getString(R.string.share_file_error, e.message.orEmpty()), Toast.LENGTH_SHORT).show()
+    }
 }
 
 @Suppress("UNCHECKED_CAST")

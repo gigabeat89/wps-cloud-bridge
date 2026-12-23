@@ -591,6 +591,219 @@ class OneDriveProviderTest {
         assertEquals("/v1.0/me/drive/items/copied-99", metaReq.path)
     }
 
+    @Test
+    fun listSharedWithMe_mapsRemoteItemsAndRoutesRemoteDriveCalls() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "value": [
+                        {
+                          "id": "outer-1",
+                          "name": "Team Budget",
+                          "remoteItem": {
+                            "id": "remote-folder-1",
+                            "name": "Team Budget",
+                            "folder": { "childCount": 3 },
+                            "parentReference": { "driveId": "owner-drive-77", "id": "owner-root" },
+                            "shared": { "owner": { "user": { "displayName": "Alice Manager" } } }
+                          }
+                        },
+                        {
+                          "id": "outer-2",
+                          "name": "Q4.xlsx",
+                          "remoteItem": {
+                            "id": "remote-file-2",
+                            "name": "Q4.xlsx",
+                            "size": 4096,
+                            "file": { "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+                            "parentReference": { "driveId": "owner-drive-77", "id": "owner-root" },
+                            "shared": { "owner": { "user": { "displayName": "Bob Lead" } } }
+                          }
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "value": [
+                        {
+                          "id": "nested-doc-9",
+                          "name": "Plan.docx",
+                          "size": 1024,
+                          "file": { "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+                          "parentReference": { "driveId": "owner-drive-77", "id": "remote-folder-1" }
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("xlsx-bytes"))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "id": "remote-file-2",
+                      "name": "Q4.xlsx",
+                      "size": 10,
+                      "eTag": "\"etag-shared\"",
+                      "file": { "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val shared = provider.listSharedWithMe("acc-1")
+        assertEquals(2, shared.size)
+        val folder = shared[0]
+        val file = shared[1]
+        assertTrue(folder.isFolder)
+        assertEquals("Team Budget", folder.name)
+        assertEquals("Alice Manager", folder.sharedBy)
+        assertTrue(folder.isSharedWithMe)
+        assertEquals(OneDriveProvider.encodeRemoteItemId("owner-drive-77", "remote-folder-1"), folder.id)
+
+        assertFalse(file.isFolder)
+        assertEquals("Q4.xlsx", file.name)
+        assertEquals("Bob Lead", file.sharedBy)
+        assertEquals(OneDriveProvider.encodeRemoteItemId("owner-drive-77", "remote-file-2"), file.id)
+
+        val children = provider.listChildren("acc-1", folder.id)
+        assertEquals(1, children.size)
+        assertEquals(OneDriveProvider.encodeRemoteItemId("owner-drive-77", "nested-doc-9"), children[0].id)
+
+        val dest = tempFolder.newFile("Q4.xlsx")
+        val downloaded = provider.downloadFile("acc-1", file.id, dest)
+        assertEquals("xlsx-bytes", dest.readText())
+        assertEquals(file.id, downloaded.id)
+
+        val req1 = server.takeRequest()
+        assertEquals("/v1.0/me/drive/sharedWithMe", req1.path)
+        val req2 = server.takeRequest()
+        assertEquals("/v1.0/drives/owner-drive-77/items/remote-folder-1/children", req2.path)
+        val req3 = server.takeRequest()
+        assertEquals("/v1.0/drives/owner-drive-77/items/remote-file-2/content", req3.path)
+        val req4 = server.takeRequest()
+        assertEquals("/v1.0/drives/owner-drive-77/items/remote-file-2", req4.path)
+    }
+
+    @Test
+    fun getMetadata_parsesCreatedPeopleHashesAndChildCount() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "id": "doc-99",
+                      "name": "Spec.docx",
+                      "size": 4096,
+                      "eTag": "\"etag-99\"",
+                      "createdDateTime": "2026-01-02T03:04:05Z",
+                      "lastModifiedDateTime": "2026-06-07T08:09:10Z",
+                      "createdBy": { "user": { "displayName": "Alice", "email": "alice@example.com" } },
+                      "lastModifiedBy": { "user": { "displayName": "Bob" } },
+                      "webUrl": "https://onedrive.live.com/spec",
+                      "file": {
+                        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "hashes": {
+                          "sha256Hash": "ABCD1234",
+                          "quickXorHash": "QXOR=="
+                        }
+                      }
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "id": "dir-77",
+                      "name": "Archive",
+                      "size": 987654,
+                      "folder": { "childCount": 14 }
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val file = provider.getMetadata("acc-1", "doc-99")
+        assertEquals(Instant.parse("2026-01-02T03:04:05Z").toEpochMilli(), file.createdTimeMillis)
+        assertEquals("Alice (alice@example.com)", file.createdBy)
+        assertEquals("Bob", file.lastModifiedBy)
+        assertEquals("ABCD1234", file.sha256Checksum)
+        assertEquals("QXOR==", file.quickXorHash)
+
+        val folder = provider.getMetadata("acc-1", "dir-77")
+        assertTrue(folder.isFolder)
+        assertEquals(987654L, folder.sizeBytes)
+        assertEquals(14, folder.childCount)
+    }
+
+    @Test
+    fun trashListRestoreAndPermanentDeleteWorkWithTrashStore() = runTest {
+        val trashStore = OneDriveTrashStore(File(tempFolder.root, "od_trash.json"))
+        val od = OneDriveProvider(
+            httpClient = OkHttpClient(),
+            accessTokenProvider = { "test-access-token" },
+            baseUrl = server.url("/v1.0").toString(),
+            trashStore = trashStore
+        )
+        trashStore.recordTrashed(
+            "acc-1",
+            th.gigabeat.wpscloudbridge.domain.model.CloudItem(
+                id = "item-del-1",
+                name = "Report.docx",
+                mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                isFolder = false,
+                sizeBytes = 1024
+            )
+        )
+        assertEquals(listOf("item-del-1"), od.listTrash("acc-1").map { it.id })
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"item-del-1","name":"Report.docx","size":1024}"""
+            )
+        )
+        val restored = od.restoreFromTrash("acc-1", "item-del-1")
+        assertEquals("item-del-1", restored.id)
+        assertTrue(od.listTrash("acc-1").isEmpty())
+        val req1 = server.takeRequest()
+        assertEquals("POST", req1.method)
+        assertEquals("/v1.0/me/drive/items/item-del-1/restore", req1.path)
+
+        trashStore.recordTrashed(
+            "acc-1",
+            th.gigabeat.wpscloudbridge.domain.model.CloudItem(
+                id = "item-del-2",
+                name = "Old.pdf",
+                mimeType = "application/pdf",
+                isFolder = false
+            )
+        )
+        server.enqueue(MockResponse().setResponseCode(204))
+        od.deletePermanently("acc-1", "item-del-2")
+        assertTrue(od.listTrash("acc-1").isEmpty())
+        val req2 = server.takeRequest()
+        assertEquals("POST", req2.method)
+        assertEquals("/v1.0/me/drive/items/item-del-2/permanentDelete", req2.path)
+    }
+
     private fun trackedFile(
         remoteFileId: String,
         remoteEtag: String?,

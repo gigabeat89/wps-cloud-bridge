@@ -18,12 +18,17 @@ import th.gigabeat.wpscloudbridge.data.auth.OAuthClientConfig
 import th.gigabeat.wpscloudbridge.data.local.AppSettings
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.SyncLogEntity
+import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
+import th.gigabeat.wpscloudbridge.util.FileUtils
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val oauthConfig: OAuthClientConfig? = null,
     val cacheSizeBytes: Long = 0L,
+    val offlineCount: Int = 0,
+    val offlineUnsyncedCount: Int = 0,
+    val offlineSizeBytes: Long = 0L,
     val logs: List<SyncLogEntity> = emptyList(),
     val pendingQueue: List<TrackedFileEntity> = emptyList()
 )
@@ -39,12 +44,19 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         container.oauthConfigRepository.configFlow,
         _cacheSizeBytes,
         container.database.syncLogDao().observeRecent(100),
-        container.database.trackedFileDao().observeAttentionNeeded()
-    ) { settings, oauth, cacheBytes, logs, pending ->
+        container.database.trackedFileDao().observeAll()
+    ) { settings, oauth, cacheBytes, logs, allTracked ->
+        val pending = allTracked.filter { it.syncStatus != SyncStatus.SYNCED }
+        val offline = allTracked.filter { it.isPinned }
+        val offlineUnsynced = offline.count { it.syncStatus != SyncStatus.SYNCED }
+        val offlineBytes = offline.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
         SettingsUiState(
             settings = settings,
             oauthConfig = oauth,
             cacheSizeBytes = cacheBytes,
+            offlineCount = offline.size,
+            offlineUnsyncedCount = offlineUnsynced,
+            offlineSizeBytes = offlineBytes,
             logs = logs,
             pendingQueue = pending
         )
@@ -93,6 +105,22 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             }
             refreshCacheSize()
             _toastEvents.emit(container.appString(R.string.cache_cleared, count))
+        }
+    }
+
+    fun clearAllOfflineFiles() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                container.syncCoordinator.clearAllOfflineFiles()
+            }
+            refreshCacheSize()
+            _toastEvents.emit(
+                container.appString(
+                    R.string.clear_offline_full_done,
+                    result.removedCount,
+                    FileUtils.formatBytes(result.freedBytes)
+                )
+            )
         }
     }
 

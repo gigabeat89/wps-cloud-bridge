@@ -24,6 +24,9 @@ import androidx.compose.ui.unit.*
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 
+private val FolderShadowShape = RoundedCornerShape(10.dp)
+private val PaperTagShape = RoundedCornerShape(3.dp)
+
 @Composable
 internal fun FolderArt(name: String, width: Dp) {
     val symbol = with(Icons.Outlined) {
@@ -44,14 +47,27 @@ internal fun FolderArt(name: String, width: Dp) {
     }
     Box(Modifier.width(width).aspectRatio(108f / 88), contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxWidth(.9f).fillMaxHeight(.48f).offset(y = width * .18f)
-            .shadow(6.dp, RoundedCornerShape(10.dp), ambientColor = Color(0xFF0063B6), spotColor = Color(0xFF0063B6))
-            .background(Color(0xFF45B6FF), RoundedCornerShape(10.dp)))
+            .shadow(6.dp, FolderShadowShape, ambientColor = Color(0xFF0063B6), spotColor = Color(0xFF0063B6))
+            .background(Color(0xFF45B6FF), FolderShadowShape))
         Image(painterResource(R.drawable.ic_directory), null, Modifier.fillMaxSize())
         if (symbol != null) {
             Icon(symbol, null, Modifier.size(width * .31f).offset(y = width * .1f), Color(0x990376B4))
         }
     }
 }
+
+private val PaperPagePath = Path().apply {
+    moveTo(8f, 2f); lineTo(27f, 2f); lineTo(37f, 12f); lineTo(37f, 39f)
+    quadraticTo(37f, 42f, 34f, 42f); lineTo(8f, 42f)
+    quadraticTo(5f, 42f, 5f, 39f); lineTo(5f, 5f)
+    quadraticTo(5f, 2f, 8f, 2f); close()
+}
+
+private val PaperFoldPath = Path().apply {
+    moveTo(27f, 2f); lineTo(27f, 12f); lineTo(37f, 12f); close()
+}
+
+private val PaperStroke = Stroke(1f)
 
 @Composable
 internal fun Paper(ext: String, mime: String = "", large: Boolean = false) {
@@ -68,26 +84,20 @@ internal fun Paper(ext: String, mime: String = "", large: Boolean = false) {
         "PDF" -> Color(0xFFDF333D)
         else -> Color(0xFF657790)
     }
+    val lineTint = tint.copy(alpha = 0.58f)
     val factor = if (large) 1.48f else 1f
     Box(Modifier.size(40.dp * factor, 44.dp * factor)) {
         Canvas(Modifier.fillMaxSize()) {
-            scale(size.width / 40, pivot = Offset.Zero) {
-                val page = Path().apply {
-                    moveTo(8f, 2f); lineTo(27f, 2f); lineTo(37f, 12f); lineTo(37f, 39f)
-                    quadraticTo(37f, 42f, 34f, 42f); lineTo(8f, 42f)
-                    quadraticTo(5f, 42f, 5f, 39f); lineTo(5f, 5f)
-                    quadraticTo(5f, 2f, 8f, 2f); close()
-                }
-                drawPath(page, Color(0xFFFAFCFF))
-                drawPath(page, Color(0xFFC8D2E0), style = Stroke(1f))
-                drawPath(Path().apply {
-                    moveTo(27f, 2f); lineTo(27f, 12f); lineTo(37f, 12f); close()
-                }, Color(0xFFD8E0EC))
-                for (y in listOf(15f, 19f)) drawLine(tint.copy(.58f), Offset(11f,y), Offset(28f,y), 1.8f)
+            scale(size.width / 40f, pivot = Offset.Zero) {
+                drawPath(PaperPagePath, Color(0xFFFAFCFF))
+                drawPath(PaperPagePath, Color(0xFFC8D2E0), style = PaperStroke)
+                drawPath(PaperFoldPath, Color(0xFFD8E0EC))
+                drawLine(lineTint, Offset(11f, 15f), Offset(28f, 15f), 1.8f)
+                drawLine(lineTint, Offset(11f, 19f), Offset(28f, 19f), 1.8f)
             }
         }
         Box(Modifier.offset(1.dp * factor, 23.dp * factor).size(34.dp * factor, 16.dp * factor)
-            .background(tint, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
+            .background(tint, PaperTagShape), contentAlignment = Alignment.Center) {
             Text(tag, color = Color.White, fontSize = (9.5f * factor).sp, lineHeight = (12 * factor).sp,
                 fontWeight = FontWeight.Bold, maxLines = 1)
         }

@@ -7,6 +7,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.TabletAndroid
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,8 +34,22 @@ fun BridgeMark(size: Dp = 44.dp) {
 
 @Composable
 fun ProviderIcon(provider: CloudProviderType) {
-    val logo = if (provider == CloudProviderType.ONEDRIVE) R.drawable.ic_onedrive else R.drawable.ic_gdrive
-    Image(painterResource(logo), null, Modifier.size(25.dp))
+    when (provider) {
+        CloudProviderType.ONEDRIVE -> Image(painterResource(R.drawable.ic_onedrive), null, Modifier.size(25.dp))
+        CloudProviderType.GOOGLE_DRIVE -> Image(painterResource(R.drawable.ic_gdrive), null, Modifier.size(25.dp))
+        CloudProviderType.LOCAL_STORAGE -> Icon(
+            imageVector = Icons.Outlined.TabletAndroid,
+            contentDescription = null,
+            modifier = Modifier.size(25.dp),
+            tint = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+fun CloudProviderType.localizedDisplayName(): String = when (this) {
+    CloudProviderType.LOCAL_STORAGE -> stringResource(R.string.local_storage)
+    else -> displayName
 }
 
 @Composable
@@ -57,7 +73,7 @@ fun <T> Segments(
             val active = value == selected
             val fill = if (LocalDark.current) colors.surfaceContainerHighest else colors.surface
             Box(
-                (if (equalWidth) Modifier.weight(1f) else Modifier.width(48.dp))
+                (if (equalWidth) Modifier.weight(1f) else Modifier.widthIn(min = 48.dp))
                     .heightIn(min = 40.dp)
                     .then(if (active) Modifier.shadow(3.dp, CircleShape).background(fill, CircleShape) else Modifier)
                     .clip(CircleShape).selectable(active, role = Role.RadioButton) { onSelect(value) },
