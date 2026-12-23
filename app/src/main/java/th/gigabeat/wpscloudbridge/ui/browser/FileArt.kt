@@ -3,29 +3,41 @@ package th.gigabeat.wpscloudbridge.ui.browser
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+import th.gigabeat.wpscloudbridge.util.LocalThumbnailLoader
+import th.gigabeat.wpscloudbridge.util.PreviewKind
+import th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
+import th.gigabeat.wpscloudbridge.util.ThumbnailRequest
 
 private val FolderShadowShape = RoundedCornerShape(10.dp)
 private val PaperTagShape = RoundedCornerShape(3.dp)
+private val ThumbShapeSmall = RoundedCornerShape(8.dp)
+private val ThumbShapeLarge = RoundedCornerShape(10.dp)
 
 @Composable
 internal fun FolderArt(name: String, width: Dp) {
@@ -100,6 +112,69 @@ internal fun Paper(ext: String, mime: String = "", large: Boolean = false) {
             .background(tint, PaperTagShape), contentAlignment = Alignment.Center) {
             Text(tag, color = Color.White, fontSize = (9.5f * factor).sp, lineHeight = (12 * factor).sp,
                 fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+internal fun FileVisual(
+    item: CloudItem,
+    tracked: TrackedFileEntity?,
+    accountId: String?,
+    provider: CloudProviderType?,
+    isLocal: Boolean,
+    large: Boolean = false
+) {
+    val isImage = QuickPreviewHelper.detectKind(item.name, item.mimeType) == PreviewKind.IMAGE
+    val loader = if (isImage) LocalThumbnailLoader.current else null
+    val localPath = if (isLocal) item.id else tracked?.localPath
+    val thumbUrl = item.thumbnailUrl
+    val hasSource = !localPath.isNullOrBlank() || !thumbUrl.isNullOrBlank()
+
+    if (!isImage || loader == null || !hasSource) {
+        Paper(item.extension, item.mimeType, large = large)
+        return
+    }
+
+    val targetPx = if (large) ThumbnailRequest.THUMB_GRID_PX else ThumbnailRequest.THUMB_LIST_PX
+    val effectiveAccountId = tracked?.accountId ?: accountId
+    val effectiveProvider = tracked?.provider ?: provider
+    val cacheKey = "${effectiveAccountId.orEmpty()}|${item.id}|${item.modifiedTimeMillis}|$targetPx"
+    var bitmap by remember(cacheKey) { mutableStateOf(loader.getMemoryCached(cacheKey)) }
+
+    LaunchedEffect(cacheKey, localPath, thumbUrl) {
+        if (bitmap == null) {
+            bitmap = loader.load(
+                ThumbnailRequest(
+                    cacheKey = cacheKey,
+                    localFilePath = localPath,
+                    thumbnailUrl = thumbUrl,
+                    accountId = effectiveAccountId,
+                    allowBearerAuthFallback = effectiveProvider == CloudProviderType.GOOGLE_DRIVE,
+                    targetPx = targetPx
+                )
+            )
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded == null) {
+        Paper(item.extension, item.mimeType, large = large)
+    } else {
+        val c = MaterialTheme.colorScheme
+        val shape = if (large) ThumbShapeLarge else ThumbShapeSmall
+        Box(
+            modifier = (if (large) Modifier.size(92.dp, 65.dp) else Modifier.size(40.dp, 44.dp))
+                .clip(shape)
+                .background(c.surfaceVariant)
+                .border(1.dp, c.outlineVariant.copy(alpha = 0.7f), shape)
+        ) {
+            Image(
+                bitmap = loaded,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
         }
     }
 }

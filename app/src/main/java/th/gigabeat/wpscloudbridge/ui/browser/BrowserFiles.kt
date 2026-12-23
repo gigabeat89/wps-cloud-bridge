@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
@@ -160,6 +161,7 @@ internal fun BrowserFiles(
     focusedKey: String?,
     keyboardFocusToken: Int = 0,
     onFocusedKeyChange: (String?) -> Unit,
+    onLayoutColumnsChanged: (folderColumns: Int, fileColumns: Int) -> Unit = { _, _ -> },
     filter: (FileTypeFilter) -> Unit,
     setOrder: (FileOrder) -> Unit,
     setFolderOrder: (FileOrder) -> Unit,
@@ -192,7 +194,10 @@ internal fun BrowserFiles(
     var expanded by rememberSaveable(state.selectedAccountId, state.currentFolderId, state.sidebarFilter, state.browseScope) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val density = LocalDensity.current
+    var rawColumnWidths by remember(context) { mutableStateOf(BrowserLayoutPrefs.loadDetailsColumns(context)) }
+    var dragStartWidths by remember { mutableStateOf(rawColumnWidths) }
     val dragController = LocalFileDragDropController.current
     val canDragItems = cloud && !isSharedRoot && !isTrash && !state.transferState.isRunning && state.selectedAccount != null
     val latestState by rememberUpdatedState(state)
@@ -267,10 +272,18 @@ internal fun BrowserFiles(
         val folderWidth = (width / columns * .63f).coerceIn(68.dp, 112.dp)
         val details = mode == FileViewMode.DETAILS && width >= 670.dp
         val wide = width >= 950.dp
+        val fixedOverheadDp = 8f + (if (selectionMode) 44f else 0f) + (if (!isLocalBrowse && !isTrash) 40f else 0f) + 48f
+        val columnWidths = remember(rawColumnWidths, width, wide, fixedOverheadDp) {
+            rawColumnWidths.clampedToFit(width.value, wide, fixedOverheadDp)
+        }
+        val latestColumnWidths by rememberUpdatedState(columnWidths)
         val perRow = when (mode) {
             FileViewMode.GRID -> columns
             FileViewMode.TILES -> (width.value / 350).toInt().coerceAtLeast(1)
             else -> 1
+        }
+        LaunchedEffect(columns, perRow) {
+            onLayoutColumnsChanged(columns, perRow)
         }
         val folderRows = remember(folders, columns, expanded) {
             (if (expanded) folders else folders.take(columns)).chunked(columns)
@@ -488,13 +501,92 @@ internal fun BrowserFiles(
                 }
             }
             if (details && entries.isNotEmpty()) item("head") {
+                val saveColumns = { BrowserLayoutPrefs.saveDetailsColumns(context, rawColumnWidths) }
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (selectionMode) Spacer(Modifier.width(44.dp))
-                    SortHeader(FileSortField.NAME, state, sort, Modifier.weight(1f))
-                    SortHeader(FileSortField.MODIFIED, state, sort, Modifier.width(150.dp))
-                    if (wide) SortHeader(FileSortField.TYPE, state, sort, Modifier.width(120.dp))
-                    SortHeader(FileSortField.SIZE, state, sort, Modifier.width(100.dp))
-                    Text(stringResource(R.string.status), Modifier.width(136.dp), c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    SortHeader(FileSortField.NAME, state, sort, Modifier.weight(1f).padding(end = 6.dp))
+                    Box(Modifier.width(columnWidths.modifiedDp.dp), contentAlignment = Alignment.CenterStart) {
+                        SortHeader(FileSortField.MODIFIED, state, sort, Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp))
+                        ColumnResizeHandle(
+                            modifier = Modifier.align(Alignment.CenterStart),
+                            onDragStart = { dragStartWidths = latestColumnWidths },
+                            onDragDeltaDp = { dx ->
+                                rawColumnWidths = dragStartWidths.resizeNameModified(dx, width.value, wide, fixedOverheadDp)
+                            },
+                            onDragEnd = saveColumns,
+                            onDoubleTapReset = {
+                                rawColumnWidths = rawColumnWidths.copy(modifiedDp = DetailsColumnWidths.DEFAULT_MODIFIED_DP)
+                                saveColumns()
+                            }
+                        )
+                    }
+                    if (wide) {
+                        Box(Modifier.width(columnWidths.typeDp.dp), contentAlignment = Alignment.CenterStart) {
+                            SortHeader(FileSortField.TYPE, state, sort, Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp))
+                            ColumnResizeHandle(
+                                modifier = Modifier.align(Alignment.CenterStart),
+                                onDragStart = { dragStartWidths = latestColumnWidths },
+                                onDragDeltaDp = { dx ->
+                                    rawColumnWidths = dragStartWidths.resizeModifiedNext(dx, wide = true)
+                                },
+                                onDragEnd = saveColumns,
+                                onDoubleTapReset = {
+                                    rawColumnWidths = rawColumnWidths.copy(
+                                        modifiedDp = DetailsColumnWidths.DEFAULT_MODIFIED_DP,
+                                        typeDp = DetailsColumnWidths.DEFAULT_TYPE_DP
+                                    )
+                                    saveColumns()
+                                }
+                            )
+                        }
+                    }
+                    Box(Modifier.width(columnWidths.sizeDp.dp), contentAlignment = Alignment.CenterStart) {
+                        SortHeader(FileSortField.SIZE, state, sort, Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp))
+                        ColumnResizeHandle(
+                            modifier = Modifier.align(Alignment.CenterStart),
+                            onDragStart = { dragStartWidths = latestColumnWidths },
+                            onDragDeltaDp = { dx ->
+                                rawColumnWidths = if (wide) {
+                                    dragStartWidths.resizeTypeSize(dx)
+                                } else {
+                                    dragStartWidths.resizeModifiedNext(dx, wide = false)
+                                }
+                            },
+                            onDragEnd = saveColumns,
+                            onDoubleTapReset = {
+                                rawColumnWidths = rawColumnWidths.copy(
+                                    sizeDp = DetailsColumnWidths.DEFAULT_SIZE_DP,
+                                    typeDp = if (wide) DetailsColumnWidths.DEFAULT_TYPE_DP else rawColumnWidths.typeDp
+                                )
+                                saveColumns()
+                            }
+                        )
+                    }
+                    Box(Modifier.width(columnWidths.statusDp.dp), contentAlignment = Alignment.CenterStart) {
+                        Text(
+                            stringResource(R.string.status),
+                            Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp),
+                            c.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        ColumnResizeHandle(
+                            modifier = Modifier.align(Alignment.CenterStart),
+                            onDragStart = { dragStartWidths = latestColumnWidths },
+                            onDragDeltaDp = { dx ->
+                                rawColumnWidths = dragStartWidths.resizeSizeStatus(dx)
+                            },
+                            onDragEnd = saveColumns,
+                            onDoubleTapReset = {
+                                rawColumnWidths = rawColumnWidths.copy(
+                                    sizeDp = DetailsColumnWidths.DEFAULT_SIZE_DP,
+                                    statusDp = DetailsColumnWidths.DEFAULT_STATUS_DP
+                                )
+                                saveColumns()
+                            }
+                        )
+                    }
                     if (!isLocalBrowse && !isTrash) Spacer(Modifier.width(40.dp))
                     Spacer(Modifier.width(48.dp))
                 }
@@ -522,12 +614,16 @@ internal fun BrowserFiles(
                         val isArmed = dragController?.armedItemKey == entry.key
                         Box(Modifier.weight(1f)) {
                             val isLocalEntry = isLocalBrowse && !entry.shortcut
+                            val entryAccountId = entry.tracked?.accountId ?: state.selectedAccountId
+                            val entryProvider = entry.tracked?.provider ?: state.selectedAccount?.provider
                             val sourceLocation = if (entry.shortcut && entry.tracked != null) {
                                 formatTrackedSourceLocation(entry.tracked, accountsById, providerCounts)
                             } else null
                             if (mode == FileViewMode.GRID) {
                                 GridFile(
                                     entry = entry,
+                                    accountId = entryAccountId,
+                                    provider = entryProvider,
                                     sourceLocation = sourceLocation,
                                     isLocal = isLocalEntry,
                                     isSharedRoot = isSharedRoot,
@@ -549,6 +645,8 @@ internal fun BrowserFiles(
                             } else {
                                 FileRow(
                                     entry = entry,
+                                    accountId = entryAccountId,
+                                    provider = entryProvider,
                                     sourceLocation = sourceLocation,
                                     isLocal = isLocalEntry,
                                     isSharedRoot = isSharedRoot,
@@ -569,7 +667,8 @@ internal fun BrowserFiles(
                                     details = details,
                                     wide = wide,
                                     tile = mode == FileViewMode.TILES,
-                                    width = width
+                                    width = width,
+                                    columnWidths = columnWidths
                                 )
                             }
                         }
@@ -673,7 +772,14 @@ private fun OptionsMenu(state: BrowserUiState, setOrder: (FileOrder) -> Unit, vi
 @Composable
 private fun SortHeader(field: FileSortField, state: BrowserUiState, sort: (FileSortField) -> Unit, modifier: Modifier) {
     Row(modifier.heightIn(min = 48.dp).clickable { sort(field) }, verticalAlignment = Alignment.CenterVertically) {
-        Text(field.heading(state), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            field.heading(state),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
         OrderIndicator(state.order, field)
     }
 }
@@ -894,6 +1000,8 @@ private fun FolderCard(
 @Composable
 private fun FileRow(
     entry: BrowserEntry,
+    accountId: String?,
+    provider: CloudProviderType?,
     sourceLocation: String?,
     isLocal: Boolean,
     isSharedRoot: Boolean,
@@ -914,7 +1022,8 @@ private fun FileRow(
     details: Boolean,
     wide: Boolean,
     tile: Boolean,
-    width: Dp
+    width: Dp,
+    columnWidths: DetailsColumnWidths = DetailsColumnWidths()
 ) {
     val item = entry.item
     val tracked = entry.tracked
@@ -1005,7 +1114,15 @@ private fun FileRow(
                     modifier = Modifier.padding(end = 4.dp)
                 )
             }
-            if (item.isFolder) FolderArt(item.name, 40.dp) else Paper(item.extension, item.mimeType)
+            if (item.isFolder) FolderArt(item.name, 40.dp)
+            else FileVisual(
+                item = item,
+                tracked = tracked,
+                accountId = accountId,
+                provider = provider,
+                isLocal = isLocal,
+                large = false
+            )
             Column(Modifier.weight(1f).padding(horizontal = if (thin) 8.dp else 15.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val nameModifier = Modifier
@@ -1086,16 +1203,39 @@ private fun FileRow(
                 }
             }
             if (details) {
-                Text(date, Modifier.width(150.dp), c.onSurfaceVariant, style = t.bodyMedium)
-                if (wide) Text(when {
-                    item.isFolder -> stringResource(R.string.folder)
-                    item.extension.isEmpty() && !item.isGoogleNativeDoc -> stringResource(R.string.file)
-                    else -> resolveFileTypeLabel(item.extension, item.mimeType, false)
-                }, Modifier.width(120.dp),
-                    c.onSurfaceVariant, style = t.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(entry.sizeLabel, Modifier.width(100.dp), c.onSurfaceVariant, style = t.bodySmall)
+                Text(
+                    date,
+                    Modifier.width(columnWidths.modifiedDp.dp).padding(start = 10.dp, end = 6.dp),
+                    c.onSurfaceVariant,
+                    style = t.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (wide) Text(
+                    when {
+                        item.isFolder -> stringResource(R.string.folder)
+                        item.extension.isEmpty() && !item.isGoogleNativeDoc -> stringResource(R.string.file)
+                        else -> resolveFileTypeLabel(item.extension, item.mimeType, false)
+                    },
+                    Modifier.width(columnWidths.typeDp.dp).padding(start = 10.dp, end = 6.dp),
+                    c.onSurfaceVariant,
+                    style = t.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    entry.sizeLabel,
+                    Modifier.width(columnWidths.sizeDp.dp).padding(start = 10.dp, end = 6.dp),
+                    c.onSurfaceVariant,
+                    style = t.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            if (!thin) Box(Modifier.width(136.dp)) { Status(entry, isLocal, isTrash, actions) }
+            if (!thin) Box(
+                Modifier.width(if (details) columnWidths.statusDp.dp else 136.dp)
+                    .padding(start = if (details) 10.dp else 0.dp, end = if (details) 6.dp else 0.dp)
+            ) { Status(entry, isLocal, isTrash, actions) }
             if (!thin) {
                 if (!selectionMode && entry.canStar(isLocal, isTrash)) {
                     StarToggleButton(
@@ -1189,6 +1329,8 @@ private fun DropHereBadge(modifier: Modifier = Modifier) {
 @Composable
 private fun GridFile(
     entry: BrowserEntry,
+    accountId: String?,
+    provider: CloudProviderType?,
     sourceLocation: String?,
     isLocal: Boolean,
     isSharedRoot: Boolean,
@@ -1293,7 +1435,14 @@ private fun GridFile(
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (entry.item.isFolder) FolderArt(entry.item.name, 80.dp)
-            else Paper(entry.item.extension, entry.item.mimeType, large = true)
+            else FileVisual(
+                item = entry.item,
+                tracked = entry.tracked,
+                accountId = accountId,
+                provider = provider,
+                isLocal = isLocal,
+                large = true
+            )
             val nameModifier = Modifier
                 .padding(top = 8.dp)
                 .clip(NameShape8)

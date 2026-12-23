@@ -176,7 +176,7 @@ class OneDriveProviderTest {
         assertEquals("https://onedrive.live.com/zeta", items[3].webViewLink)
         assertEquals(Instant.parse("2026-12-20T12:00:00Z").toEpochMilli(), items[3].modifiedTimeMillis)
 
-        assertEquals("/v1.0/me/drive/root/children", server.takeRequest().path)
+        assertEquals("/v1.0/me/drive/root/children?${OneDriveProvider.THUMBNAILS_EXPAND_QUERY}", server.takeRequest().path)
         assertEquals("/v1.0/me/drive/root/children?\$skiptoken=page2", server.takeRequest().path)
     }
 
@@ -691,7 +691,7 @@ class OneDriveProviderTest {
         val req1 = server.takeRequest()
         assertEquals("/v1.0/me/drive/sharedWithMe", req1.path)
         val req2 = server.takeRequest()
-        assertEquals("/v1.0/drives/owner-drive-77/items/remote-folder-1/children", req2.path)
+        assertEquals("/v1.0/drives/owner-drive-77/items/remote-folder-1/children?${OneDriveProvider.THUMBNAILS_EXPAND_QUERY}", req2.path)
         val req3 = server.takeRequest()
         assertEquals("/v1.0/drives/owner-drive-77/items/remote-file-2/content", req3.path)
         val req4 = server.takeRequest()

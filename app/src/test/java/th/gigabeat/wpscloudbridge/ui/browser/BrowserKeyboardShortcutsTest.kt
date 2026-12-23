@@ -112,6 +112,77 @@ class BrowserKeyboardShortcutsTest {
         assertNull(resolve(KeyEvent.KEYCODE_SPACE, dialogOpen = true))
         assertNull(resolve(KeyEvent.KEYCODE_ESCAPE, dialogOpen = true))
         assertNull(resolve(KeyEvent.KEYCODE_FORWARD_DEL, dialogOpen = true))
+        assertNull(resolve(KeyEvent.KEYCODE_SLASH, ctrl = true, dialogOpen = true))
+    }
+
+    @Test
+    fun gridArrowKeysAndShortcutsHelpResolveCorrectly() {
+        assertEquals(BrowserShortcutAction.MOVE_FOCUS_LEFT, resolve(KeyEvent.KEYCODE_DPAD_LEFT))
+        assertEquals(BrowserShortcutAction.MOVE_FOCUS_RIGHT, resolve(KeyEvent.KEYCODE_DPAD_RIGHT))
+        assertEquals(BrowserShortcutAction.EXTEND_SELECT_LEFT, resolve(KeyEvent.KEYCODE_DPAD_LEFT, shift = true))
+        assertEquals(BrowserShortcutAction.EXTEND_SELECT_RIGHT, resolve(KeyEvent.KEYCODE_DPAD_RIGHT, shift = true))
+        assertEquals(BrowserShortcutAction.NAVIGATE_UP, resolve(KeyEvent.KEYCODE_DPAD_LEFT, alt = true))
+
+        assertEquals(BrowserShortcutAction.SHOW_SHORTCUTS, resolve(KeyEvent.KEYCODE_SLASH, ctrl = true))
+        assertEquals(BrowserShortcutAction.SHOW_SHORTCUTS, resolve(KeyEvent.KEYCODE_SLASH, shift = true))
+        assertEquals(BrowserShortcutAction.SHOW_SHORTCUTS, resolve(KeyEvent.KEYCODE_F1))
+        assertNull(resolve(KeyEvent.KEYCODE_SLASH, shift = true, textFocused = true))
+    }
+
+    @Test
+    fun computeNextFocusIndexHandlesGridRowsAndFolderToFileTransitions() {
+        // 5 folders in 3-col grid: row0=[0,1,2], row1=[3,4]; 5 files in 3-col grid: row0=[5,6,7], row1=[8,9]
+        assertEquals(0, computeNextFocusIndex(5, 10, -1, 3, 3, FocusDirection.DOWN))
+        assertEquals(9, computeNextFocusIndex(5, 10, -1, 3, 3, FocusDirection.UP))
+
+        // Left / Right move linearly across items
+        assertEquals(1, computeNextFocusIndex(5, 10, 0, 3, 3, FocusDirection.RIGHT))
+        assertEquals(0, computeNextFocusIndex(5, 10, 1, 3, 3, FocusDirection.LEFT))
+
+        // Down inside folder grid (col 0 -> row1 col 0 = index 3; col 2 -> partial row1 clamps to index 4)
+        assertEquals(3, computeNextFocusIndex(5, 10, 0, 3, 3, FocusDirection.DOWN))
+        assertEquals(4, computeNextFocusIndex(5, 10, 2, 3, 3, FocusDirection.DOWN))
+
+        // Down from last folder row (index 4, col 1) enters files row 0 col 1 (index 6)
+        assertEquals(6, computeNextFocusIndex(5, 10, 4, 3, 3, FocusDirection.DOWN))
+
+        // Up from files row 0 col 0 (index 5) jumps back into last folder row col 0 (index 3)
+        assertEquals(3, computeNextFocusIndex(5, 10, 5, 3, 3, FocusDirection.UP))
+
+        // Down inside files grid (index 5 -> index 8; index 7 -> partial last row clamps to 9)
+        assertEquals(8, computeNextFocusIndex(5, 10, 5, 3, 3, FocusDirection.DOWN))
+        assertEquals(9, computeNextFocusIndex(5, 10, 7, 3, 3, FocusDirection.DOWN))
+
+        // List mode (fileColumns = 1): Up/Down steps by 1 inside files
+        assertEquals(6, computeNextFocusIndex(0, 10, 5, 3, 1, FocusDirection.DOWN))
+        assertEquals(4, computeNextFocusIndex(0, 10, 5, 3, 1, FocusDirection.UP))
+    }
+
+    @Test
+    fun typeAheadMatchesPrefixCyclesSingleCharAndResetsAfterTimeout() {
+        val names = listOf("Alpha.docx", "Budget.xlsx", "Report_Q1.pdf", "Report_Q2.pdf", "Resume.docx")
+
+        // First 'r' jumps to Report_Q1.pdf (index 2)
+        val m1 = resolveTypeAheadMatch(names, currentIndex = 0, typedChar = 'r', previousBuffer = "", elapsedMs = 2000L)
+        assertEquals(TypeAheadResult("r", 2), m1)
+
+        // Pressing 'r' again within timeout cycles to next 'r' entry (Report_Q2.pdf, index 3)
+        val m2 = resolveTypeAheadMatch(names, currentIndex = 2, typedChar = 'r', previousBuffer = "r", elapsedMs = 200L)
+        assertEquals(TypeAheadResult("r", 3), m2)
+
+        // Typing 'r' then 'e' then 's' refines prefix to Resume.docx (index 4)
+        val m3 = resolveTypeAheadMatch(names, currentIndex = 2, typedChar = 'e', previousBuffer = "r", elapsedMs = 150L)
+        assertEquals(TypeAheadResult("re", 2), m3)
+        val m4 = resolveTypeAheadMatch(names, currentIndex = 2, typedChar = 's', previousBuffer = "re", elapsedMs = 150L)
+        assertEquals(TypeAheadResult("res", 4), m4)
+
+        // After timeout, typing 'b' starts fresh buffer and jumps to Budget.xlsx (index 1)
+        val m5 = resolveTypeAheadMatch(names, currentIndex = 4, typedChar = 'B', previousBuffer = "res", elapsedMs = 1200L)
+        assertEquals(TypeAheadResult("b", 1), m5)
+
+        // Non-matching multi-char falls back to single newly typed char ('a' -> Alpha.docx)
+        val m6 = resolveTypeAheadMatch(names, currentIndex = 1, typedChar = 'a', previousBuffer = "b", elapsedMs = 100L)
+        assertEquals(TypeAheadResult("a", 0), m6)
     }
 
     private fun resolve(

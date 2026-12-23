@@ -35,7 +35,8 @@ data class CloudItem(
     val owner: String? = null,
     val createdBy: String? = null,
     val lastModifiedBy: String? = null,
-    val childCount: Int? = null
+    val childCount: Int? = null,
+    val thumbnailUrl: String? = null
 ) {
     val extension: String
         get() = name.substringAfterLast('.', "").lowercase()

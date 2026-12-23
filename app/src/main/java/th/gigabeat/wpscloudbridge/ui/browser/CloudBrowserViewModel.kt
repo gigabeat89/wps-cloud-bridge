@@ -560,14 +560,6 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         loadFolder(targetAccount, null, resetCrumbs = true, scope = scope)
     }
 
-    fun openSharedWithMeShortcut() {
-        selectBrowseScope(CloudBrowseScope.SHARED_WITH_ME)
-    }
-
-    fun openTrashShortcut() {
-        selectBrowseScope(CloudBrowseScope.TRASH)
-    }
-
     fun openExternalUrl(url: String) {
         viewModelScope.launch {
             _events.emit(BrowserEvent.OpenExternalUrl(url))

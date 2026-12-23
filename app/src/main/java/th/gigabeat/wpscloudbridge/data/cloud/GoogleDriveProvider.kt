@@ -676,7 +676,8 @@ class GoogleDriveProvider(
             sharedBy = sharedByLabel,
             isSharedWithMe = sharedWithMe,
             owner = ownerFormatted,
-            lastModifiedBy = formatDriveUser(lastModifyingUser)
+            lastModifiedBy = formatDriveUser(lastModifyingUser),
+            thumbnailUrl = thumbnailLink?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -703,7 +704,7 @@ class GoogleDriveProvider(
 
     companion object {
         const val FILE_FIELDS =
-            "id,name,mimeType,size,createdTime,modifiedTime,parents,headRevisionId,md5Checksum,webViewLink,trashed,owners(displayName,emailAddress),lastModifyingUser(displayName,emailAddress),shortcutDetails(targetId,targetMimeType)"
+            "id,name,mimeType,size,createdTime,modifiedTime,parents,headRevisionId,md5Checksum,webViewLink,trashed,owners(displayName,emailAddress),lastModifyingUser(displayName,emailAddress),shortcutDetails(targetId,targetMimeType),thumbnailLink"
         private const val PAGE_SIZE = 200
         private const val MAX_STATS_FOLDERS = 40
         private const val MAX_STATS_ENTRIES = 2000

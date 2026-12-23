@@ -1,0 +1,16 @@
+WPS Cloud Bridge License (Apache 2.0 · Free Use & Non-Commercial Distribution)
+
+1. Free use
+You may download, install, and use WPS Cloud Bridge free of charge. You may share the official download links.
+
+2. Free redistribution
+You may redistribute the original, unmodified APK or release builds published by the WPS Cloud Bridge developer free of charge, provided recipients receive it at no cost and this license and all accompanying notices are kept intact.
+
+3. No sale or paid distribution
+You may not sell WPS Cloud Bridge, charge for access to its APK, or include it in any paid software package or commercial distribution unless you have prior written permission from the copyright owner.
+
+4. Apache License 2.0 & Open-Source Notice
+Portions of WPS Cloud Bridge and its open-source libraries are provided under the terms of the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+5. Reserved rights
+All rights not expressly granted by this license are reserved, subject to applicable law.

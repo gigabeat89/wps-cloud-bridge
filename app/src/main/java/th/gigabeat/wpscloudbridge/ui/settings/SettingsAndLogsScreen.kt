@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,8 +15,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,171 +56,247 @@ fun SettingsAndLogsScreen(
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
     val prefs = state.settings
-    var delay by remember(prefs.debounceMillis) { mutableFloatStateOf(prefs.debounceMillis / 1000f) }
     var clear by rememberSaveable { mutableStateOf(false) }
     var clearOfflineFull by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var historyExpanded by rememberSaveable { mutableStateOf(false) }
     val logs = state.logs
-    val left: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Group(stringResource(R.string.appearance), Icons.Outlined.Contrast) {
-                Segments(listOf(null, false, true), prefs.darkTheme, onTheme, Modifier.fillMaxWidth()) {
-                    Text(when (it) { true -> stringResource(R.string.dark); false -> stringResource(R.string.light); null -> stringResource(R.string.system) }, style = t.labelLarge)
-                }
-            }
-            Group(stringResource(R.string.language), Icons.Outlined.Language) {
-                LanguagePicker(language, onLanguage)
-            }
-            Group(stringResource(R.string.auto_sync), Icons.Outlined.CloudSync) {
-                Row {
-                    Text(stringResource(R.string.save_delay), Modifier.weight(1f))
-                    Text(stringResource(R.string.seconds, delay), color = c.primary, style = t.titleMedium)
-                }
-                Slider(value = delay, onValueChange = { delay = it },
-                    onValueChangeFinished = { onDebounceSecondsChange(delay) }, valueRange = 1f..5f, steps = 7)
-                Text(stringResource(R.string.save_hint), style = t.bodySmall, color = c.onSurfaceVariant)
-            }
-            Group(stringResource(R.string.local_storage), Icons.Outlined.Storage) {
-                val ageOptions = listOf(1, 3, 7, 14, 30, 60, 90)
-                val sizeOptions = listOf(100, 250, 500, 1024, 2048, 5000)
-                SettingDropdownRow(
-                    title = stringResource(R.string.cache_age),
-                    options = ageOptions,
-                    selected = prefs.cacheMaxAgeDays,
-                    onSelect = onCacheMaxAgeDaysChange,
-                    label = { days ->
-                        if (days == 1) stringResource(R.string.day_one)
-                        else stringResource(R.string.days, days)
-                    }
-                )
-                Spacer(Modifier.height(12.dp))
-                SettingDropdownRow(
-                    title = stringResource(R.string.cache_size),
-                    options = sizeOptions,
-                    selected = prefs.cacheMaxSizeMb,
-                    onSelect = onCacheMaxSizeMbChange,
-                    label = { mb -> formatCacheSizeOption(mb) }
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.cache_used, FileUtils.formatBytes(state.cacheSizeBytes)), Modifier.weight(1f), color = c.onSurfaceVariant, style = t.bodySmall)
-                    TextButton({ clear = true }) { Text(stringResource(R.string.clear_cache)) }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.offline), style = t.titleSmall)
-                        val offlineSummary = when {
-                            state.offlineCount == 0 -> stringResource(R.string.settings_offline_empty)
-                            state.offlineUnsyncedCount > 0 -> stringResource(
-                                R.string.settings_offline_summary_unsynced,
-                                state.offlineCount,
-                                FileUtils.formatBytes(state.offlineSizeBytes),
-                                state.offlineUnsyncedCount
-                            )
-                            else -> stringResource(
-                                R.string.settings_offline_summary,
-                                state.offlineCount,
-                                FileUtils.formatBytes(state.offlineSizeBytes)
-                            )
-                        }
-                        Text(
-                            offlineSummary,
-                            color = if (state.offlineUnsyncedCount > 0) warningColor else c.onSurfaceVariant,
-                            style = t.bodySmall
-                        )
-                    }
-                    TextButton(
-                        onClick = { clearOfflineFull = true },
-                        enabled = state.offlineCount > 0
-                    ) {
-                        Text(
-                            stringResource(R.string.clear_offline_full),
-                            color = if (state.offlineCount > 0) c.error else c.onSurfaceVariant.copy(alpha = 0.5f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .background(c.background),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 780.dp)
+                .fillMaxSize()
+                .padding(horizontal = 18.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(top = 18.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onBack,
+                    modifier = Modifier.size(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.outlineVariant)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = stringResource(R.string.go_back),
+                            tint = c.onSurface
                         )
                     }
                 }
+                Text(
+                    text = stringResource(R.string.settings),
+                    modifier = Modifier
+                        .padding(start = 12.dp)
+                        .semantics { heading() },
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.onSurface
+                )
             }
-        }
-    }
-    val right: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Group(stringResource(R.string.permissions), Icons.Outlined.VerifiedUser) { AccessList(options, battery) }
-            Group(stringResource(R.string.sync_queue), Icons.Outlined.Sync) {
-                if (state.pendingQueue.isEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.CheckCircle, null, tint = c.onSecondaryContainer)
-                        Text(stringResource(R.string.nothing_pending), Modifier.padding(start = 10.dp), color = c.onSurfaceVariant)
-                    }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 36.dp)
+            ) {
+                item(key = "about") {
+                    PenDockAboutCard()
+                    Spacer(Modifier.height(14.dp))
                 }
-                state.pendingQueue.forEach { file ->
-                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(file.fileName, style = t.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val status = when (file.syncStatus) {
-                                SyncStatus.CONFLICT -> stringResource(R.string.resolve_hint)
-                                SyncStatus.ERROR -> file.lastError ?: stringResource(R.string.sync_failed)
-                                SyncStatus.UPLOADING -> stringResource(R.string.uploading)
-                                else -> stringResource(R.string.waiting_upload)
+                item(key = "appearance_language") {
+                    PenDockAppearanceLanguageCard(
+                        darkTheme = prefs.darkTheme,
+                        onTheme = onTheme,
+                        language = language,
+                        onLanguage = onLanguage
+                    )
+                    Spacer(Modifier.height(14.dp))
+                }
+                item(key = "auto_sync") {
+                    Group(stringResource(R.string.auto_sync), Icons.Outlined.CloudSync) {
+                        val delayOptions = listOf(1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f, 4.5f, 5.0f)
+                        val currentDelay = delayOptions.minByOrNull { kotlin.math.abs(it - (prefs.debounceMillis / 1000f)) } ?: 2.0f
+                        SettingDropdownRow(
+                            title = stringResource(R.string.save_delay),
+                            options = delayOptions,
+                            selected = currentDelay,
+                            onSelect = onDebounceSecondsChange,
+                            label = { sec -> stringResource(R.string.seconds, formatDebounceSeconds(sec)) }
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(stringResource(R.string.save_hint), style = t.bodySmall, color = c.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                }
+                item(key = "local_storage") {
+                    Group(stringResource(R.string.local_storage), Icons.Outlined.Storage) {
+                        val ageOptions = listOf(1, 3, 7, 14, 30, 60, 90)
+                        val sizeOptions = listOf(100, 250, 500, 1024, 2048, 5000)
+                        SettingDropdownRow(
+                            title = stringResource(R.string.cache_age),
+                            options = ageOptions,
+                            selected = prefs.cacheMaxAgeDays,
+                            onSelect = onCacheMaxAgeDaysChange,
+                            label = { days ->
+                                if (days == 1) stringResource(R.string.day_one)
+                                else stringResource(R.string.days, days)
                             }
-                            Text("${file.provider.displayName} · ${FileUtils.formatBytes(file.fileSizeBytes)} · $status",
-                                style = t.bodySmall, color = if (file.syncStatus == SyncStatus.CONFLICT) warningColor else c.onSurfaceVariant)
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        SettingDropdownRow(
+                            title = stringResource(R.string.cache_size),
+                            options = sizeOptions,
+                            selected = prefs.cacheMaxSizeMb,
+                            onSelect = onCacheMaxSizeMbChange,
+                            label = { mb -> formatCacheSizeOption(mb) }
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                stringResource(R.string.cache_used, FileUtils.formatBytes(state.cacheSizeBytes)),
+                                Modifier.weight(1f),
+                                color = c.onSurfaceVariant,
+                                style = t.bodySmall
+                            )
+                            TextButton({ clear = true }) { Text(stringResource(R.string.clear_cache)) }
                         }
-                        TextButton({ onRetryUpload(file) }) { Text(stringResource(R.string.retry)) }
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.outlineVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.offline), style = t.titleSmall)
+                                val offlineSummary = when {
+                                    state.offlineCount == 0 -> stringResource(R.string.settings_offline_empty)
+                                    state.offlineUnsyncedCount > 0 -> stringResource(
+                                        R.string.settings_offline_summary_unsynced,
+                                        state.offlineCount,
+                                        FileUtils.formatBytes(state.offlineSizeBytes),
+                                        state.offlineUnsyncedCount
+                                    )
+                                    else -> stringResource(
+                                        R.string.settings_offline_summary,
+                                        state.offlineCount,
+                                        FileUtils.formatBytes(state.offlineSizeBytes)
+                                    )
+                                }
+                                Text(
+                                    offlineSummary,
+                                    color = if (state.offlineUnsyncedCount > 0) warningColor else c.onSurfaceVariant,
+                                    style = t.bodySmall
+                                )
+                            }
+                            TextButton(
+                                onClick = { clearOfflineFull = true },
+                                enabled = state.offlineCount > 0
+                            ) {
+                                Text(
+                                    stringResource(R.string.clear_offline_full),
+                                    color = if (state.offlineCount > 0) c.error else c.onSurfaceVariant.copy(alpha = 0.5f)
+                                )
+                            }
+                        }
                     }
+                    Spacer(Modifier.height(14.dp))
                 }
-            }
-        }
-    }
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding().background(c.background), contentAlignment = Alignment.TopCenter) {
-        val wide = maxWidth >= 960.dp
-        Column(Modifier.widthIn(max = if (wide) 1160.dp else 700.dp).fillMaxSize().padding(horizontal = if (wide) 30.dp else 14.dp)) {
-            Row(Modifier.padding(vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onBack) { Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.go_back), Modifier.size(32.dp), c.primary) }
-                Text(stringResource(R.string.settings), Modifier.padding(start = 8.dp), style = t.headlineLarge)
-            }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
-                item {
-                    if (wide) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        Box(Modifier.weight(1f)) { left() }
-                        Box(Modifier.weight(1f)) { right() }
-                    } else {
-                        left()
-                        Spacer(Modifier.height(18.dp))
-                        right()
+                item(key = "permissions") {
+                    Group(stringResource(R.string.permissions), Icons.Outlined.VerifiedUser) {
+                        AccessList(options, battery)
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
-                item {
-                    Surface(shape = RoundedCornerShape(20.dp)) {
+                item(key = "sync_queue") {
+                    Group(stringResource(R.string.sync_queue), Icons.Outlined.Sync) {
+                        if (state.pendingQueue.isEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.CheckCircle, null, tint = c.onSecondaryContainer)
+                                Text(stringResource(R.string.nothing_pending), Modifier.padding(start = 10.dp), color = c.onSurfaceVariant)
+                            }
+                        }
+                        state.pendingQueue.forEach { file ->
+                            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(file.fileName, style = t.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    val status = when (file.syncStatus) {
+                                        SyncStatus.CONFLICT -> stringResource(R.string.resolve_hint)
+                                        SyncStatus.ERROR -> file.lastError ?: stringResource(R.string.sync_failed)
+                                        SyncStatus.UPLOADING -> stringResource(R.string.uploading)
+                                        else -> stringResource(R.string.waiting_upload)
+                                    }
+                                    Text(
+                                        "${file.provider.displayName} · ${FileUtils.formatBytes(file.fileSizeBytes)} · $status",
+                                        style = t.bodySmall,
+                                        color = if (file.syncStatus == SyncStatus.CONFLICT) warningColor else c.onSurfaceVariant
+                                    )
+                                }
+                                TextButton({ onRetryUpload(file) }) { Text(stringResource(R.string.retry)) }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                }
+                item(key = "oauth") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(17.dp),
+                        color = c.surface,
+                        border = BorderStroke(1.dp, c.outlineVariant)
+                    ) {
                         Column {
-                            Row(Modifier.fillMaxWidth().clickable { advanced = !advanced }.padding(21.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { advanced = !advanced }
+                                    .padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
                                 Icon(Icons.Outlined.Key, null, tint = c.primary)
                                 Text(stringResource(R.string.advanced_oauth), Modifier.weight(1f), style = t.titleMedium)
-                                if (wide) Text(if (state.oauthConfig?.isGoogleCustom == true || state.oauthConfig?.isOneDriveCustom == true)
-                                    stringResource(R.string.custom) else stringResource(R.string.default_value), style = t.bodySmall, color = c.onSurfaceVariant)
-                                Icon(if (advanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                    stringResource(if (advanced) R.string.collapse_section else R.string.expand_section))
+                                Text(
+                                    if (state.oauthConfig?.isGoogleCustom == true || state.oauthConfig?.isOneDriveCustom == true)
+                                        stringResource(R.string.custom) else stringResource(R.string.default_value),
+                                    style = t.bodySmall,
+                                    color = c.onSurfaceVariant
+                                )
+                                Icon(
+                                    if (advanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    stringResource(if (advanced) R.string.collapse_section else R.string.expand_section)
+                                )
                             }
                             if (advanced) state.oauthConfig?.let {
                                 OAuthOptions(it, onSaveCustomOAuthClientIds, onResetCustomOAuthClientIds, onCopyText)
                             }
                         }
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
-                item {
+                item(key = "sync_history_header") {
                     val headerShape = if (historyExpanded && logs.isNotEmpty()) {
-                        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                        RoundedCornerShape(topStart = 17.dp, topEnd = 17.dp)
                     } else {
-                        RoundedCornerShape(20.dp)
+                        RoundedCornerShape(17.dp)
                     }
-                    Surface(shape = headerShape) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = headerShape,
+                        color = c.surface,
+                        border = BorderStroke(1.dp, c.outlineVariant)
+                    ) {
                         Column {
                             Row(
-                                Modifier.fillMaxWidth().clickable { historyExpanded = !historyExpanded }.padding(21.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { historyExpanded = !historyExpanded }
+                                    .padding(18.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -236,66 +317,95 @@ fun SettingsAndLogsScreen(
                             if (historyExpanded && logs.isEmpty()) {
                                 Text(
                                     stringResource(R.string.empty_history),
-                                    Modifier.padding(start = 21.dp, end = 21.dp, bottom = 20.dp),
+                                    Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
                                     color = c.onSurfaceVariant,
                                     style = t.bodyMedium
                                 )
-                            } else if (historyExpanded) {
-                                HorizontalDivider()
                             }
                         }
                     }
                 }
                 if (historyExpanded && logs.isNotEmpty()) {
-                    itemsIndexed(logs, key = { _, it -> it.id }) { index, log ->
+                    itemsIndexed(logs, key = { _, it -> "log_${it.id}" }) { index, log ->
                         val isLast = index == logs.lastIndex
                         Surface(
-                            shape = if (isLast) RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp) else RoundedCornerShape(0.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = if (isLast) RoundedCornerShape(bottomStart = 17.dp, bottomEnd = 17.dp) else RoundedCornerShape(0.dp),
+                            color = c.surface,
+                            border = BorderStroke(1.dp, c.outlineVariant)
                         ) {
-                            Column {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    val color = when {
-                                        log.action == SyncAction.CONFLICT -> warningColor
-                                        !log.success || log.action == SyncAction.ERROR -> c.error
-                                        else -> c.onSecondaryContainer
-                                    }
-                                    Icon(if (log.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline, null, tint = color)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(log.fileName, style = t.titleSmall)
-                                        Text(log.message, style = t.bodySmall, color = c.onSurfaceVariant)
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(stringResource(when (log.action) {
-                                            SyncAction.DOWNLOAD -> R.string.log_download
-                                            SyncAction.UPLOAD -> R.string.log_upload
-                                            SyncAction.CREATE -> R.string.create
-                                            SyncAction.EXPORT -> R.string.log_export
-                                            SyncAction.LINK_LOCAL -> R.string.link
-                                            SyncAction.CONFLICT -> R.string.log_conflict
-                                            SyncAction.RENAME -> R.string.rename
-                                            SyncAction.TRASH -> R.string.trash
-                                            SyncAction.ERROR -> R.string.log_error
-                                        }), style = t.labelSmall, color = color)
-                                        Text(SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(Date(log.timestamp)),
-                                            style = t.labelSmall, color = c.onSurfaceVariant)
-                                    }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                val color = when {
+                                    log.action == SyncAction.CONFLICT -> warningColor
+                                    !log.success || log.action == SyncAction.ERROR -> c.error
+                                    else -> c.onSecondaryContainer
                                 }
-                                if (!isLast) HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+                                Icon(if (log.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline, null, tint = color)
+                                Column(Modifier.weight(1f)) {
+                                    Text(log.fileName, style = t.titleSmall)
+                                    Text(log.message, style = t.bodySmall, color = c.onSurfaceVariant)
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        stringResource(
+                                            when (log.action) {
+                                                SyncAction.DOWNLOAD -> R.string.log_download
+                                                SyncAction.UPLOAD -> R.string.log_upload
+                                                SyncAction.CREATE -> R.string.create
+                                                SyncAction.EXPORT -> R.string.log_export
+                                                SyncAction.LINK_LOCAL -> R.string.link
+                                                SyncAction.CONFLICT -> R.string.log_conflict
+                                                SyncAction.RENAME -> R.string.rename
+                                                SyncAction.TRASH -> R.string.trash
+                                                SyncAction.ERROR -> R.string.log_error
+                                            }
+                                        ),
+                                        style = t.labelSmall,
+                                        color = color
+                                    )
+                                    Text(
+                                        SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(Date(log.timestamp)),
+                                        style = t.labelSmall,
+                                        color = c.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
                 }
+                item(key = "terms_spacer") { Spacer(Modifier.height(14.dp)) }
+                item(key = "terms") {
+                    PenDockTermsCard()
+                    Spacer(Modifier.height(14.dp))
+                }
+                item(key = "diagnostics") {
+                    PenDockDiagnosticsCard(state = state)
+                    Spacer(Modifier.height(14.dp))
+                }
+                item(key = "contact") {
+                    PenDockContactCard()
+                }
             }
         }
     }
-    if (clear) AlertDialog({ clear = false }, title = { Text(stringResource(R.string.clear_title)) },
+
+    if (clear) AlertDialog(
+        { clear = false },
+        title = { Text(stringResource(R.string.clear_title)) },
         text = { Text(stringResource(R.string.clear_message)) },
-        confirmButton = { TextButton({ clear = false; onClearCacheNow() }) { Text(stringResource(R.string.clear_cache), color = c.error) } },
-        dismissButton = { TextButton({ clear = false }) { Text(stringResource(R.string.cancel)) } })
+        confirmButton = {
+            TextButton({ clear = false; onClearCacheNow() }) {
+                Text(stringResource(R.string.clear_cache), color = c.error)
+            }
+        },
+        dismissButton = { TextButton({ clear = false }) { Text(stringResource(R.string.cancel)) } }
+    )
     if (clearOfflineFull) {
         val offlineSize = FileUtils.formatBytes(state.offlineSizeBytes)
         AlertDialog(
@@ -348,14 +458,12 @@ fun SettingsAndLogsScreen(
 
 @Composable
 private fun Group(title: String, icon: ImageVector, content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.padding(horizontal = 21.dp, vertical = 18.dp)) {
-            Row(Modifier.padding(bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
-                Text(title, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleLarge)
-            }
-            content()
+    PenDockCard {
+        Row(Modifier.padding(bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Text(title, Modifier.padding(start = 12.dp), fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
+        content()
     }
 }
 
@@ -380,8 +488,8 @@ private fun <T> SettingDropdownRow(
             Surface(
                 onClick = { expanded = true },
                 shape = RoundedCornerShape(12.dp),
-                color = c.surfaceVariant.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, c.outline.copy(alpha = 0.35f))
+                color = c.surface,
+                border = BorderStroke(1.dp, c.outlineVariant)
             ) {
                 Row(
                     Modifier.padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
@@ -421,6 +529,11 @@ private fun <T> SettingDropdownRow(
     }
 }
 
+private fun formatDebounceSeconds(seconds: Float): String {
+    val rounded = kotlin.math.round(seconds * 10f) / 10f
+    return if (rounded % 1f == 0f) rounded.toInt().toString() else String.format(Locale.US, "%.1f", rounded)
+}
+
 private fun formatCacheSizeOption(mb: Int): String = when {
     mb >= 1024 && mb % 1024 == 0 -> "${mb / 1024} GB"
     mb >= 1000 && mb % 1000 == 0 -> "${mb / 1000} GB"
@@ -433,7 +546,7 @@ private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit,
     var drive by rememberSaveable(cfg.oneDriveClientId) { mutableStateOf(if (cfg.isOneDriveCustom) cfg.oneDriveClientId else "") }
     var confirm by remember { mutableStateOf(false) }
     val hideOneDrive = cfg.isOneDriveBuiltIn
-    Column(Modifier.padding(start = 22.dp, end = 22.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             stringResource(if (hideOneDrive) R.string.oauth_hint_google_only else R.string.oauth_hint),
             style = MaterialTheme.typography.bodySmall
@@ -446,7 +559,7 @@ private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit,
             Button({ save(google, if (hideOneDrive) "" else drive) }) { Text(stringResource(R.string.save)) }
             TextButton({ confirm = true }) { Text(stringResource(R.string.restore_defaults)) }
         }
-        HorizontalDivider()
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text(
             stringResource(if (hideOneDrive) R.string.registration_details_google_only else R.string.registration_details),
             style = MaterialTheme.typography.titleSmall
@@ -467,8 +580,15 @@ private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit,
             }
         }
     }
-    if (confirm) AlertDialog({ confirm = false }, title = { Text(stringResource(R.string.reset_clients)) },
+    if (confirm) AlertDialog(
+        { confirm = false },
+        title = { Text(stringResource(R.string.reset_clients)) },
         text = { Text(stringResource(if (hideOneDrive) R.string.reset_message_google_only else R.string.reset_message)) },
-        confirmButton = { TextButton({ confirm = false; google = ""; drive = ""; reset() }) { Text(stringResource(R.string.restore_defaults)) } },
-        dismissButton = { TextButton({ confirm = false }) { Text(stringResource(R.string.cancel)) } })
+        confirmButton = {
+            TextButton({ confirm = false; google = ""; drive = ""; reset() }) {
+                Text(stringResource(R.string.restore_defaults))
+            }
+        },
+        dismissButton = { TextButton({ confirm = false }) { Text(stringResource(R.string.cancel)) } }
+    )
 }

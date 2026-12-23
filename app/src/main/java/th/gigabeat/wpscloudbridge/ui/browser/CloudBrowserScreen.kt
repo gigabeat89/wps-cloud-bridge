@@ -1,5 +1,6 @@
 package th.gigabeat.wpscloudbridge.ui.browser
 
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
@@ -13,16 +14,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
 import th.gigabeat.wpscloudbridge.ui.theme.*
 import th.gigabeat.wpscloudbridge.util.FileUtils
+import th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
 
 @Composable
 fun CloudBrowserScreen(
@@ -31,8 +35,6 @@ fun CloudBrowserScreen(
     onGrantAllFilesAccess: () -> Unit = {},
     onSelectAccount: (AccountEntity) -> Unit,
     onSelectBrowseScope: (CloudBrowseScope) -> Unit,
-    onOpenSharedWithMe: () -> Unit,
-    onOpenTrash: () -> Unit = {},
     onRestoreTrashItems: (List<CloudItem>) -> Unit = {},
     onDeletePermanentlyItems: (List<CloudItem>) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
@@ -110,6 +112,7 @@ fun CloudBrowserScreen(
 ) {
     var showAddAccountDialog by rememberSaveable { mutableStateOf(false) }
     var showClearSyncedOfflineDialog by rememberSaveable { mutableStateOf(false) }
+    var showShortcutsDialog by rememberSaveable { mutableStateOf(false) }
     var newType by rememberSaveable { mutableStateOf<NewDocumentType?>(null) }
     var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CloudItem?>(null) }
@@ -117,10 +120,21 @@ fun CloudBrowserScreen(
     var permDeleteTargets by remember { mutableStateOf<List<CloudItem>>(emptyList()) }
     var removeAccountTarget by remember { mutableStateOf<AccountEntity?>(null) }
     var focusedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var folderColumns by remember { mutableIntStateOf(4) }
+    var fileColumns by remember { mutableIntStateOf(1) }
+    var typeAheadBuffer by remember { mutableStateOf("") }
+    var typeAheadLastMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(
         state.selectedAccountId, state.currentFolderId, state.sidebarFilter, state.browseScope
     ) {
         focusedKey = null
+        typeAheadBuffer = ""
+    }
+    LaunchedEffect(typeAheadBuffer, typeAheadLastMs) {
+        if (typeAheadBuffer.isNotEmpty()) {
+            delay(1100L)
+            typeAheadBuffer = ""
+        }
     }
     var keyboardFocusToken by remember { mutableIntStateOf(0) }
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -135,6 +149,7 @@ fun CloudBrowserScreen(
     val close = { if (drawer.isOpen) scope.launch { drawer.close() }; Unit }
     val anyDialogOpen = showAddAccountDialog ||
         showClearSyncedOfflineDialog ||
+        showShortcutsDialog ||
         newType != null ||
         showCreateFolderDialog ||
         renameTarget != null ||
@@ -160,17 +175,69 @@ fun CloudBrowserScreen(
             isMetaPressed = event.isMetaPressed,
             isTextInputFocused = isSearchFocused,
             hasDialogOpen = anyDialogOpen
-        ) ?: return@rememberUpdatedState false
+        )
+
+        val rawEntries = state.browserEntries()
+        val mixed = cloud && !state.groupFolders
+        val visibleEntries = if (mixed) {
+            rawEntries
+        } else {
+            val (f, e) = rawEntries.partition { it.item.isFolder }
+            f + e
+        }
+        val folderCount = if (mixed) 0 else visibleEntries.count { it.item.isFolder }
+
+        if (shortcut == null) {
+            if (!anyDialogOpen && !isSearchFocused &&
+                !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed &&
+                event.repeatCount == 0 && visibleEntries.isNotEmpty()
+            ) {
+                val unicode = event.unicodeChar
+                if (unicode > 0) {
+                    val ch = unicode.toChar()
+                    if (isTypeAheadChar(ch)) {
+                        val now = SystemClock.uptimeMillis()
+                        val currentIdx = visibleEntries.indexOfFirst { it.key == focusedKey }
+                        val match = resolveTypeAheadMatch(
+                            names = visibleEntries.map { it.item.name },
+                            currentIndex = currentIdx,
+                            typedChar = ch,
+                            previousBuffer = typeAheadBuffer,
+                            elapsedMs = now - typeAheadLastMs
+                        )
+                        if (match != null) {
+                            val target = visibleEntries[match.matchedIndex]
+                            typeAheadBuffer = match.buffer
+                            typeAheadLastMs = now
+                            focusedKey = target.key
+                            keyboardFocusToken++
+                            if (!state.isSelectionMode && cloud && !target.shortcut) {
+                                onFocusSelectionAnchor(target.item.id)
+                            }
+                            return@rememberUpdatedState true
+                        }
+                    }
+                }
+            }
+            return@rememberUpdatedState false
+        }
 
         val isRepeatAllowed = shortcut == BrowserShortcutAction.MOVE_FOCUS_UP ||
             shortcut == BrowserShortcutAction.MOVE_FOCUS_DOWN ||
+            shortcut == BrowserShortcutAction.MOVE_FOCUS_LEFT ||
+            shortcut == BrowserShortcutAction.MOVE_FOCUS_RIGHT ||
             shortcut == BrowserShortcutAction.EXTEND_SELECT_UP ||
-            shortcut == BrowserShortcutAction.EXTEND_SELECT_DOWN
+            shortcut == BrowserShortcutAction.EXTEND_SELECT_DOWN ||
+            shortcut == BrowserShortcutAction.EXTEND_SELECT_LEFT ||
+            shortcut == BrowserShortcutAction.EXTEND_SELECT_RIGHT
         if (event.repeatCount > 0 && !isRepeatAllowed) return@rememberUpdatedState true
 
-        val visibleEntries = state.browserEntries()
         val focusedEntry = visibleEntries.firstOrNull { it.key == focusedKey }
         when (shortcut) {
+            BrowserShortcutAction.SHOW_SHORTCUTS -> {
+                showShortcutsDialog = true
+                true
+            }
             BrowserShortcutAction.FOCUS_SEARCH -> {
                 if (!cloud && state.sidebarFilter != SidebarFilter.PINNED_OFFLINE) {
                     onSelectSidebarFilter(SidebarFilter.CLOUD_FILES)
@@ -273,14 +340,27 @@ fun CloudBrowserScreen(
                 }
                 true
             }
-            BrowserShortcutAction.EXTEND_SELECT_UP, BrowserShortcutAction.EXTEND_SELECT_DOWN -> {
+            BrowserShortcutAction.EXTEND_SELECT_UP,
+            BrowserShortcutAction.EXTEND_SELECT_DOWN,
+            BrowserShortcutAction.EXTEND_SELECT_LEFT,
+            BrowserShortcutAction.EXTEND_SELECT_RIGHT -> {
                 if (visibleEntries.isEmpty()) return@rememberUpdatedState false
-                val currentIdx = visibleEntries.indexOfFirst { it.key == focusedKey }
-                val nextIdx = when {
-                    currentIdx < 0 -> if (shortcut == BrowserShortcutAction.EXTEND_SELECT_DOWN) 0 else visibleEntries.lastIndex
-                    shortcut == BrowserShortcutAction.EXTEND_SELECT_DOWN -> (currentIdx + 1).coerceAtMost(visibleEntries.lastIndex)
-                    else -> (currentIdx - 1).coerceAtLeast(0)
+                val direction = when (shortcut) {
+                    BrowserShortcutAction.EXTEND_SELECT_UP -> FocusDirection.UP
+                    BrowserShortcutAction.EXTEND_SELECT_DOWN -> FocusDirection.DOWN
+                    BrowserShortcutAction.EXTEND_SELECT_LEFT -> FocusDirection.LEFT
+                    else -> FocusDirection.RIGHT
                 }
+                val currentIdx = visibleEntries.indexOfFirst { it.key == focusedKey }
+                val nextIdx = computeNextFocusIndex(
+                    folderCount = folderCount,
+                    totalCount = visibleEntries.size,
+                    currentIndex = currentIdx,
+                    folderColumns = folderColumns,
+                    fileColumns = fileColumns,
+                    direction = direction
+                )
+                if (nextIdx !in visibleEntries.indices) return@rememberUpdatedState false
                 val targetEntry = visibleEntries[nextIdx]
                 val prevFocus = focusedKey
                 focusedKey = targetEntry.key
@@ -325,14 +405,27 @@ fun CloudBrowserScreen(
                     else -> false
                 }
             }
-            BrowserShortcutAction.MOVE_FOCUS_UP, BrowserShortcutAction.MOVE_FOCUS_DOWN -> {
+            BrowserShortcutAction.MOVE_FOCUS_UP,
+            BrowserShortcutAction.MOVE_FOCUS_DOWN,
+            BrowserShortcutAction.MOVE_FOCUS_LEFT,
+            BrowserShortcutAction.MOVE_FOCUS_RIGHT -> {
                 if (visibleEntries.isEmpty()) return@rememberUpdatedState false
-                val currentIdx = visibleEntries.indexOfFirst { it.key == focusedKey }
-                val nextIdx = when {
-                    currentIdx < 0 -> if (shortcut == BrowserShortcutAction.MOVE_FOCUS_DOWN) 0 else visibleEntries.lastIndex
-                    shortcut == BrowserShortcutAction.MOVE_FOCUS_DOWN -> (currentIdx + 1).coerceAtMost(visibleEntries.lastIndex)
-                    else -> (currentIdx - 1).coerceAtLeast(0)
+                val direction = when (shortcut) {
+                    BrowserShortcutAction.MOVE_FOCUS_UP -> FocusDirection.UP
+                    BrowserShortcutAction.MOVE_FOCUS_DOWN -> FocusDirection.DOWN
+                    BrowserShortcutAction.MOVE_FOCUS_LEFT -> FocusDirection.LEFT
+                    else -> FocusDirection.RIGHT
                 }
+                val currentIdx = visibleEntries.indexOfFirst { it.key == focusedKey }
+                val nextIdx = computeNextFocusIndex(
+                    folderCount = folderCount,
+                    totalCount = visibleEntries.size,
+                    currentIndex = currentIdx,
+                    folderColumns = folderColumns,
+                    fileColumns = fileColumns,
+                    direction = direction
+                )
+                if (nextIdx !in visibleEntries.indices) return@rememberUpdatedState false
                 val nextEntry = visibleEntries[nextIdx]
                 focusedKey = nextEntry.key
                 keyboardFocusToken++
@@ -435,7 +528,7 @@ fun CloudBrowserScreen(
             else -> onNavigateBreadcrumb(state.breadcrumbs.lastIndex - 1)
         }
     }
-    val sidebar: @Composable (Modifier, Boolean) -> Unit = { modifier, dropEnabled ->
+    val sidebar: @Composable (Modifier, Boolean, () -> Unit) -> Unit = { modifier, dropEnabled, onToggleSidebar ->
         BrowserSidebar(state, modifier,
             dropEnabled = dropEnabled,
             hasAllFilesAccess = hasAllFilesAccess,
@@ -443,12 +536,12 @@ fun CloudBrowserScreen(
             add = { close(); showAddAccountDialog = true },
             remove = { removeAccountTarget = it },
             navigate = { close(); onSelectSidebarFilter(it) },
-            openSharedWithMe = { close(); onOpenSharedWithMe() },
-            openTrash = { close(); onOpenTrash() },
             openPinned = { close(); onOpenPinnedFolder(it) },
             unpinFolder = onUnpinFolder,
             toggleShortcuts = onToggleShortcutsExpanded,
             togglePinnedFolders = onTogglePinnedFoldersExpanded,
+            toggleSidebar = onToggleSidebar,
+            showKeyboardShortcuts = { close(); showShortcutsDialog = true },
             settings = { close(); onOpenSettings() })
     }
     LaunchedEffect(
@@ -473,18 +566,55 @@ fun CloudBrowserScreen(
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val large = maxWidth >= 980.dp
                 LaunchedEffect(large) { if (large && drawer.isOpen) drawer.close() }
-                val sideWidth = (maxWidth * .215f).coerceIn(284.dp, 360.dp)
+                val context = LocalContext.current
+                var customSidebarWidthDp by remember(context) { mutableStateOf(BrowserLayoutPrefs.loadSidebarWidthDp(context)) }
+                val autoSideWidth = (maxWidth * .215f).coerceIn(284.dp, 360.dp)
+                val maxAllowedSideWidth = minOf(DetailsColumnWidths.MAX_SIDEBAR_DP.dp, maxWidth * 0.45f)
+                val sideWidth = customSidebarWidthDp?.dp?.coerceIn(DetailsColumnWidths.MIN_SIDEBAR_DP.dp, maxAllowedSideWidth)
+                    ?: autoSideWidth
                 ModalNavigationDrawer(
                     drawerState = drawer, gesturesEnabled = !large && !dragController.isDragging,
                     drawerContent = {
                         if (!large) ModalDrawerSheet(drawerState = drawer, modifier = Modifier.width(310.dp),
-                            windowInsets = WindowInsets(0)) { sidebar(Modifier.fillMaxWidth(), drawer.isOpen) }
+                            windowInsets = WindowInsets(0)) { sidebar(Modifier.fillMaxWidth(), drawer.isOpen) { close() } }
                     }
                 ) {
                     Row(Modifier.fillMaxSize()) {
-                        if (large && pinned) {
-                            sidebar(Modifier.width(sideWidth), true)
-                            VerticalDivider()
+                        if (large) {
+                            if (pinned) {
+                                sidebar(Modifier.width(sideWidth), true) { pinned = false }
+                                SidebarResizeDivider(
+                                    currentWidth = sideWidth,
+                                    onWidthChange = { nextDp ->
+                                        customSidebarWidthDp = nextDp.coerceIn(
+                                            DetailsColumnWidths.MIN_SIDEBAR_DP,
+                                            maxAllowedSideWidth.value
+                                        )
+                                    },
+                                    onDragEnd = {
+                                        BrowserLayoutPrefs.saveSidebarWidthDp(context, customSidebarWidthDp)
+                                    },
+                                    onDoubleTapReset = {
+                                        customSidebarWidthDp = null
+                                        BrowserLayoutPrefs.saveSidebarWidthDp(context, null)
+                                    }
+                                )
+                            } else {
+                                BrowserIconRail(
+                                    state = state,
+                                    modifier = Modifier.width(80.dp),
+                                    dropEnabled = true,
+                                    hasAllFilesAccess = hasAllFilesAccess,
+                                    toggleSidebar = { pinned = true },
+                                    select = { onSelectAccount(it) },
+                                    add = { showAddAccountDialog = true },
+                                    navigate = { onSelectSidebarFilter(it) },
+                                    openPinned = { onOpenPinnedFolder(it) },
+                                    showKeyboardShortcuts = { showShortcutsDialog = true },
+                                    settings = { onOpenSettings() }
+                                )
+                                VerticalDivider()
+                            }
                         }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     Column(Modifier.fillMaxSize().padding(horizontal = when {
@@ -517,6 +647,7 @@ fun CloudBrowserScreen(
                         } else {
                             BrowserHeader(
                                 state = state,
+                                showMenuButton = !large,
                                 toggle = { if (large) pinned = !pinned else scope.launch { drawer.open() } },
                                 allFiles = { onSelectSidebarFilter(SidebarFilter.CLOUD_FILES) },
                                 navigate = onNavigateBreadcrumb,
@@ -599,6 +730,10 @@ fun CloudBrowserScreen(
                                 focusedKey = focusedKey,
                                 keyboardFocusToken = keyboardFocusToken,
                                 onFocusedKeyChange = stableOnFocusedKeyChange,
+                                onLayoutColumnsChanged = { fCols, iCols ->
+                                    folderColumns = fCols
+                                    fileColumns = iCols
+                                },
                                 filter = onSelectTypeFilter,
                                 setOrder = onSetOrder,
                                 setFolderOrder = onSetFolderOrder,
@@ -634,6 +769,34 @@ fun CloudBrowserScreen(
                                     onPaste = onPasteClipboard,
                                     onCancel = onClearClipboard,
                                     modifier = Modifier.align(Alignment.BottomCenter)
+                                )
+                            }
+                        }
+                    }
+                    if (typeAheadBuffer.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 16.dp, bottom = 16.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.inverseSurface,
+                            shadowElevation = 4.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.inverseOnSurface,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.type_ahead_jump, typeAheadBuffer),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.inverseOnSurface
                                 )
                             }
                         }
@@ -897,13 +1060,53 @@ fun CloudBrowserScreen(
     }
 
     state.quickPreviewState?.let { preview ->
+        val previewableEntries = remember(
+            state.items, state.trackedFiles, state.accounts, state.selectedAccountId,
+            state.sidebarFilter, state.searchQuery, state.typeFilter, state.order,
+            state.folderOrder, state.pinnedFolders, state.groupFolders
+        ) {
+            val raw = state.browserEntries()
+            val ordered = if (cloud && !state.groupFolders) raw else {
+                val (f, e) = raw.partition { it.item.isFolder }
+                f + e
+            }
+            ordered.filter { QuickPreviewHelper.detectKind(it.item) != null }
+        }
+        val previewKey = if (preview.isShortcut && preview.tracked != null) {
+            preview.tracked.localKey
+        } else {
+            preview.item.id
+        }
+        val previewIndex = previewableEntries.indexOfFirst { it.key == previewKey }
+        val prevEntry = previewableEntries.getOrNull(previewIndex - 1)
+        val nextEntry = previewableEntries.getOrNull(previewIndex + 1)
         QuickPreviewDialog(
             state = preview,
+            currentIndex = previewIndex,
+            totalCount = previewableEntries.size,
+            onPrevious = prevEntry?.let { target ->
+                {
+                    focusedKey = target.key
+                    keyboardFocusToken++
+                    onOpenQuickPreview(target.item, target.tracked, target.shortcut)
+                }
+            },
+            onNext = nextEntry?.let { target ->
+                {
+                    focusedKey = target.key
+                    keyboardFocusToken++
+                    onOpenQuickPreview(target.item, target.tracked, target.shortcut)
+                }
+            },
             onOpenInWps = onOpenFromQuickPreview,
             onRetry = onRetryQuickPreview,
             onCopyText = onCopyText,
             onDismiss = onDismissQuickPreview
         )
+    }
+
+    if (showShortcutsDialog) {
+        KeyboardShortcutsDialog(onDismiss = { showShortcutsDialog = false })
     }
 
     state.versionHistoryState?.let { history ->

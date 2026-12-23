@@ -75,6 +75,7 @@ import th.gigabeat.wpscloudbridge.ui.settings.SettingsViewModel
 import th.gigabeat.wpscloudbridge.ui.theme.WpsCloudBridgeTheme
 import th.gigabeat.wpscloudbridge.util.DisplayRefreshRateHelper
 import th.gigabeat.wpscloudbridge.util.IncomingShareParser
+import th.gigabeat.wpscloudbridge.util.LocalThumbnailLoader
 
 class MainActivity : ComponentActivity() {
 
@@ -206,14 +207,15 @@ class MainActivity : ComponentActivity() {
                         isAppearanceLightNavigationBars = !dark
                     }
                 }
-                WpsCloudBridgeTheme(dark, toggle = {
-                    scope.launch { container.settingsRepository.setDarkTheme(!dark) }
-                }) {
+                WpsCloudBridgeTheme(dark) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
                         color = androidx.compose.material3.MaterialTheme.colorScheme.surface
                     ) {
-                        CompositionLocalProvider(LocalHardwareModifierState provides hardwareModifierState) {
+                        CompositionLocalProvider(
+                            LocalHardwareModifierState provides hardwareModifierState,
+                            LocalThumbnailLoader provides container.thumbnailLoader
+                        ) {
                             WpsCloudBridgeRoot(
                                 activity = this@MainActivity,
                                 container = container
@@ -390,8 +392,6 @@ private fun WpsCloudBridgeRoot(
                 onGrantAllFilesAccess = { openAllFilesAccessSettings(activity) },
                 onSelectAccount = browserViewModel::selectAccount,
                 onSelectBrowseScope = browserViewModel::selectBrowseScope,
-                onOpenSharedWithMe = browserViewModel::openSharedWithMeShortcut,
-                onOpenTrash = browserViewModel::openTrashShortcut,
                 onRestoreTrashItems = browserViewModel::restoreFromTrash,
                 onDeletePermanentlyItems = browserViewModel::deletePermanentlyFromTrash,
                 onOpenExternalUrl = browserViewModel::openExternalUrl,

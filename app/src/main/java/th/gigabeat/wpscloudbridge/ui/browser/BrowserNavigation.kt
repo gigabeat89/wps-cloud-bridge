@@ -12,7 +12,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
-import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
@@ -31,6 +30,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription as semanticsContentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -60,12 +60,12 @@ internal fun BrowserSidebar(
     add: () -> Unit,
     remove: (AccountEntity) -> Unit,
     navigate: (SidebarFilter) -> Unit,
-    openSharedWithMe: () -> Unit,
-    openTrash: () -> Unit,
     openPinned: (PinnedFolder) -> Unit,
     unpinFolder: (PinnedFolder) -> Unit,
     toggleShortcuts: () -> Unit,
     togglePinnedFolders: () -> Unit,
+    toggleSidebar: () -> Unit,
+    showKeyboardShortcuts: () -> Unit,
     settings: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
@@ -73,10 +73,23 @@ internal fun BrowserSidebar(
     val dragController = LocalFileDragDropController.current
     Column(modifier.fillMaxHeight().background(sideGradient()).padding(horizontal = 16.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Row(Modifier.padding(start = 8.dp, top = 30.dp, bottom = 28.dp), verticalAlignment = Alignment.CenterVertically) {
-                BridgeMark(42.dp)
-                Spacer(Modifier.width(12.dp))
-                Text("WPS Cloud Bridge", style = t.titleLarge, fontWeight = FontWeight.Bold)
+            Row(
+                Modifier.fillMaxWidth().padding(start = 6.dp, top = 24.dp, bottom = 22.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BridgeMark(36.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "WPS Cloud Bridge",
+                    modifier = Modifier.weight(1f),
+                    style = t.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IconButton(onClick = toggleSidebar, modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.Outlined.Menu, stringResource(R.string.sidebar), tint = c.onSurface)
+                }
             }
             CollapsibleSectionHeader(
                 title = stringResource(R.string.shortcuts),
@@ -88,14 +101,6 @@ internal fun BrowserSidebar(
             )
             AnimatedVisibility(visible = state.shortcutsExpanded) {
                 Column {
-                    if (state.hasCloudAccount) {
-                        SideAction(
-                            title = stringResource(R.string.shared_with_me),
-                            icon = Icons.Outlined.PeopleOutline,
-                            active = state.isSharedWithMeScope,
-                            click = openSharedWithMe
-                        )
-                    }
                     for (filter in SidebarFilter.entries) {
                         if (filter == SidebarFilter.CLOUD_FILES) continue
                         val icon = when (filter) {
@@ -112,14 +117,6 @@ internal fun BrowserSidebar(
                         SideAction(filter.title, icon, state.sidebarFilter == filter, count, filter == SidebarFilter.PENDING_SYNC) {
                             navigate(filter)
                         }
-                    }
-                    if (state.hasCloudAccount) {
-                        SideAction(
-                            title = stringResource(R.string.trash_bin),
-                            icon = Icons.Outlined.DeleteOutline,
-                            active = state.isTrashScope,
-                            click = openTrash
-                        )
                     }
                 }
             }
@@ -338,9 +335,217 @@ internal fun BrowserSidebar(
         HorizontalDivider()
         Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { SideAction(stringResource(R.string.settings), Icons.Outlined.Settings, click = settings) }
-            IconButton(LocalToggleTheme.current) {
-                Icon(if (LocalDark.current) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, stringResource(R.string.toggle_theme))
+            IconButton(showKeyboardShortcuts) {
+                Icon(Icons.Outlined.Keyboard, stringResource(R.string.shortcuts_dialog_title))
             }
+        }
+    }
+}
+
+@Composable
+internal fun BrowserIconRail(
+    state: BrowserUiState,
+    modifier: Modifier,
+    dropEnabled: Boolean = true,
+    hasAllFilesAccess: Boolean = true,
+    toggleSidebar: () -> Unit,
+    select: (AccountEntity) -> Unit,
+    add: () -> Unit,
+    navigate: (SidebarFilter) -> Unit,
+    openPinned: (PinnedFolder) -> Unit,
+    showKeyboardShortcuts: () -> Unit,
+    settings: () -> Unit
+) {
+    val c = MaterialTheme.colorScheme
+    val dragController = LocalFileDragDropController.current
+    Column(
+        modifier = modifier.fillMaxHeight().background(sideGradient()),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier.padding(top = 24.dp, bottom = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            IconButton(onClick = toggleSidebar, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Outlined.Menu, stringResource(R.string.sidebar), tint = c.onSurface)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (filter in SidebarFilter.entries) {
+                if (filter == SidebarFilter.CLOUD_FILES) continue
+                val active = state.sidebarFilter == filter
+                val icon = when (filter) {
+                    SidebarFilter.CLOUD_FILES -> Icons.Outlined.CloudQueue
+                    SidebarFilter.RECENT_OPENED -> Icons.Outlined.Schedule
+                    SidebarFilter.PINNED_OFFLINE -> if (active) Icons.Filled.Star else Icons.Outlined.StarOutline
+                    SidebarFilter.PENDING_SYNC -> Icons.Outlined.CloudSync
+                }
+                val badgeCount = when (filter) {
+                    SidebarFilter.PENDING_SYNC -> state.attentionCount
+                    SidebarFilter.PINNED_OFFLINE -> state.offlineFiles.size
+                    else -> 0
+                }
+                RailIconItem(
+                    active = active,
+                    contentDescription = filter.title,
+                    badgeCount = badgeCount,
+                    attention = filter == SidebarFilter.PENDING_SYNC,
+                    onClick = { navigate(filter) }
+                ) {
+                    Icon(icon, filter.title, Modifier.size(23.dp), c.primary)
+                }
+            }
+
+            if (state.pinnedFolders.isNotEmpty()) {
+                val accountsById = state.accounts.associateBy { it.id }
+                HorizontalDivider(Modifier.width(36.dp).padding(vertical = 6.dp))
+                state.pinnedFolders.forEach { folder ->
+                    key(folder.key) {
+                        val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES &&
+                            state.selectedAccountId == folder.accountId &&
+                            state.currentFolderId == folder.folderId
+                        val account = accountsById[folder.accountId]
+                        val dropTarget = remember(folder) { FileDropTarget.PinnedDestination(folder) }
+                        val canDropHere = dropEnabled && account != null && (account.provider.isCloud || hasAllFilesAccess)
+                        val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
+                        RailIconItem(
+                            active = active,
+                            isDropHovered = isDropHovered,
+                            contentDescription = folder.name,
+                            modifier = Modifier.fileDropTarget(
+                                target = dropTarget,
+                                enabled = canDropHere,
+                                priority = DROP_PRIORITY_NAVIGATION,
+                                clipToListViewport = false
+                            ),
+                            onClick = { openPinned(folder) }
+                        ) {
+                            FolderArt(folder.name, 26.dp)
+                        }
+                    }
+                }
+            }
+
+            val localAccounts = state.accounts.filter { !it.provider.isCloud }
+            val cloudAccounts = state.accounts.filter { it.provider.isCloud }
+            if (localAccounts.isNotEmpty() || cloudAccounts.isNotEmpty()) {
+                HorizontalDivider(Modifier.width(36.dp).padding(vertical = 6.dp))
+            }
+            localAccounts.forEach { account ->
+                key(account.id) {
+                    val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
+                    val accountLabel = account.provider.localizedDisplayName()
+                    val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
+                    val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
+                    RailIconItem(
+                        active = active,
+                        isDropHovered = isDropHovered,
+                        contentDescription = accountLabel,
+                        modifier = Modifier.fileDropTarget(
+                            target = dropTarget,
+                            enabled = dropEnabled && hasAllFilesAccess,
+                            priority = DROP_PRIORITY_NAVIGATION,
+                            clipToListViewport = false
+                        ),
+                        onClick = { select(account) }
+                    ) {
+                        ProviderIcon(account.provider)
+                    }
+                }
+            }
+            cloudAccounts.forEach { account ->
+                key(account.id) {
+                    val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
+                    val accountLabel = account.provider.localizedDisplayName()
+                    val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
+                    val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
+                    RailIconItem(
+                        active = active,
+                        isDropHovered = isDropHovered,
+                        contentDescription = accountLabel,
+                        modifier = Modifier.fileDropTarget(
+                            target = dropTarget,
+                            enabled = dropEnabled,
+                            priority = DROP_PRIORITY_NAVIGATION,
+                            clipToListViewport = false
+                        ),
+                        onClick = { select(account) }
+                    ) {
+                        ProviderIcon(account.provider)
+                    }
+                }
+            }
+            RailIconItem(
+                active = false,
+                contentDescription = stringResource(R.string.add_account),
+                onClick = add
+            ) {
+                Icon(Icons.Outlined.AddCircleOutline, stringResource(R.string.add_account), Modifier.size(23.dp), c.primary)
+            }
+        }
+        HorizontalDivider(Modifier.width(44.dp))
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            IconButton(showKeyboardShortcuts, Modifier.size(46.dp)) {
+                Icon(Icons.Outlined.Keyboard, stringResource(R.string.shortcuts_dialog_title), tint = c.onSurfaceVariant)
+            }
+            IconButton(settings, Modifier.size(46.dp)) {
+                Icon(Icons.Outlined.Settings, stringResource(R.string.settings), tint = c.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RailIconItem(
+    active: Boolean,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    isDropHovered: Boolean = false,
+    badgeCount: Int = 0,
+    attention: Boolean = false,
+    onClick: () -> Unit,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val c = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(shape)
+            .background(if (active || isDropHovered) c.primaryContainer else Color.Transparent)
+            .then(if (isDropHovered) Modifier.border(2.dp, c.primary, shape) else Modifier)
+            .semantics {
+                selected = active
+                semanticsContentDescription = contentDescription
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+        if (badgeCount > 0) {
+            val badgeText = if (badgeCount > 99) "99+" else "$badgeCount"
+            Text(
+                text = badgeText,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 3.dp, end = 3.dp)
+                    .background(if (attention) Color(0xFFFFAB3F) else c.surfaceVariant, CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                color = if (attention) Color(0xFF472500) else c.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall
+            )
         }
     }
 }
@@ -407,7 +612,11 @@ private fun SideAction(title: String, icon: ImageVector, active: Boolean = false
 
 @Composable
 internal fun BrowserHeader(
-    state: BrowserUiState, toggle: () -> Unit, allFiles: () -> Unit, navigate: (Int) -> Unit,
+    state: BrowserUiState,
+    showMenuButton: Boolean = true,
+    toggle: () -> Unit,
+    allFiles: () -> Unit,
+    navigate: (Int) -> Unit,
     selectScope: (CloudBrowseScope) -> Unit,
     change: (String) -> Unit, submit: () -> Unit, refresh: () -> Unit,
     view: (FileViewMode) -> Unit, folder: () -> Unit, create: (NewDocumentType) -> Unit,
@@ -434,7 +643,9 @@ internal fun BrowserHeader(
         val narrow = maxWidth < 520.dp
         Column(Modifier.padding(top = if (compact) 10.dp else 26.dp, bottom = if (compact) 8.dp else 22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrow) 2.dp else 12.dp)) {
-                IconButton(toggle) { Icon(Icons.AutoMirrored.Outlined.ViewSidebar, stringResource(R.string.sidebar), tint = c.primary) }
+                if (showMenuButton) {
+                    IconButton(toggle) { Icon(Icons.Outlined.Menu, stringResource(R.string.sidebar), tint = c.onSurface) }
+                }
                 if (state.sidebarFilter != SidebarFilter.CLOUD_FILES) IconButton(allFiles) {
                     Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.all_files), tint = c.primary)
                 }

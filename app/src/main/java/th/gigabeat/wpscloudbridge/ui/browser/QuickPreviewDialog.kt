@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -27,11 +29,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -59,6 +68,10 @@ import java.io.File
 @Composable
 internal fun QuickPreviewDialog(
     state: QuickPreviewState,
+    currentIndex: Int = -1,
+    totalCount: Int = 0,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
     onOpenInWps: () -> Unit,
     onRetry: () -> Unit,
     onCopyText: (String, String) -> Unit,
@@ -67,6 +80,14 @@ internal fun QuickPreviewDialog(
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
     var subtitleDetail by remember(state.item.id, state.localFile?.absolutePath) { mutableStateOf<String?>(null) }
+    val dialogFocusRequester = remember { FocusRequester() }
+    val latestOnPrevious by rememberUpdatedState(onPrevious)
+    val latestOnNext by rememberUpdatedState(onNext)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+
+    LaunchedEffect(Unit) {
+        runCatching { dialogFocusRequester.requestFocus() }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -76,7 +97,27 @@ internal fun QuickPreviewDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .fillMaxHeight(0.90f)
-                .widthIn(max = 1120.dp),
+                .widthIn(max = 1120.dp)
+                .focusRequester(dialogFocusRequester)
+                .focusable()
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (keyEvent.key) {
+                        Key.DirectionLeft -> {
+                            latestOnPrevious?.invoke()
+                            latestOnPrevious != null
+                        }
+                        Key.DirectionRight -> {
+                            latestOnNext?.invoke()
+                            latestOnNext != null
+                        }
+                        Key.Escape -> {
+                            latestOnDismiss()
+                            true
+                        }
+                        else -> false
+                    }
+                },
             shape = RoundedCornerShape(22.dp),
             color = c.surface,
             tonalElevation = 6.dp,
@@ -112,6 +153,47 @@ internal fun QuickPreviewDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+                    if (totalCount > 1 && currentIndex >= 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = c.surfaceVariant.copy(alpha = 0.75f),
+                            border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.7f))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { onPrevious?.invoke() },
+                                    enabled = onPrevious != null,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ChevronLeft,
+                                        contentDescription = stringResource(R.string.preview_previous),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "${currentIndex + 1} / $totalCount",
+                                    style = t.labelMedium,
+                                    color = c.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                IconButton(
+                                    onClick = { onNext?.invoke() },
+                                    enabled = onNext != null,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ChevronRight,
+                                        contentDescription = stringResource(R.string.preview_next),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     Button(
@@ -199,6 +281,45 @@ internal fun QuickPreviewDialog(
                                     onCopyAll = { text -> onCopyText(state.item.name, text) }
                                 )
                             }
+                        }
+                    }
+
+                    if (onPrevious != null) {
+                        FilledTonalIconButton(
+                            onClick = onPrevious,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 12.dp)
+                                .size(44.dp),
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = c.surface.copy(alpha = 0.82f),
+                                contentColor = c.onSurface
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronLeft,
+                                contentDescription = stringResource(R.string.preview_previous)
+                            )
+                        }
+                    }
+                    if (onNext != null) {
+                        FilledTonalIconButton(
+                            onClick = onNext,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 12.dp)
+                                .size(44.dp),
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = c.surface.copy(alpha = 0.82f),
+                                contentColor = c.onSurface
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronRight,
+                                contentDescription = stringResource(R.string.preview_next)
+                            )
                         }
                     }
                 }

@@ -55,7 +55,8 @@ data class DriveFileDto(
     val trashed: Boolean = false,
     val owners: List<DriveOwnerDto>? = null,
     val lastModifyingUser: DriveOwnerDto? = null,
-    val shortcutDetails: DriveShortcutDetailsDto? = null
+    val shortcutDetails: DriveShortcutDetailsDto? = null,
+    val thumbnailLink: String? = null
 )
 
 @Serializable

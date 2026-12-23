@@ -20,6 +20,7 @@ import th.gigabeat.wpscloudbridge.sync.LocalVersionSnapshotManager
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
 import th.gigabeat.wpscloudbridge.sync.SyncForegroundService
 import th.gigabeat.wpscloudbridge.sync.TransferForegroundService
+import th.gigabeat.wpscloudbridge.util.ThumbnailLoader
 import th.gigabeat.wpscloudbridge.wps.TemplateProvider
 import th.gigabeat.wpscloudbridge.wps.WpsLauncher
 import java.util.concurrent.TimeUnit
@@ -67,6 +68,11 @@ class AppContainer(private val application: Application) {
     }
 
     val cacheManager = CacheManager(database.trackedFileDao())
+    val thumbnailLoader = ThumbnailLoader(
+        context = application,
+        httpClient = okHttpClient,
+        accessTokenProvider = { accountId -> oauthManager.getValidAccessToken(accountId) }
+    )
     val templateProvider = TemplateProvider(application)
     val wpsLauncher = WpsLauncher(application)
 

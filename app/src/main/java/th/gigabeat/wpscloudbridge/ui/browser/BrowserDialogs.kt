@@ -1530,3 +1530,115 @@ internal fun formatTimestamp(millis: Long): String {
         fmt.format(Date(millis))
     }
 }
+
+@Composable
+internal fun KeyboardShortcutsDialog(
+    onDismiss: () -> Unit
+) {
+    val c = MaterialTheme.colorScheme
+    val t = MaterialTheme.typography
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Keyboard, null, tint = c.primary) },
+        title = { Text(stringResource(R.string.shortcuts_dialog_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ShortcutSection(
+                    title = stringResource(R.string.shortcuts_section_navigation),
+                    rows = listOf(
+                        "↑ ↓ ← →" to stringResource(R.string.shortcut_move_focus),
+                        "Enter" to stringResource(R.string.shortcut_open_item),
+                        "Backspace / Alt+←" to stringResource(R.string.shortcut_parent_folder),
+                        stringResource(R.string.shortcut_key_type_letters) to stringResource(R.string.shortcut_type_ahead),
+                        "Ctrl+F" to stringResource(R.string.shortcut_focus_search),
+                        "Ctrl+R / F5" to stringResource(R.string.shortcut_refresh)
+                    )
+                )
+                HorizontalDivider(color = c.outlineVariant.copy(alpha = 0.6f))
+                ShortcutSection(
+                    title = stringResource(R.string.shortcuts_section_selection),
+                    rows = listOf(
+                        "Space" to stringResource(R.string.shortcut_toggle_select),
+                        "Shift+↑ ↓ ← →" to stringResource(R.string.shortcut_extend_select),
+                        "Ctrl+A" to stringResource(R.string.shortcut_select_all),
+                        "Esc" to stringResource(R.string.shortcut_clear_escape)
+                    )
+                )
+                HorizontalDivider(color = c.outlineVariant.copy(alpha = 0.6f))
+                ShortcutSection(
+                    title = stringResource(R.string.shortcuts_section_actions),
+                    rows = listOf(
+                        "Alt+R / F2" to stringResource(R.string.shortcut_rename),
+                        "Ctrl+C / X / V" to stringResource(R.string.shortcut_copy_cut_paste),
+                        "Del / Ctrl+⌫" to stringResource(R.string.shortcut_delete),
+                        "Alt+Enter" to stringResource(R.string.shortcut_properties)
+                    )
+                )
+                HorizontalDivider(color = c.outlineVariant.copy(alpha = 0.6f))
+                ShortcutSection(
+                    title = stringResource(R.string.shortcuts_section_preview),
+                    rows = listOf(
+                        "← / →" to stringResource(R.string.shortcut_preview_prev_next),
+                        "Esc" to stringResource(R.string.shortcut_preview_close),
+                        "Ctrl+/ / ? / F1" to stringResource(R.string.shortcut_show_help)
+                    )
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        }
+    )
+}
+
+@Composable
+private fun ShortcutSection(
+    title: String,
+    rows: List<Pair<String, String>>
+) {
+    val c = MaterialTheme.colorScheme
+    val t = MaterialTheme.typography
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            style = t.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = c.primary
+        )
+        rows.forEach { (keys, desc) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = c.surfaceVariant,
+                    border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.8f))
+                ) {
+                    Text(
+                        text = keys,
+                        style = t.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.onSurface,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                Text(
+                    text = desc,
+                    style = t.bodySmall,
+                    color = c.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}

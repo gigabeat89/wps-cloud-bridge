@@ -46,7 +46,8 @@ data class GraphDriveItemDto(
     val parentReference: GraphParentReferenceDto? = null,
     val deleted: GraphDeletedFacetDto? = null,
     val remoteItem: GraphRemoteItemDto? = null,
-    val shared: GraphSharedFacetDto? = null
+    val shared: GraphSharedFacetDto? = null,
+    val thumbnails: List<GraphThumbnailSetDto>? = null
 )
 
 @Serializable
@@ -63,7 +64,21 @@ data class GraphRemoteItemDto(
     val folder: GraphFolderFacetDto? = null,
     val file: GraphFileFacetDto? = null,
     val parentReference: GraphParentReferenceDto? = null,
-    val shared: GraphSharedFacetDto? = null
+    val shared: GraphSharedFacetDto? = null,
+    val thumbnails: List<GraphThumbnailSetDto>? = null
+)
+
+@Serializable
+data class GraphThumbnailSetDto(
+    val small: GraphThumbnailDto? = null,
+    val medium: GraphThumbnailDto? = null
+)
+
+@Serializable
+data class GraphThumbnailDto(
+    val url: String? = null,
+    val width: Int? = null,
+    val height: Int? = null
 )
 
 @Serializable

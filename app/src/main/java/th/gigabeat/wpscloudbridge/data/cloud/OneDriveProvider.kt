@@ -69,9 +69,9 @@ class OneDriveProvider(
             val token = accessTokenProvider(accountId)
             val ref = folderId?.takeIf { it.isNotBlank() }?.let { parseItemRef(it) }
             val initialUrl = if (ref == null) {
-                "$normalizedBaseUrl/me/drive/root/children"
+                "$normalizedBaseUrl/me/drive/root/children?$THUMBNAILS_EXPAND_QUERY"
             } else {
-                "${itemBaseUrl(ref)}/children"
+                "${itemBaseUrl(ref)}/children?$THUMBNAILS_EXPAND_QUERY"
             }
             fetchPagedItems(initialUrl, token, forcedRemoteDriveId = ref?.driveId)
         }
@@ -772,6 +772,9 @@ class OneDriveProvider(
         val lastModifiedByIdentity = formatGraphIdentity(remote?.lastModifiedBy ?: lastModifiedBy)
         val sharedByLabel = if (sharedWithMe || remote != null) ownerIdentity else null
         val hashes = effectiveFile?.hashes
+        val effectiveThumbnails = (remote?.thumbnails ?: thumbnails)?.firstOrNull()
+        val resolvedThumbnailUrl = effectiveThumbnails?.medium?.url?.takeIf { it.isNotBlank() }
+            ?: effectiveThumbnails?.small?.url?.takeIf { it.isNotBlank() }
         return CloudItem(
             id = effectiveId,
             name = effectiveName,
@@ -793,7 +796,8 @@ class OneDriveProvider(
             owner = ownerIdentity,
             createdBy = createdByIdentity,
             lastModifiedBy = lastModifiedByIdentity,
-            childCount = effectiveFolder?.childCount
+            childCount = effectiveFolder?.childCount,
+            thumbnailUrl = resolvedThumbnailUrl
         )
     }
 
@@ -865,6 +869,7 @@ class OneDriveProvider(
         private const val DOWNLOAD_BUFFER_SIZE: Int = 8 * 1024
         private const val FOLDER_MIME_TYPE = "inode/directory"
         private const val DEFAULT_MIME_TYPE = "application/octet-stream"
+        internal const val THUMBNAILS_EXPAND_QUERY = "\$expand=thumbnails(\$select=small,medium)"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM_MEDIA_TYPE = DEFAULT_MIME_TYPE.toMediaType()
 

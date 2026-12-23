@@ -30,7 +30,9 @@ data class SettingsUiState(
     val offlineUnsyncedCount: Int = 0,
     val offlineSizeBytes: Long = 0L,
     val logs: List<SyncLogEntity> = emptyList(),
-    val pendingQueue: List<TrackedFileEntity> = emptyList()
+    val pendingQueue: List<TrackedFileEntity> = emptyList(),
+    val accountProviders: List<CloudProviderType> = emptyList(),
+    val allTrackedFiles: List<TrackedFileEntity> = emptyList()
 )
 
 class SettingsViewModel(private val container: AppContainer) : ViewModel() {
@@ -44,8 +46,11 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         container.oauthConfigRepository.configFlow,
         _cacheSizeBytes,
         container.database.syncLogDao().observeRecent(100),
-        container.database.trackedFileDao().observeAll()
-    ) { settings, oauth, cacheBytes, logs, allTracked ->
+        combine(
+            container.database.accountDao().observeAll(),
+            container.database.trackedFileDao().observeAll()
+        ) { accounts, tracked -> accounts to tracked }
+    ) { settings, oauth, cacheBytes, logs, (accounts, allTracked) ->
         val pending = allTracked.filter { it.syncStatus != SyncStatus.SYNCED }
         val offline = allTracked.filter { it.isPinned }
         val offlineUnsynced = offline.count { it.syncStatus != SyncStatus.SYNCED }
@@ -58,7 +63,9 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             offlineUnsyncedCount = offlineUnsynced,
             offlineSizeBytes = offlineBytes,
             logs = logs,
-            pendingQueue = pending
+            pendingQueue = pending,
+            accountProviders = accounts.map { it.provider },
+            allTrackedFiles = allTracked
         )
     }.stateIn(
         scope = viewModelScope,
