@@ -10,6 +10,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -150,12 +151,19 @@ class SyncCoordinator(
         fileObserver.stop()
     }
 
-    suspend fun runScheduledCleanup() {
+    suspend fun clearEvictableCache() = withContext(Dispatchers.IO) {
+        fileUploadMutex.withLock { cacheManager.clearEvictableCache(activeTrackedFileKey.value) }
+    }
+
+    suspend fun runScheduledCleanup() = withContext(Dispatchers.IO) {
         val settings = settingsRepository.settingsFlow.first()
-        cacheManager.runLruCleanup(
-            maxAgeDays = settings.cacheMaxAgeDays,
-            maxSizeBytes = settings.cacheMaxSizeMb.toLong() * 1024L * 1024L
-        )
+        fileUploadMutex.withLock {
+            cacheManager.runLruCleanup(
+                activeKey = activeTrackedFileKey.value,
+                maxAgeDays = settings.cacheMaxAgeDays,
+                maxSizeBytes = settings.cacheMaxSizeMb.toLong() * 1024L * 1024L
+            )
+        }
     }
 
     suspend fun openCloudFile(
@@ -189,7 +197,7 @@ class SyncCoordinator(
 
         // Check if local cached file has pending edits or conflict
         if (existing != null && localFile.exists()) {
-            val localHash = FileUtils.sha256(localFile)
+            val localHash = withContext(Dispatchers.IO) { FileUtils.sha256(localFile) }
             val localDirty = existing.lastSyncedSha256.isNotBlank() && localHash != existing.lastSyncedSha256
             if (existing.syncStatus == SyncStatus.CONFLICT) {
                 val remoteMeta = runCatching { provider.getMetadata(accountId, item.id) }.getOrDefault(item)
@@ -220,7 +228,7 @@ class SyncCoordinator(
         return try {
             localFile.parentFile?.mkdirs()
             val meta = provider.downloadFile(accountId, item.id, localFile)
-            val hash = FileUtils.sha256(localFile)
+            val hash = withContext(Dispatchers.IO) { FileUtils.sha256(localFile) }
             val now = System.currentTimeMillis()
             val finalSourcePath = resolveSourcePathDisplay(
                 explicitPath = sourcePathDisplay,
@@ -251,7 +259,7 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            snapshotManager.captureSnapshot(localKey, meta.name, localFile, SnapshotReason.DOWNLOADED)
+            withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(localKey, meta.name, localFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
             logAction(accountId, meta.id, meta.name, SyncAction.DOWNLOAD, context.appString(R.string.downloaded), true)
             launchAndTrack(tracked, localFile, target)
         } catch (e: Exception) {
@@ -332,7 +340,7 @@ class SyncCoordinator(
         )
 
         if (existing != null && localFile.exists()) {
-            val localHash = FileUtils.sha256(localFile)
+            val localHash = withContext(Dispatchers.IO) { FileUtils.sha256(localFile) }
             val localDirty = existing.lastSyncedSha256.isNotBlank() && localHash != existing.lastSyncedSha256
             val remoteSame = isRemoteUnchanged(existing, item)
             if (remoteSame || localDirty || existing.syncStatus != SyncStatus.SYNCED) {
@@ -350,7 +358,7 @@ class SyncCoordinator(
         return try {
             localFile.parentFile?.mkdirs()
             val meta = provider.downloadFile(accountId, item.id, localFile)
-            val hash = FileUtils.sha256(localFile)
+            val hash = withContext(Dispatchers.IO) { FileUtils.sha256(localFile) }
             val now = System.currentTimeMillis()
             val finalSourcePath = resolveSourcePathDisplay(
                 explicitPath = sourcePathDisplay,
@@ -381,7 +389,7 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            snapshotManager.captureSnapshot(localKey, meta.name, localFile, SnapshotReason.DOWNLOADED)
+            withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(localKey, meta.name, localFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
             logAction(accountId, meta.id, meta.name, SyncAction.DOWNLOAD, context.appString(R.string.saved_offline_log), true)
             OfflineResult.Saved(tracked, alreadyLocal = false)
         } catch (e: Exception) {
@@ -397,7 +405,7 @@ class SyncCoordinator(
     }
 
     suspend fun clearSyncedOfflineFiles(): CacheManager.OfflineClearResult = fileUploadMutex.withLock {
-        val result = cacheManager.clearSyncedOfflineFiles()
+        val result = withContext(Dispatchers.IO) { cacheManager.clearSyncedOfflineFiles(activeTrackedFileKey.value) }
         if (_activeTrackedFileKey.value in result.removedKeys) {
             _activeTrackedFileKey.value = null
         }
@@ -455,7 +463,7 @@ class SyncCoordinator(
         for (tracked in offlineFiles) {
             val localFile = File(tracked.localPath)
             val localExists = localFile.exists() && localFile.isFile
-            val localHash = if (localExists) FileUtils.sha256(localFile) else ""
+            val localHash = if (localExists) withContext(Dispatchers.IO) { FileUtils.sha256(localFile) } else ""
             val localDirty = localExists && tracked.lastSyncedSha256.isNotBlank() && localHash != tracked.lastSyncedSha256
 
             if (tracked.syncStatus == SyncStatus.CONFLICT) {
@@ -490,7 +498,7 @@ class SyncCoordinator(
                 } else {
                     localFile.parentFile?.mkdirs()
                     val meta = provider.downloadFile(tracked.accountId, tracked.remoteFileId, localFile)
-                    val hash = FileUtils.sha256(localFile)
+                    val hash = withContext(Dispatchers.IO) { FileUtils.sha256(localFile) }
                     val now = System.currentTimeMillis()
                     val updated = tracked.copy(
                         parentRemoteId = meta.parentId ?: tracked.parentRemoteId,
@@ -512,7 +520,7 @@ class SyncCoordinator(
                         lastSyncedAt = now
                     )
                     trackedFileDao.upsert(updated)
-                    snapshotManager.captureSnapshot(tracked.localKey, meta.name, localFile, SnapshotReason.DOWNLOADED)
+                    withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(tracked.localKey, meta.name, localFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
                     logAction(tracked.accountId, meta.id, meta.name, SyncAction.DOWNLOAD, context.appString(R.string.saved_offline_log), true)
                     downloaded++
                 }
@@ -559,10 +567,10 @@ class SyncCoordinator(
 
             val localFile = cacheManager.localFileFor(accountId, created.id, created.name)
             localFile.parentFile?.mkdirs()
-            tempExport.copyTo(localFile, overwrite = true)
+            withContext(Dispatchers.IO) { tempExport.copyTo(localFile, overwrite = true) }
             tempExport.delete()
 
-            val hash = FileUtils.sha256(localFile)
+            val hash = withContext(Dispatchers.IO) { FileUtils.sha256(localFile) }
             val now = System.currentTimeMillis()
             val tracked = TrackedFileEntity(
                 localKey = TrackedFileEntity.keyOf(accountId, created.id),
@@ -590,7 +598,7 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            snapshotManager.captureSnapshot(tracked.localKey, created.name, localFile, SnapshotReason.DOWNLOADED)
+            withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(tracked.localKey, created.name, localFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
             logAction(accountId, created.id, created.name, SyncAction.EXPORT, context.appString(R.string.exported, item.name), true)
             launchAndTrack(tracked, localFile)
         } catch (e: Exception) {
@@ -631,10 +639,10 @@ class SyncCoordinator(
             )
             val localFile = cacheManager.localFileFor(accountId, created.id, created.name)
             localFile.parentFile?.mkdirs()
-            tempFile.copyTo(localFile, overwrite = true)
+            withContext(Dispatchers.IO) { tempFile.copyTo(localFile, overwrite = true) }
             tempFile.delete()
 
-            val hash = FileUtils.sha256(localFile)
+            val hash = withContext(Dispatchers.IO) { FileUtils.sha256(localFile) }
             val now = System.currentTimeMillis()
             val tracked = TrackedFileEntity(
                 localKey = TrackedFileEntity.keyOf(accountId, created.id),
@@ -662,7 +670,7 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            snapshotManager.captureSnapshot(tracked.localKey, created.name, localFile, SnapshotReason.DOWNLOADED)
+            withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(tracked.localKey, created.name, localFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
             logAction(accountId, created.id, created.name, SyncAction.CREATE, context.appString(R.string.created_cloud), true)
             launchAndTrack(tracked, localFile)
         } catch (e: Exception) {
@@ -695,8 +703,8 @@ class SyncCoordinator(
             )
             val cacheFile = cacheManager.localFileFor(accountId, created.id, created.name)
             cacheFile.parentFile?.mkdirs()
-            localSourceFile.copyTo(cacheFile, overwrite = true)
-            val hash = FileUtils.sha256(cacheFile)
+            withContext(Dispatchers.IO) { localSourceFile.copyTo(cacheFile, overwrite = true) }
+            val hash = withContext(Dispatchers.IO) { FileUtils.sha256(cacheFile) }
             val now = System.currentTimeMillis()
             val tracked = TrackedFileEntity(
                 localKey = TrackedFileEntity.keyOf(accountId, created.id),
@@ -724,7 +732,7 @@ class SyncCoordinator(
                 lastSyncedAt = now
             )
             trackedFileDao.upsert(tracked)
-            snapshotManager.captureSnapshot(tracked.localKey, created.name, cacheFile, SnapshotReason.DOWNLOADED)
+            withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(tracked.localKey, created.name, cacheFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
             logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, context.appString(R.string.linked_local, account.provider.displayName), true)
             launchAndTrack(tracked, cacheFile)
         } catch (e: Exception) {
@@ -735,7 +743,7 @@ class SyncCoordinator(
 
     suspend fun handleLocalFileSaved(file: File) {
         val tracked = trackedFileDao.getByLocalPath(file.absolutePath) ?: return
-        val newHash = FileUtils.sha256(file)
+        val newHash = withContext(Dispatchers.IO) { FileUtils.sha256(file) }
         if (newHash.isEmpty() || newHash == tracked.lastSyncedSha256) return
         if (tracked.syncStatus == SyncStatus.CONFLICT) return
 
@@ -780,7 +788,7 @@ class SyncCoordinator(
             val file = File(tracked.localPath)
             if (!file.exists()) return@withLock UploadOutcome.NotFound
 
-            val currentHash = FileUtils.sha256(file)
+            val currentHash = withContext(Dispatchers.IO) { FileUtils.sha256(file) }
             if (!forceOverwrite && currentHash == tracked.lastSyncedSha256 && tracked.syncStatus != SyncStatus.PENDING_UPLOAD) {
                 return@withLock UploadOutcome.SkippedUnchanged
             }
@@ -789,11 +797,11 @@ class SyncCoordinator(
                 SyncForegroundService.start(context, context.appString(R.string.syncing_file, tracked.fileName))
             }
 
-            // Preserve a local version snapshot before uploading changes to cloud
-            snapshotManager.captureSnapshot(localKey, tracked.fileName, file, SnapshotReason.BEFORE_UPLOAD)
-
-            trackedFileDao.updateStatus(localKey, SyncStatus.UPLOADING, null)
             try {
+                // Preserve a local version snapshot before uploading changes to cloud
+                withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(localKey, tracked.fileName, file, SnapshotReason.BEFORE_UPLOAD, knownHash = currentHash) }
+
+                trackedFileDao.updateStatus(localKey, SyncStatus.UPLOADING, null)
                 val provider = providerByType(tracked.provider)
                 when (val result = provider.uploadUpdate(tracked.accountId, tracked, file, forceOverwrite)) {
                     is UploadResult.Success -> {
@@ -840,7 +848,7 @@ class SyncCoordinator(
     suspend fun resolveConflict(localKey: String, choice: ConflictResolutionChoice): ConflictResolver.ResolutionOutcome {
         val entity = trackedFileDao.getByKey(localKey)
             ?: return ConflictResolver.ResolutionOutcome.Failed(context.appString(R.string.missing_conflict))
-        val outcome = conflictResolver.resolve(entity, choice)
+        val outcome = withContext(Dispatchers.IO) { conflictResolver.resolve(entity, choice) }
         when (outcome) {
             is ConflictResolver.ResolutionOutcome.ResolvedAsSafeCopy -> {
                 launchAndTrack(outcome.newTrackedFile, File(outcome.newTrackedFile.localPath))
@@ -871,27 +879,12 @@ class SyncCoordinator(
     ): RestoreSnapshotResult = fileUploadMutex.withLock {
         val tracked = trackedFileDao.getByKey(localKey)
             ?: return@withLock RestoreSnapshotResult.Error(context.appString(R.string.snapshot_file_missing))
-        val (_, snapshotFile) = snapshotManager.resolveSnapshotFile(localKey, snapshotId)
-            ?: return@withLock RestoreSnapshotResult.Error(context.appString(R.string.snapshot_not_found))
         val targetFile = File(tracked.localPath)
         try {
-            if (targetFile.isFile) {
-                // Back up current working copy before overwriting so restore itself can be undone
-                snapshotManager.captureSnapshot(localKey, tracked.fileName, targetFile, SnapshotReason.BEFORE_RESTORE)
+            val restored = withContext(Dispatchers.IO) {
+                snapshotManager.restoreFile(localKey, snapshotId, tracked.fileName, targetFile)
             }
-            targetFile.parentFile?.mkdirs()
-            val tempFile = File(targetFile.parentFile, ".restore_${System.nanoTime()}.tmp")
-            try {
-                snapshotFile.copyTo(tempFile, overwrite = true)
-                if (targetFile.exists()) targetFile.delete()
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
-            } catch (e: Exception) {
-                tempFile.delete()
-                throw e
-            }
+            if (!restored) return@withLock RestoreSnapshotResult.Error(context.appString(R.string.snapshot_restore_failed))
             val restoredEntity = tracked.copy(
                 fileSizeBytes = targetFile.length(),
                 syncStatus = SyncStatus.PENDING_UPLOAD,

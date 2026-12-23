@@ -10,6 +10,12 @@ import java.util.Locale
 object FileUtils {
     private val ILLEGAL_CHARS_REGEX = Regex("[\\x00/\\\\:*?\"<>|]")
 
+    /** The staging file must live alongside the destination. On failure leave the original alone. */
+    fun commitReplacement(staged: File, destination: File) {
+        java.nio.file.Files.move(staged.toPath(), destination.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+
     fun sanitizeFileName(name: String): String {
         val cleaned = name.replace(ILLEGAL_CHARS_REGEX, "_").trim()
         return cleaned.ifEmpty { "untitled" }

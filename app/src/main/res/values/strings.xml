@@ -179,6 +179,9 @@
     <string name="details">Details</string>
     <string name="tiles">Tiles</string>
     <string name="icons">Icons</string>
+    <string name="icons_large">Large icons</string>
+    <string name="icons_extra_large">Extra large icons</string>
+    <string name="pinch_view_hint">Pinch or spread to change view</string>
     <string name="home">Home</string>
     <string name="search_error">Search failed</string>
     <string name="list_error">Could not load files</string>
@@ -584,4 +587,22 @@
     <string name="contact_detail">Report an issue or share a suggestion by email.</string>
     <string name="contact_email">Contact by email</string>
     <string name="email_unavailable">No email app is available on this device.</string>
+    <string name="cache_clear_failed">Could not remove the cached file. The entry was kept.</string>
+    <string name="transfer_failed_copy">Copy failed</string>
+    <string name="transfer_failed_move">Move failed</string>
+    <string name="transfer_failed_delete">Delete failed</string>
+    <string name="transfer_failed_upload">Could not save files</string>
+    <string name="transfer_skipped_only">Skipped %1$d items</string>
+    <string name="transfer_missing_file">File not found. It may have moved or been renamed.</string>
+    <string name="transfer_remaining">Some files remain in the source folder.</string>
+    <string name="transfer_changed">The source changed during transfer.</string>
+    <string name="transfer_other">Check the source, permissions and free space.</string>
+    <string name="transfer_retry_copy">Retry copy</string>
+    <string name="search_device">Search entire device</string>
+    <string name="search_results_in">Results across this device</string>
+    <string name="back_results">Back to search results</string>
+    <string name="settings_about">About</string>
+    <string name="settings_sync">Sync and history</string>
+    <string name="settings_general">Appearance and language</string>
+    <string name="settings_accounts">Accounts and sign-in</string>
 </resources>

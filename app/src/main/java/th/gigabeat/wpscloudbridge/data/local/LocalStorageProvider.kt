@@ -95,6 +95,52 @@ class LocalStorageProvider(
                 .toList()
         }
 
+    // Browsing hides dotfiles. A local transfer must preserve them, including hidden subfolders.
+    internal fun transferChildren(folderId: String?): List<CloudItem> {
+        val dir = resolveDir(folderId)
+        val children = dir.listFiles() ?: throw IOException("Cannot read folder: ${dir.name}")
+        return children.map { child ->
+            assertInsideRoot(child)
+            if (Files.isSymbolicLink(child.toPath())) throw IOException("Unsupported link: ${child.name}")
+            toCloudItem(child)
+        }
+    }
+
+    // A move is not an explicit recursive delete. Never remove newly arrived or skipped children.
+    internal fun removeEmptySource(folderId: String) {
+        val dir = resolveFile(folderId)
+        if (dir.canonicalFile == rootDir.canonicalFile || !dir.isDirectory || dir.list()?.isEmpty() != true || !dir.delete()) {
+            throw IOException("Folder not empty: ${dir.name}")
+        }
+        mediaScanner?.invoke(dir)
+    }
+
+    internal fun finishFileMove(item: CloudItem, expectedHash: String) {
+        val source = resolveFile(item.id)
+        if (!source.isFile || expectedHash.isBlank() || FileUtils.sha256(source) != expectedHash || !source.delete()) {
+            throw IOException("Source changed: ${item.name}")
+        }
+        mediaScanner?.invoke(source)
+    }
+
+    internal suspend fun overwriteLocal(sourceId: String, targetId: String, move: Boolean): CloudItem =
+        withContext(Dispatchers.IO) {
+            val source = resolveFile(sourceId)
+            val target = resolveFile(targetId)
+            if (!source.isFile) throw IOException("File not found: ${source.name}")
+            if (!target.isFile) throw IOException("File not found: ${target.name}")
+            if (source.canonicalFile == target.canonicalFile) return@withContext toCloudItem(source)
+            coroutineContext.ensureActive()
+            if (move) {
+                FileUtils.commitReplacement(source, target)
+                mediaScanner?.invoke(source)
+            } else {
+                writeFileSafely(source, target) { _, _ -> }
+            }
+            mediaScanner?.invoke(target)
+            toCloudItem(target)
+        }
+
     override suspend fun searchFiles(accountId: String, query: String): List<CloudItem> =
         withContext(Dispatchers.IO) {
             val needle = query.trim().lowercase(Locale.ROOT)
@@ -288,13 +334,18 @@ class LocalStorageProvider(
             return@withContext toCloudItem(source)
         }
         val isCaseOnlyRename = source.name.equals(cleanName, ignoreCase = true)
-        if (!isCaseOnlyRename && target.exists()) {
+        if (target.exists() && !Files.isSameFile(source.toPath(), target.toPath())) {
             throw IOException("An item named \"$cleanName\" already exists")
         }
 
         val renamed = if (isCaseOnlyRename) {
             val temp = File(parent, ".rename_tmp_${System.nanoTime()}_$cleanName")
-            source.renameTo(temp) && temp.renameTo(target)
+            if (!source.renameTo(temp)) false
+            else if (temp.renameTo(target)) true
+            else {
+                temp.renameTo(source)
+                false
+            }
         } else {
             source.renameTo(target)
         }
@@ -338,11 +389,8 @@ class LocalStorageProvider(
         }
 
         if (!source.renameTo(target)) {
-            // Fallback across mount boundaries: copy then delete source
-            copyRecursivelySafe(source, target)
-            if (!source.deleteRecursively()) {
-                throw IOException("Moved copy succeeded but failed to remove source: ${source.name}")
-            }
+            // Fail closed if a mount cannot rename. Never recursively delete after a partial copy.
+            throw IOException("Cannot move: ${source.name}")
         }
         mediaScanner?.invoke(source)
         mediaScanner?.invoke(target)
@@ -483,15 +531,16 @@ class LocalStorageProvider(
         onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit
     ) {
         val parent = target.parentFile ?: throw IOException("Missing parent directory")
-        val temp = File(parent, ".wps_bridge_tmp_${System.nanoTime()}.part")
+        val size = source.length()
+        val modified = source.lastModified()
+        val temp = File.createTempFile(".wps_bridge_tmp_", ".part", parent)
         try {
             copyStreamWithProgress(source, temp, onProgress)
-            if (target.exists() && !target.delete()) {
-                throw IOException("Cannot overwrite existing file: ${target.name}")
+            coroutineContext.ensureActive()
+            if (temp.length() != size || !source.isFile || source.length() != size || source.lastModified() != modified) {
+                throw IOException("Source changed: ${source.name}")
             }
-            if (!temp.renameTo(target)) {
-                copyStreamWithProgress(temp, target) { _, _ -> }
-            }
+            FileUtils.commitReplacement(temp, target)
         } finally {
             if (temp.exists()) temp.delete()
         }
@@ -516,22 +565,8 @@ class LocalStorageProvider(
                     onProgress(copied, total)
                 }
                 output.flush()
+                output.fd.sync()
             }
-        }
-    }
-
-    private suspend fun copyRecursivelySafe(source: File, target: File) {
-        coroutineContext.ensureActive()
-        if (source.isDirectory) {
-            if (!target.exists() && !target.mkdirs()) {
-                throw IOException("Could not create folder: ${target.name}")
-            }
-            val children = source.listFiles() ?: emptyArray()
-            for (child in children) {
-                copyRecursivelySafe(child, File(target, child.name))
-            }
-        } else {
-            copyStreamWithProgress(source, target) { _, _ -> }
         }
     }
 

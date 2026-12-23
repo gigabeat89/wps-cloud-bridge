@@ -17,6 +17,7 @@ import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.auth.OAuthClientConfig
 import th.gigabeat.wpscloudbridge.data.local.AppSettings
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.SyncLogEntity
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
@@ -31,6 +32,7 @@ data class SettingsUiState(
     val offlineSizeBytes: Long = 0L,
     val logs: List<SyncLogEntity> = emptyList(),
     val pendingQueue: List<TrackedFileEntity> = emptyList(),
+    val accounts: List<AccountEntity> = emptyList(),
     val accountProviders: List<CloudProviderType> = emptyList(),
     val allTrackedFiles: List<TrackedFileEntity> = emptyList()
 )
@@ -64,6 +66,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             offlineSizeBytes = offlineBytes,
             logs = logs,
             pendingQueue = pending,
+            accounts = accounts,
             accountProviders = accounts.map { it.provider },
             allTrackedFiles = allTracked
         )
@@ -108,7 +111,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     fun clearCacheNow() {
         viewModelScope.launch {
             val count = withContext(Dispatchers.IO) {
-                container.cacheManager.clearEvictableCache()
+                container.syncCoordinator.clearEvictableCache()
             }
             refreshCacheSize()
             _toastEvents.emit(container.appString(R.string.cache_cleared, count))

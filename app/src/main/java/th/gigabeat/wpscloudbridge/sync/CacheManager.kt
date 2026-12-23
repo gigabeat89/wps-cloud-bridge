@@ -38,62 +38,49 @@ class CacheManager(
             .sumOf { it.length() }
     }
 
-    /**
-     * Runs LRU cleanup removing ONLY files where syncStatus == SYNCED && !isPinned
-     * that exceed maxAgeDays or cause total size to exceed maxSizeBytes.
-     */
+    // WPS can save a new revision before the debounced watcher updates the database.
+    // Fail closed on missing hashes, unreadable storage or a concurrent save.
+    private suspend fun removeIfSafe(entity: TrackedFileEntity, force: Boolean = false): Boolean {
+        val file = File(entity.localPath)
+        if (!force && entity.syncStatus != SyncStatus.SYNCED) return false
+        if (trackedFileDao.getByKey(entity.localKey) != entity) return false
+        val safe = runCatching {
+            if (!file.canonicalFile.toPath().startsWith(cacheRootDir.canonicalFile.toPath())) return false
+            if (!file.isFile) return false
+            if (!force) {
+                val stamp = file.lastModified()
+                val size = file.length()
+                if (entity.lastSyncedSha256.isBlank() || FileUtils.sha256(file) != entity.lastSyncedSha256 ||
+                    stamp != file.lastModified() || size != file.length()) return false
+            }
+            file.delete()
+        }.getOrDefault(false)
+        if (!safe) return false
+        trackedFileDao.deleteByKey(entity.localKey)
+        removeEmptyParents(file)
+        return true
+    }
+
     suspend fun runLruCleanup(
         maxAgeDays: Int,
         maxSizeBytes: Long,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        activeKey: String? = null
     ): Int {
-        val maxAgeMillis = maxAgeDays.toLong().coerceAtLeast(1L) * DAY_MILLIS
-        val allTracked = trackedFileDao.getAll()
-        val deletedKeys = mutableListOf<String>()
-
-        // Step 1: Remove expired synced unpinned files
-        val remaining = mutableListOf<TrackedFileEntity>()
-        for (entity in allTracked) {
-            val f = File(entity.localPath)
-            if (!f.exists()) {
-                if (entity.syncStatus == SyncStatus.SYNCED) {
-                    deletedKeys.add(entity.localKey)
-                    continue
-                }
-                remaining.add(entity)
-                continue
-            }
-
-            val ageMillis = nowMillis - entity.lastOpenedAt
-            val canEvict = entity.syncStatus == SyncStatus.SYNCED && !entity.isPinned
-            if (canEvict && ageMillis > maxAgeMillis) {
-                deleteFileAndEmptyParents(f)
-                deletedKeys.add(entity.localKey)
-            } else {
-                remaining.add(entity)
+        val maxAge = maxAgeDays.coerceAtLeast(1) * DAY_MILLIS
+        val tracked = trackedFileDao.getAll()
+        var total = tracked.sumOf { File(it.localPath).length() }
+        var removed = 0
+        val candidates = tracked.filter { !it.isPinned && it.syncStatus == SyncStatus.SYNCED && it.localKey != activeKey }
+        for (entry in candidates.sortedBy { it.lastOpenedAt }) {
+            if (nowMillis - entry.lastOpenedAt <= maxAge && total <= maxSizeBytes) break
+            val size = File(entry.localPath).length()
+            if (removeIfSafe(entry)) {
+                total -= size
+                removed++
             }
         }
-
-        // Step 2: Enforce total size cap by oldest lastOpenedAt first (evictable only)
-        var currentTotal = remaining.sumOf { File(it.localPath).takeIf { f -> f.exists() }?.length() ?: 0L }
-        if (currentTotal > maxSizeBytes) {
-            val candidates = remaining
-                .filter { it.syncStatus == SyncStatus.SYNCED && !it.isPinned }
-                .sortedBy { it.lastOpenedAt }
-            for (entity in candidates) {
-                if (currentTotal <= maxSizeBytes) break
-                val f = File(entity.localPath)
-                val size = if (f.exists()) f.length() else 0L
-                deleteFileAndEmptyParents(f)
-                deletedKeys.add(entity.localKey)
-                currentTotal -= size
-            }
-        }
-
-        for (key in deletedKeys) {
-            trackedFileDao.deleteByKey(key)
-        }
-        return deletedKeys.size
+        return removed
     }
 
     data class OfflineClearResult(
@@ -112,79 +99,28 @@ class CacheManager(
     suspend fun clearFileCache(localKey: String, force: Boolean = false): SingleFileCacheClearResult {
         val entity = trackedFileDao.getByKey(localKey) ?: return SingleFileCacheClearResult.NotCached
         val f = File(entity.localPath)
-        val exists = f.exists() && f.isFile
-        val isEffectivelySynced = entity.syncStatus == SyncStatus.SYNCED && (
-            !exists ||
-                entity.lastSyncedSha256.isBlank() ||
-                FileUtils.sha256(f) == entity.lastSyncedSha256
-            )
-        if (!force && !isEffectivelySynced) {
-            return SingleFileCacheClearResult.NeedsForceConfirmation(entity.fileName)
+        val size = f.length()
+        return when {
+            removeIfSafe(entity, force) -> SingleFileCacheClearResult.Cleared(size, localKey)
+            !f.isFile -> SingleFileCacheClearResult.NotCached
+            force -> throw java.io.IOException("Cannot clear cache: ${entity.fileName}")
+            else -> SingleFileCacheClearResult.NeedsForceConfirmation(entity.fileName)
         }
-        val size = if (exists) f.length() else 0L
-        deleteFileAndEmptyParents(f)
-        trackedFileDao.deleteByKey(entity.localKey)
-        return SingleFileCacheClearResult.Cleared(freedBytes = size, localKey = entity.localKey)
     }
 
-    suspend fun clearEvictableCache(): Int {
-        val allTracked = trackedFileDao.getAll()
-        var removed = 0
-        for (entity in allTracked) {
-            if (entity.syncStatus == SyncStatus.SYNCED && !entity.isPinned) {
-                deleteFileAndEmptyParents(File(entity.localPath))
-                trackedFileDao.deleteByKey(entity.localKey)
-                removed++
-            }
-        }
-        return removed
-    }
+    suspend fun clearEvictableCache(activeKey: String? = null): Int =
+        trackedFileDao.getAll().count { !it.isPinned && it.localKey != activeKey && removeIfSafe(it) }
 
-    /**
-     * Removes ONLY pinned offline files that are safely synced (status == SYNCED and no
-     * unuploaded local file modifications). Unsynced offline files and unpinned cache entries
-     * are preserved.
-     */
-    suspend fun clearSyncedOfflineFiles(): OfflineClearResult {
-        val pinned = trackedFileDao.getAll().filter { it.isPinned }
-        var removed = 0
-        var skippedUnsynced = 0
-        var freedBytes = 0L
-        val removedKeys = mutableListOf<String>()
-
-        for (entity in pinned) {
-            val f = File(entity.localPath)
-            val exists = f.exists() && f.isFile
-            val isEffectivelySynced = entity.syncStatus == SyncStatus.SYNCED && (
-                !exists ||
-                    entity.lastSyncedSha256.isBlank() ||
-                    FileUtils.sha256(f) == entity.lastSyncedSha256
-                )
-            if (isEffectivelySynced) {
-                val size = if (exists) f.length() else 0L
-                deleteFileAndEmptyParents(f)
-                trackedFileDao.deleteByKey(entity.localKey)
-                removed++
-                freedBytes += size
-                removedKeys.add(entity.localKey)
-            } else {
-                skippedUnsynced++
-            }
-        }
-
-        return OfflineClearResult(
-            removedCount = removed,
-            skippedUnsyncedCount = skippedUnsynced,
-            freedBytes = freedBytes,
-            removedKeys = removedKeys
-        )
-    }
+    suspend fun clearSyncedOfflineFiles(activeKey: String? = null): OfflineClearResult =
+        clearPinned(force = false, activeKey = activeKey)
 
     /**
      * Full clear of ALL pinned offline files, including files with unsynced local changes,
      * pending uploads, conflicts, or errors. Unpinned cache entries are preserved.
      */
-    suspend fun clearAllOfflineFiles(): OfflineClearResult {
+    suspend fun clearAllOfflineFiles(): OfflineClearResult = clearPinned(force = true)
+
+    private suspend fun clearPinned(force: Boolean, activeKey: String? = null): OfflineClearResult {
         val pinned = trackedFileDao.getAll().filter { it.isPinned }
         var removed = 0
         var freedBytes = 0L
@@ -193,8 +129,7 @@ class CacheManager(
         for (entity in pinned) {
             val f = File(entity.localPath)
             val size = if (f.exists() && f.isFile) f.length() else 0L
-            deleteFileAndEmptyParents(f)
-            trackedFileDao.deleteByKey(entity.localKey)
+            if (entity.localKey == activeKey || !removeIfSafe(entity, force)) continue
             removed++
             freedBytes += size
             removedKeys.add(entity.localKey)
@@ -202,14 +137,18 @@ class CacheManager(
 
         return OfflineClearResult(
             removedCount = removed,
-            skippedUnsyncedCount = 0,
+            skippedUnsyncedCount = pinned.size - removed,
             freedBytes = freedBytes,
             removedKeys = removedKeys
         )
     }
 
     fun deleteFileAndEmptyParents(file: File) {
-        if (file.exists()) file.delete()
+        if (file.exists() && !file.delete()) return
+        removeEmptyParents(file)
+    }
+
+    private fun removeEmptyParents(file: File) {
         var parent = file.parentFile
         while (parent != null && parent != cacheRootDir && parent.exists()) {
             val children = parent.listFiles()

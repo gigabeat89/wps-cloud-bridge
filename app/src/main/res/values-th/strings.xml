@@ -179,6 +179,9 @@
     <string name="details">รายละเอียด</string>
     <string name="tiles">ไทล์</string>
     <string name="icons">ไอคอน</string>
+    <string name="icons_large">ไอคอนใหญ่</string>
+    <string name="icons_extra_large">ไอคอนใหญ่มาก</string>
+    <string name="pinch_view_hint">จีบหรือกางสองนิ้วเพื่อเปลี่ยนมุมมอง</string>
     <string name="home">หน้าหลัก</string>
     <string name="search_error">ค้นหาไม่สำเร็จ</string>
     <string name="list_error">โหลดรายการไฟล์ไม่สำเร็จ</string>
@@ -584,4 +587,22 @@
     <string name="contact_detail">แจ้งปัญหาหรือส่งข้อเสนอแนะทางอีเมล</string>
     <string name="contact_email">ติดต่อทางอีเมล</string>
     <string name="email_unavailable">เครื่องนี้ไม่มีแอพอีเมลสำหรับเปิดข้อความใหม่</string>
+    <string name="cache_clear_failed">ล้างแคชไม่ได้ ระบบยังเก็บรายการไว้</string>
+    <string name="transfer_failed_copy">คัดลอกไม่สำเร็จ</string>
+    <string name="transfer_failed_move">ย้ายไม่สำเร็จ</string>
+    <string name="transfer_failed_delete">ลบไม่สำเร็จ</string>
+    <string name="transfer_failed_upload">บันทึกไฟล์ไม่สำเร็จ</string>
+    <string name="transfer_skipped_only">ข้าม %1$d รายการ</string>
+    <string name="transfer_missing_file">ไม่พบไฟล์ อาจถูกย้ายหรือเปลี่ยนชื่อแล้ว</string>
+    <string name="transfer_remaining">ยังมีไฟล์ที่ไม่ได้ย้ายอยู่ในโฟลเดอร์ต้นทาง</string>
+    <string name="transfer_changed">ไฟล์ต้นทางเปลี่ยนแปลงระหว่างโอน</string>
+    <string name="transfer_other">ตรวจสอบไฟล์ต้นทาง สิทธิ์ และพื้นที่ว่าง</string>
+    <string name="transfer_retry_copy">ลองคัดลอกอีกครั้ง</string>
+    <string name="search_device">ค้นหาทั้งเครื่อง</string>
+    <string name="search_results_in">ผลค้นหาจากทั้งเครื่อง</string>
+    <string name="back_results">กลับไปยังผลค้นหา</string>
+    <string name="settings_about">เกี่ยวกับ</string>
+    <string name="settings_sync">ซิงก์และประวัติ</string>
+    <string name="settings_general">การแสดงผลและภาษา</string>
+    <string name="settings_accounts">บัญชีและการเข้าสู่ระบบ</string>
 </resources>

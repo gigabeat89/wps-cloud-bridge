@@ -617,6 +617,7 @@ internal fun BrowserHeader(
     toggle: () -> Unit,
     allFiles: () -> Unit,
     navigate: (Int) -> Unit,
+    up: () -> Unit,
     selectScope: (CloudBrowseScope) -> Unit,
     change: (String) -> Unit, submit: () -> Unit, refresh: () -> Unit,
     view: (FileViewMode) -> Unit, folder: () -> Unit, create: (NewDocumentType) -> Unit,
@@ -649,8 +650,8 @@ internal fun BrowserHeader(
                 if (state.sidebarFilter != SidebarFilter.CLOUD_FILES) IconButton(allFiles) {
                     Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.all_files), tint = c.primary)
                 }
-                if (nested && !narrow) IconButton({ navigate(state.breadcrumbs.lastIndex - 1) }) {
-                    Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.back), tint = c.primary)
+                if (nested && (!narrow || state.canReturnToResults)) IconButton(up) {
+                    Icon(Icons.Outlined.ChevronLeft, stringResource(if (state.canReturnToResults) R.string.back_results else R.string.back), tint = c.primary)
                 }
                 if (offlineFolder) {
                     Icon(
@@ -702,7 +703,7 @@ internal fun BrowserHeader(
                         query = state.searchQuery,
                         change = change,
                         submit = submit,
-                        placeholder = stringResource(if (offlineFolder) R.string.search_offline_files else R.string.search_files),
+                        placeholder = stringResource(if (offlineFolder) R.string.search_offline_files else if (state.isLocalStorage) R.string.search_device else R.string.search_files),
                         focusRequester = searchFocusRequester,
                         onFocusChanged = onSearchFocusChanged,
                         modifier = Modifier.width((this@BoxWithConstraints.maxWidth * .27f).coerceAtMost(300.dp))
@@ -817,7 +818,7 @@ internal fun BrowserHeader(
                             query = state.searchQuery,
                             change = change,
                             submit = submit,
-                            placeholder = stringResource(if (offlineFolder) R.string.search_offline_files else R.string.search_files),
+                            placeholder = stringResource(if (offlineFolder) R.string.search_offline_files else if (state.isLocalStorage) R.string.search_device else R.string.search_files),
                             focusRequester = searchFocusRequester,
                             onFocusChanged = onSearchFocusChanged,
                             modifier = Modifier.weight(1f)
@@ -833,7 +834,10 @@ internal fun BrowserHeader(
                     if (narrow) ViewSwitcher(state.viewMode, view)
                 }
             }
-            if (nested) {
+            if (cloud && state.searchResults && state.isLocalStorage) {
+                Text(stringResource(R.string.search_results_in), color = c.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+            } else if (nested) {
                 val dragController = LocalFileDragDropController.current
                 val accountId = state.selectedAccountId
                 val scroll = rememberScrollState()
@@ -841,7 +845,12 @@ internal fun BrowserHeader(
                 Row(Modifier.horizontalScroll(scroll), verticalAlignment = Alignment.CenterVertically) {
                     state.breadcrumbs.forEachIndexed { index, crumb ->
                         if (index > 0) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), c.onSurfaceVariant)
-                        val crumbLabel = crumb.name.ifEmpty { stringResource(R.string.home) }
+                        val crumbLabel = when {
+                            index != 0 -> crumb.name
+                            crumb.id == SHARED_ROOT_BREADCRUMB_ID -> stringResource(R.string.shared_with_me)
+                            crumb.id == TRASH_ROOT_BREADCRUMB_ID -> stringResource(R.string.trash_bin)
+                            else -> state.selectedAccount?.provider?.localizedDisplayName() ?: stringResource(R.string.home)
+                        }
                         val isParentCrumb = accountId != null &&
                             index < state.breadcrumbs.lastIndex &&
                             crumb.id != SHARED_ROOT_BREADCRUMB_ID &&
@@ -932,8 +941,40 @@ private fun SearchBox(
 
 @Composable
 private fun ViewSwitcher(mode: FileViewMode, view: (FileViewMode) -> Unit) {
-    Segments(listOf(FileViewMode.DETAILS, FileViewMode.GRID), mode, view, equalWidth = false) {
-        if (it == FileViewMode.DETAILS) Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, stringResource(it.label))
-        else Icon(Icons.Outlined.GridView, stringResource(it.label), Modifier.size(21.dp))
+    var expanded by remember { mutableStateOf(false) }
+    fun icon(option: FileViewMode) = when (option) {
+        FileViewMode.LIST -> Icons.AutoMirrored.Outlined.FormatListBulleted
+        FileViewMode.DETAILS -> Icons.Outlined.TableRows
+        FileViewMode.TILES -> Icons.Outlined.ViewAgenda
+        FileViewMode.GRID -> Icons.Outlined.GridOn
+        FileViewMode.GRID_LARGE -> Icons.Outlined.GridView
+        FileViewMode.GRID_EXTRA_LARGE -> Icons.Outlined.CropSquare
+    }
+    Box {
+        Surface(onClick = { expanded = true }, shape = RoundedCornerShape(15.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant) {
+            Row(Modifier.height(48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon(mode), stringResource(R.string.view) + " · " + stringResource(mode.label),
+                    tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
+            }
+        }
+        DropdownMenu(expanded, { expanded = false }) {
+            FileViewMode.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(option.label)) },
+                    leadingIcon = { Icon(icon(option), null) },
+                    trailingIcon = { if (mode == option) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary) },
+                    onClick = { expanded = false; view(option) }
+                )
+            }
+            HorizontalDivider()
+            Text(
+                stringResource(R.string.pinch_view_hint),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

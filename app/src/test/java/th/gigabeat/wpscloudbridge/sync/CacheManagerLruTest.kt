@@ -77,6 +77,7 @@ class CacheManagerLruTest {
                     fileName = "$id.docx",
                     mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     localPath = it.absolutePath,
+                    lastSyncedSha256 = FileUtils.sha256(it),
                     fileSizeBytes = sizeBytes.toLong(),
                     syncStatus = status,
                     isPinned = pinned,

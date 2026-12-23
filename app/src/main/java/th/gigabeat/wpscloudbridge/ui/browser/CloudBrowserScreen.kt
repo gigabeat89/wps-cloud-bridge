@@ -42,6 +42,8 @@ fun CloudBrowserScreen(
     onRemoveAccount: (AccountEntity) -> Unit,
     onSelectSidebarFilter: (SidebarFilter) -> Unit,
     onNavigateBreadcrumb: (Int) -> Unit,
+    onNavigateUp: () -> Unit,
+    onDismissTransferNotice: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onSelectTypeFilter: (FileTypeFilter) -> Unit,
@@ -373,7 +375,7 @@ fun CloudBrowserScreen(
             }
             BrowserShortcutAction.NAVIGATE_UP -> {
                 if (cloud && state.breadcrumbs.size > 1 && !state.isSelectionMode) {
-                    onNavigateBreadcrumb(state.breadcrumbs.lastIndex - 1)
+                    onNavigateUp()
                     true
                 } else false
             }
@@ -525,7 +527,7 @@ fun CloudBrowserScreen(
             state.isSelectionMode -> onClearSelection()
             !cloud -> onSelectSidebarFilter(SidebarFilter.CLOUD_FILES)
             state.searchQuery.isNotBlank() -> { onSearchQueryChange(""); onSubmitSearch() }
-            else -> onNavigateBreadcrumb(state.breadcrumbs.lastIndex - 1)
+            else -> onNavigateUp()
         }
     }
     val sidebar: @Composable (Modifier, Boolean, () -> Unit) -> Unit = { modifier, dropEnabled, onToggleSidebar ->
@@ -651,6 +653,7 @@ fun CloudBrowserScreen(
                                 toggle = { if (large) pinned = !pinned else scope.launch { drawer.open() } },
                                 allFiles = { onSelectSidebarFilter(SidebarFilter.CLOUD_FILES) },
                                 navigate = onNavigateBreadcrumb,
+                                up = onNavigateUp,
                                 selectScope = onSelectBrowseScope,
                                 change = onSearchQueryChange,
                                 submit = onSubmitSearch,
@@ -680,6 +683,19 @@ fun CloudBrowserScreen(
                         if (state.isLoading || state.isWorking) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (state.isWorking) state.workingMessage?.let {
                             Text(it, Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.primary)
+                        }
+                        state.transferNotice?.let { message ->
+                            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.errorContainer) {
+                                Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.ErrorOutline, null)
+                                    Text(message, Modifier.weight(1f).padding(10.dp).heightIn(max = 112.dp)
+                                        .verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium)
+                                    if (state.retryCopy && (!state.isLocalStorage || hasAllFilesAccess)) {
+                                        TextButton(onPasteClipboard) { Text(stringResource(R.string.transfer_retry_copy)) }
+                                    }
+                                    IconButton(onDismissTransferNotice) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
+                                }
+                            }
                         }
                         state.errorMessage?.let {
                             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(14.dp))
@@ -727,6 +743,7 @@ fun CloudBrowserScreen(
                         } else {
                             BrowserFiles(
                                 state = state,
+                                onSelectViewMode = onSelectViewMode,
                                 focusedKey = focusedKey,
                                 keyboardFocusToken = keyboardFocusToken,
                                 onFocusedKeyChange = stableOnFocusedKeyChange,
@@ -738,14 +755,13 @@ fun CloudBrowserScreen(
                                 setOrder = onSetOrder,
                                 setFolderOrder = onSetFolderOrder,
                                 group = onGroupFolders,
-                                view = onSelectViewMode,
                                 actions = fileActions
                             )
                         }
                     }
                     val incomingShare = state.incomingShare
                     if (incomingShare != null && !state.isSelectionMode) {
-                        val destLabel = state.breadcrumbs.lastOrNull()?.name?.takeIf { it.isNotBlank() }
+                        val destLabel = state.breadcrumbs.lastOrNull()?.takeIf { it.id != null }?.name
                             ?: state.selectedAccount?.provider?.localizedDisplayName()
                             ?: stringResource(R.string.home)
                         IncomingShareFloatingBar(

@@ -99,7 +99,31 @@ internal data class BrowserEntry(
 }
 
 private class IntRef(var value: Int = 0)
-private class TapTracker(var lastTapUptimeMs: Long = 0L)
+private class TapTracker {
+    private var previousClick = 0L
+    private var mouse = false
+
+    fun down(isMouse: Boolean) {
+        mouse = isMouse
+        if (!isMouse) previousClick = 0L
+    }
+
+    fun shouldOpen(timeout: Long): Boolean {
+        if (!mouse) return true // Touch, stylus and accessibility activation.
+        mouse = false
+        val now = SystemClock.uptimeMillis()
+        val open = previousClick != 0L && now - previousClick <= timeout
+        previousClick = if (open) 0L else now
+        return open
+    }
+}
+
+// Compact layouts have no Type column. Keep the actual Google format visible
+// even when the title ends in an Office extension.
+private val BrowserEntry.summaryLabel: String
+    @Composable get() = if (item.isGoogleNativeDoc) {
+        resolveFileTypeLabel(item.extension, item.mimeType, false)
+    } else sizeLabel
 
 internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
     if (sidebarFilter == SidebarFilter.CLOUD_FILES) {
@@ -134,15 +158,7 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
         }
         .filter { entry ->
             val item = entry.item
-            val matchesType = when (typeFilter) {
-                FileTypeFilter.ALL -> true
-                FileTypeFilter.WORD -> item.extension in setOf("docx", "doc", "wps", "rtf")
-                FileTypeFilter.EXCEL -> item.extension in setOf("xlsx", "xls", "et", "csv")
-                FileTypeFilter.PPT -> item.extension in setOf("pptx", "ppt", "dps")
-                FileTypeFilter.PDF -> item.extension == "pdf"
-                FileTypeFilter.GOOGLE_DOCS -> item.isGoogleNativeDoc
-            }
-            if (!matchesType) return@filter false
+            if (!typeFilter.matches(item)) return@filter false
             if (query.isEmpty()) return@filter true
             val tracked = entry.tracked ?: return@filter false
             val folderPath = SourcePathFormatter.normalizeFolderPath(tracked.remotePathDisplay, tracked.fileName)
@@ -158,6 +174,7 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
 @Composable
 internal fun BrowserFiles(
     state: BrowserUiState,
+    onSelectViewMode: (FileViewMode) -> Unit,
     focusedKey: String?,
     keyboardFocusToken: Int = 0,
     onFocusedKeyChange: (String?) -> Unit,
@@ -166,7 +183,6 @@ internal fun BrowserFiles(
     setOrder: (FileOrder) -> Unit,
     setFolderOrder: (FileOrder) -> Unit,
     group: (Boolean) -> Unit,
-    view: (FileViewMode) -> Unit,
     actions: FileActions
 ) {
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES
@@ -260,16 +276,23 @@ internal fun BrowserFiles(
     val sort: (FileSortField) -> Unit = { setOrder(state.order.select(it)) }
     LaunchedEffect(
         state.selectedAccountId, state.currentFolderId, state.sidebarFilter, state.browseScope,
-        state.typeFilter, state.viewMode, mixed, state.folderOrder
+        state.typeFilter, mixed, state.folderOrder, state.order, state.searchResults, state.isLoading
     ) {
-        list.scrollToItem(0)
+        // Loading temporarily leaves only the options header, which LazyColumn otherwise
+        // keeps at the top even when folder rows have just been inserted before it.
+        if (!state.isLoading) list.scrollToItem(0)
     }
-    val mode = state.viewMode
+    // Preview the intermediate steps locally. Persist just the final step on release.
+    var preview by remember { mutableStateOf<FileViewMode?>(null) }
+    var committed by remember(state.viewMode) { mutableStateOf(state.viewMode) }
+    val mode = preview ?: committed
     val c = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = maxWidth
-        val columns = (width.value / 164).toInt().coerceIn(2, 8)
-        val folderWidth = (width / columns * .63f).coerceIn(68.dp, 112.dp)
+        val columns = (width.value / mode.folderCellDp).toInt().coerceIn(
+            if (mode == FileViewMode.GRID_LARGE || mode == FileViewMode.GRID_EXTRA_LARGE) 1 else 2, 10
+        )
+        val folderWidth = (width / columns * .63f).coerceIn(64.dp, mode.folderWidthDp.dp)
         val details = mode == FileViewMode.DETAILS && width >= 670.dp
         val wide = width >= 950.dp
         val fixedOverheadDp = 8f + (if (selectionMode) 44f else 0f) + (if (!isLocalBrowse && !isTrash) 40f else 0f) + 48f
@@ -277,9 +300,9 @@ internal fun BrowserFiles(
             rawColumnWidths.clampedToFit(width.value, wide, fixedOverheadDp)
         }
         val latestColumnWidths by rememberUpdatedState(columnWidths)
-        val perRow = when (mode) {
-            FileViewMode.GRID -> columns
-            FileViewMode.TILES -> (width.value / 350).toInt().coerceAtLeast(1)
+        val perRow = when {
+            mode.isGrid -> columns
+            mode == FileViewMode.TILES -> (width.value / 350).toInt().coerceAtLeast(1)
             else -> 1
         }
         LaunchedEffect(columns, perRow) {
@@ -290,6 +313,28 @@ internal fun BrowserFiles(
         }
         val rows = remember(entries, perRow) { entries.chunked(perRow) }
         val hasOneDriveTrashNotice = isTrash && state.selectedAccount?.provider == CloudProviderType.ONEDRIVE
+        // A row key is its first entry. Remap that entry when reflow changes row boundaries.
+        val anchor = remember { BrowserZoomAnchor(mode) }
+        SideEffect {
+            if (anchor.mode != mode) {
+                val key = anchor.reflow(mode, list.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String)
+                val entryKey = key?.substringAfter('-')
+                val folderHeader = if (hasOneDriveTrashNotice) 1 else 0
+                val options = folderHeader + if (folders.isEmpty()) 0 else
+                    2 + folderRows.size + (if (folders.size > columns) 1 else 0)
+                val rowIndex = when {
+                    key == null -> null
+                    key.startsWith("dir-") -> folders.indexOfFirst { it.key == entryKey }
+                        .takeIf { it >= 0 }?.let { folderHeader + 1 + it / columns }
+                    key.startsWith("file-") -> entries.indexOfFirst { it.key == entryKey }
+                        .takeIf { it >= 0 }?.let { options + (if (details) 2 else 1) + it / perRow }
+                    key == "head" -> options + 1
+                    else -> null
+                }
+                if (rowIndex != null) list.requestScrollToItem(rowIndex)
+            }
+            if (preview == null) anchor.release()
+        }
         LaunchedEffect(keyboardFocusToken, expanded) {
             if (keyboardFocusToken <= 0) return@LaunchedEffect
             val targetKey = focusedKey ?: return@LaunchedEffect
@@ -341,6 +386,10 @@ internal fun BrowserFiles(
             state = list,
             modifier = Modifier
                 .fillMaxSize()
+                .browserPinch(mode, dragController, preview = { preview = it }) {
+                    committed = it
+                    onSelectViewMode(it)
+                }
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         dragController?.listViewportBounds = coords.boundsInRoot()
@@ -409,6 +458,7 @@ internal fun BrowserFiles(
                                 entry = entry,
                                 folderWidth = folderWidth,
                                 folderSortField = folderSortField,
+                                parentLabel = if (state.searchResults) entry.item.searchParent() else null,
                                 isLocal = isLocalBrowse,
                                 isSharedRoot = isSharedRoot,
                                 isTrash = isTrash,
@@ -460,8 +510,7 @@ internal fun BrowserFiles(
                 }
                 SectionTitle(section, entries.size) {
                     if (cloud || offlineFolder) TypeMenu(state.typeFilter, filter, width < 580.dp, showGoogleDocs = cloud && !isLocalBrowse)
-                    if (width >= 640.dp) OrderButton(state, folders = false, compact = width < 740.dp, setOrder)
-                    OptionsMenu(state, setOrder, view)
+                    OrderButton(state, folders = false, compact = width < 740.dp, setOrder)
                     if (cloud && folders.isEmpty()) GroupSelector(state.groupFolders, group, width)
                 }
             }
@@ -618,9 +667,10 @@ internal fun BrowserFiles(
                             val entryProvider = entry.tracked?.provider ?: state.selectedAccount?.provider
                             val sourceLocation = if (entry.shortcut && entry.tracked != null) {
                                 formatTrackedSourceLocation(entry.tracked, accountsById, providerCounts)
-                            } else null
-                            if (mode == FileViewMode.GRID) {
+                            } else if (state.searchResults) entry.item.searchParent() else null
+                            if (mode.isGrid) {
                                 GridFile(
+                                    mode = mode,
                                     entry = entry,
                                     accountId = entryAccountId,
                                     provider = entryProvider,
@@ -666,7 +716,7 @@ internal fun BrowserFiles(
                                     actions = actions,
                                     details = details,
                                     wide = wide,
-                                    tile = mode == FileViewMode.TILES,
+                                    mode = mode,
                                     width = width,
                                     columnWidths = columnWidths
                                 )
@@ -677,6 +727,20 @@ internal fun BrowserFiles(
                 }
                 if (mode == FileViewMode.LIST || mode == FileViewMode.DETAILS) HorizontalDivider()
             }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = preview != null,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+            enter = androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.fadeOut()
+        ) {
+            Text(
+                stringResource(mode.label),
+                modifier = Modifier.background(c.inverseSurface, CircleShape)
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                color = c.inverseOnSurface,
+                style = MaterialTheme.typography.labelLarge
+            )
         }
     }
 }
@@ -754,22 +818,6 @@ private fun TypeMenu(
 }
 
 @Composable
-private fun OptionsMenu(state: BrowserUiState, setOrder: (FileOrder) -> Unit, view: (FileViewMode) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton({ open = true }) { Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.sort_view), tint = MaterialTheme.colorScheme.primary) }
-        OrderMenu(open, { open = false }, state, folders = false, setOrder) {
-            Text(stringResource(R.string.view), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            FileViewMode.entries.forEach { mode ->
-                DropdownMenuItem({ Text(stringResource(mode.label)) }, { open = false; view(mode) },
-                    trailingIcon = { if (mode == state.viewMode) Icon(Icons.Outlined.Check, null) })
-            }
-            HorizontalDivider(Modifier.padding(bottom = 10.dp))
-        }
-    }
-}
-
-@Composable
 private fun SortHeader(field: FileSortField, state: BrowserUiState, sort: (FileSortField) -> Unit, modifier: Modifier) {
     Row(modifier.heightIn(min = 48.dp).clickable { sort(field) }, verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -782,6 +830,11 @@ private fun SortHeader(field: FileSortField, state: BrowserUiState, sort: (FileS
         )
         OrderIndicator(state.order, field)
     }
+}
+
+private fun CloudItem.searchParent(): String {
+    val path = pathDisplay.substringBeforeLast('/', "")
+    return if (path.length > 32) "…/" + path.substringAfterLast('/') else path.ifBlank { "/" }
 }
 
 private fun BrowserEntry.openWith(actions: FileActions) {
@@ -813,6 +866,7 @@ private fun FolderCard(
     entry: BrowserEntry,
     folderWidth: Dp,
     folderSortField: FileSortField,
+    parentLabel: String?,
     isLocal: Boolean,
     isSharedRoot: Boolean,
     isTrash: Boolean,
@@ -869,6 +923,7 @@ private fun FolderCard(
                     }
                     contextMenuOpen = true
                 },
+                onPointerDown = tapTracker::down,
                 onLongSelect = if (canSelect) onToggleSelect else null,
                 onModifierSelect = if (canSelect) { ctrl, shift -> actions.modifierSelect(entry.item, ctrl, shift) } else null,
                 buildPayload = { onBuildDragPayload(entry, it) }
@@ -901,15 +956,8 @@ private fun FolderCard(
                 if (selectionMode) {
                     onToggleSelect()
                 } else {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - tapTracker.lastTapUptimeMs <= doubleTapTimeoutMs) {
-                        tapTracker.lastTapUptimeMs = 0L
-                        onFocus()
-                        entry.openWith(actions)
-                    } else {
-                        tapTracker.lastTapUptimeMs = now
-                        onFocus()
-                    }
+                    onFocus()
+                    if (tapTracker.shouldOpen(doubleTapTimeoutMs)) entry.openWith(actions)
                 }
             }
     ) {
@@ -921,14 +969,6 @@ private fun FolderCard(
             val nameModifier = Modifier
                 .padding(top = 6.dp)
                 .clip(NameShape8)
-                .then(
-                    if (selectionMode) Modifier
-                    else Modifier.clickable {
-                        tapTracker.lastTapUptimeMs = 0L
-                        onFocus()
-                        entry.openWith(actions)
-                    }
-                )
                 .padding(horizontal = 6.dp, vertical = 3.dp)
             Text(
                 entry.item.name,
@@ -943,14 +983,15 @@ private fun FolderCard(
             if (isDropHovered) {
                 DropHereBadge(Modifier.padding(top = 4.dp))
             } else {
-                val detail = when (folderSortField) {
+                val detail = parentLabel ?: when (folderSortField) {
                     FileSortField.MODIFIED -> formatTimestamp(entry.item.modifiedTimeMillis)
                     FileSortField.SIZE -> entry.sizeLabel
                     else -> entry.item.sharedBy?.let { stringResource(R.string.shared_by, it) } ?: ""
                 }
                 if (detail.isNotEmpty()) Text(
                     detail, color = c.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelSmall, maxLines = if (parentLabel != null) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1021,7 +1062,7 @@ private fun FileRow(
     actions: FileActions,
     details: Boolean,
     wide: Boolean,
-    tile: Boolean,
+    mode: FileViewMode,
     width: Dp,
     columnWidths: DetailsColumnWidths = DetailsColumnWidths()
 ) {
@@ -1032,6 +1073,8 @@ private fun FileRow(
     val density = LocalDensity.current
     val doubleTapTimeoutMs = LocalViewConfiguration.current.doubleTapTimeoutMillis
     val date = formatTimestamp(item.modifiedTimeMillis).ifEmpty { "—" }
+    val tile = mode == FileViewMode.TILES
+    val compact = mode == FileViewMode.LIST
     val thin = tile || width < 510.dp
     val highlighted = if (selectionMode) selected else focused
     val shape = if (tile) CardShape16 else RowShape12
@@ -1084,27 +1127,21 @@ private fun FileRow(
                     }
                     contextMenuOpen = true
                 },
+                onPointerDown = tapTracker::down,
                 onLongSelect = if (canSelect) onToggleSelect else null,
                 onModifierSelect = if (canSelect) { ctrl, shift -> actions.modifierSelect(item, ctrl, shift) } else null,
                 buildPayload = { onBuildDragPayload(entry, it) }
             )
     ) {
         Row(
-            card.fillMaxWidth().heightIn(min = 70.dp).clickable {
+            card.fillMaxWidth().heightIn(min = if (compact) 54.dp else 70.dp).clickable {
                 if (selectionMode) {
                     onToggleSelect()
                 } else {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - tapTracker.lastTapUptimeMs <= doubleTapTimeoutMs) {
-                        tapTracker.lastTapUptimeMs = 0L
-                        onFocus()
-                        entry.openWith(actions)
-                    } else {
-                        tapTracker.lastTapUptimeMs = now
-                        onFocus()
-                    }
+                    onFocus()
+                    if (tapTracker.shouldOpen(doubleTapTimeoutMs)) entry.openWith(actions)
                 }
-            }.padding(start = if (tile) 13.dp else 8.dp, top = 8.dp, bottom = 8.dp),
+            }.padding(start = if (tile) 13.dp else 8.dp).padding(vertical = if (compact) 3.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectionMode) {
@@ -1114,37 +1151,29 @@ private fun FileRow(
                     modifier = Modifier.padding(end = 4.dp)
                 )
             }
-            if (item.isFolder) FolderArt(item.name, 40.dp)
+            if (item.isFolder) FolderArt(item.name, 40.dp * mode.iconScale)
             else FileVisual(
                 item = item,
                 tracked = tracked,
                 accountId = accountId,
                 provider = provider,
                 isLocal = isLocal,
-                large = false
+                mode = mode
             )
             Column(Modifier.weight(1f).padding(horizontal = if (thin) 8.dp else 15.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val nameModifier = Modifier
                         .weight(1f, fill = false)
                         .clip(NameShape8)
-                        .then(
-                            if (selectionMode) Modifier
-                            else Modifier.clickable {
-                                tapTracker.lastTapUptimeMs = 0L
-                                onFocus()
-                                entry.openWith(actions)
-                            }
-                        )
                         .padding(horizontal = 4.dp, vertical = 3.dp)
                     Text(
                         item.name,
                         nameModifier,
                         color = if (highlighted || isDropHovered || isArmed) c.primary else c.onSurface,
-                        style = t.bodyLarge,
+                        style = if (compact) t.bodyMedium else t.bodyLarge,
                         fontWeight = if (highlighted || isDropHovered) FontWeight.SemiBold else FontWeight.Medium,
                         minLines = if (tile) 2 else 1,
-                        maxLines = 2,
+                        maxLines = if (compact) 1 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (isDropHovered) {
@@ -1184,7 +1213,7 @@ private fun FileRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!details) Text("$date  ·  ${entry.sizeLabel}", style = t.labelSmall, color = c.onSurfaceVariant, maxLines = 1)
+                if (!details) Text("$date  ·  ${entry.summaryLabel}", style = t.labelSmall, color = c.onSurfaceVariant, maxLines = 1)
                 if (tracked?.syncStatus == SyncStatus.ERROR && tracked.lastError != null)
                     Text(tracked.lastError, color = c.error, style = t.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (thin) {
@@ -1328,6 +1357,7 @@ private fun DropHereBadge(modifier: Modifier = Modifier) {
 
 @Composable
 private fun GridFile(
+    mode: FileViewMode,
     entry: BrowserEntry,
     accountId: String?,
     provider: CloudProviderType?,
@@ -1389,6 +1419,7 @@ private fun GridFile(
                     }
                     contextMenuOpen = true
                 },
+                onPointerDown = tapTracker::down,
                 onLongSelect = if (canSelect) onToggleSelect else null,
                 onModifierSelect = if (canSelect) { ctrl, shift -> actions.modifierSelect(entry.item, ctrl, shift) } else null,
                 buildPayload = { onBuildDragPayload(entry, it) }
@@ -1421,39 +1452,24 @@ private fun GridFile(
                 if (selectionMode) {
                     onToggleSelect()
                 } else {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - tapTracker.lastTapUptimeMs <= doubleTapTimeoutMs) {
-                        tapTracker.lastTapUptimeMs = 0L
-                        onFocus()
-                        entry.openWith(actions)
-                    } else {
-                        tapTracker.lastTapUptimeMs = now
-                        onFocus()
-                    }
+                    onFocus()
+                    if (tapTracker.shouldOpen(doubleTapTimeoutMs)) entry.openWith(actions)
                 }
             }
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (entry.item.isFolder) FolderArt(entry.item.name, 80.dp)
+            if (entry.item.isFolder) FolderArt(entry.item.name, 54.dp * mode.iconScale)
             else FileVisual(
                 item = entry.item,
                 tracked = entry.tracked,
                 accountId = accountId,
                 provider = provider,
                 isLocal = isLocal,
-                large = true
+                mode = mode
             )
             val nameModifier = Modifier
                 .padding(top = 8.dp)
                 .clip(NameShape8)
-                .then(
-                    if (selectionMode) Modifier
-                    else Modifier.clickable {
-                        tapTracker.lastTapUptimeMs = 0L
-                        onFocus()
-                        entry.openWith(actions)
-                    }
-                )
                 .padding(horizontal = 6.dp, vertical = 3.dp)
             Text(
                 entry.item.name,
@@ -1499,7 +1515,7 @@ private fun GridFile(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(entry.sizeLabel, style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
+            Text(entry.summaryLabel, style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Status(entry, isLocal, isTrash, actions)
                 if (!selectionMode && entry.canStar(isLocal, isTrash)) {

@@ -16,9 +16,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.R
+import th.gigabeat.wpscloudbridge.util.FileUtils
 import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.data.cloud.OneDriveTrashStore
 import th.gigabeat.wpscloudbridge.data.local.SettingsRepository
+import th.gigabeat.wpscloudbridge.data.local.LocalStorageProvider
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileDao
@@ -218,7 +220,7 @@ class CloudTransferManager(
                         }
                     }
                     if (validItems.isNotEmpty()) {
-                        val scanResult = scanTree(sourceProvider, clipboard.sourceAccountId, validItems)
+                        val scanResult = scanTree(sourceProvider, clipboard.sourceAccountId, validItems, localCopy = true)
                         val totalWork = scanResult.totalFiles.coerceAtLeast(validItems.size)
                         _state.update { it.copy(totalItems = totalWork, completedItems = 0) }
                         val destChildren = loadChildrenMap(destProvider, destAccount.id, destFolderId)
@@ -617,6 +619,43 @@ class CloudTransferManager(
         return deferred.await()
     }
 
+    private suspend fun CloudProvider.transferChildrenForCopy(accountId: String, id: String?) =
+        if (this is LocalStorageProvider) transferChildren(id) else listChildren(accountId, id)
+
+    private suspend fun CloudProvider.finishFolderMove(accountId: String, id: String) {
+        if (this is LocalStorageProvider) removeEmptySource(id)
+        else {
+            if (listChildren(accountId, id).isNotEmpty()) throw java.io.IOException("Folder not empty")
+            moveToTrash(accountId, id)
+        }
+    }
+
+    private suspend fun overwriteFile(
+        provider: CloudProvider, accountId: String, source: CloudItem, existing: CloudItem, move: Boolean
+    ): CloudItem {
+        if (provider is LocalStorageProvider) return provider.overwriteLocal(source.id, existing.id, move)
+        // OneDrive can update the destination in place. Keep both originals until the upload commits.
+        val temp = File.createTempFile("bridge_replace_", ".part", context.cacheDir)
+        try {
+            val meta = provider.downloadFile(accountId, source.id, temp)
+            coroutineContext.ensureActive()
+            val updated = provider.replaceFileContent(accountId, existing.id, source.mimeType, temp)
+            if (move) {
+                coroutineContext.ensureActive()
+                val current = provider.getMetadata(accountId, source.id)
+                if (current.eTag != meta.eTag || current.modifiedTimeMillis != meta.modifiedTimeMillis) {
+                    throw java.io.IOException("Source changed: ${source.name}")
+                }
+                provider.moveToTrash(accountId, source.id)
+                oneDriveTrashStore?.recordTrashed(accountId, source)
+                cleanupTrashedLocalState(accountId, source)
+            }
+            return updated
+        } finally {
+            temp.delete()
+        }
+    }
+
     private suspend fun moveSameAccountItem(
         provider: CloudProvider,
         accountId: String,
@@ -647,7 +686,7 @@ class CloudTransferManager(
                 DuplicateResolution.OVERWRITE -> {
                     if (item.isFolder && existing.isFolder) {
                         val existingChildren = loadChildrenMap(provider, accountId, existing.id)
-                        val sourceChildren = provider.listChildren(accountId, item.id)
+                        val sourceChildren = provider.transferChildrenForCopy(accountId, item.id)
                         val mergedCrumbs = destBreadcrumbs + Breadcrumb(existing.id, existing.name)
                         var allMoved = true
                         sourceChildren.forEachIndexed { idx, child ->
@@ -667,7 +706,7 @@ class CloudTransferManager(
                             if (!childMoved) allMoved = false
                         }
                         if (allMoved) {
-                            provider.moveToTrash(accountId, item.id)
+                            provider.finishFolderMove(accountId, item.id)
                             if (provider.type == CloudProviderType.ONEDRIVE) {
                                 oneDriveTrashStore?.recordTrashed(accountId, item)
                             }
@@ -681,12 +720,7 @@ class CloudTransferManager(
                             cleanupTrashedLocalState(accountId, existing)
                             result
                         } else {
-                            provider.moveToTrash(accountId, existing.id)
-                            if (provider.type == CloudProviderType.ONEDRIVE) {
-                                oneDriveTrashStore?.recordTrashed(accountId, existing)
-                            }
-                            cleanupTrashedLocalState(accountId, existing)
-                            provider.moveItem(accountId, item.id, destFolderId, sourceParentId, null)
+                            overwriteFile(provider, accountId, item, existing, move = true)
                         }
                         destChildren[item.name.lowercase(Locale.ROOT)] = moved
                         onSameAccountMoved(accountId, item, moved, destBreadcrumbs)
@@ -761,12 +795,7 @@ class CloudTransferManager(
                                     cleanupTrashedLocalState(accountId, existing)
                                     result
                                 } else {
-                                    provider.moveToTrash(accountId, existing.id)
-                                    if (provider.type == CloudProviderType.ONEDRIVE) {
-                                        oneDriveTrashStore?.recordTrashed(accountId, existing)
-                                    }
-                                    cleanupTrashedLocalState(accountId, existing)
-                                    provider.copyFile(accountId, item.id, destFolderId, item.name)
+                                    overwriteFile(provider, accountId, item, existing, move = false)
                                 }
                                 destChildren[item.name.lowercase(Locale.ROOT)] = copied
                                 stats.succeeded++
@@ -972,6 +1001,7 @@ class CloudTransferManager(
                     val frac = if (total > 0L) uploadBase + (written.toFloat() / total).coerceIn(0f, 1f) * uploadWeight else null
                     updateProgress(_state.value.copy(currentItemProgress = frac))
                 }
+                val localHash = if (isDirectLocalSource && mode == ClipboardMode.MOVE) FileUtils.sha256(tempFile) else ""
                 val uploaded = if (overwriteTargetId != null) {
                     destProvider.replaceFileContent(
                         accountId = destAccountId,
@@ -994,7 +1024,12 @@ class CloudTransferManager(
 
                 // Safe Cross-Cloud Move: trash source ONLY AFTER destination upload succeeds!
                 if (mode == ClipboardMode.MOVE) {
-                    sourceProvider.moveToTrash(sourceAccountId, item.id)
+                    coroutineContext.ensureActive()
+                    if (sourceProvider is LocalStorageProvider) {
+                        sourceProvider.finishFileMove(item, localHash)
+                    } else {
+                        sourceProvider.moveToTrash(sourceAccountId, item.id)
+                    }
                     if (sourceProvider.type == CloudProviderType.ONEDRIVE) {
                         oneDriveTrashStore?.recordTrashed(sourceAccountId, item)
                     }
@@ -1058,7 +1093,7 @@ class CloudTransferManager(
 
             if (folderNode.children.isEmpty()) {
                 if (mode == ClipboardMode.MOVE) {
-                    sourceProvider.moveToTrash(sourceAccountId, item.id)
+                    sourceProvider.finishFolderMove(sourceAccountId, item.id)
                     if (sourceProvider.type == CloudProviderType.ONEDRIVE) {
                         oneDriveTrashStore?.recordTrashed(sourceAccountId, item)
                     }
@@ -1089,7 +1124,7 @@ class CloudTransferManager(
             }
 
             if (mode == ClipboardMode.MOVE && allChildrenComplete) {
-                sourceProvider.moveToTrash(sourceAccountId, item.id)
+                sourceProvider.finishFolderMove(sourceAccountId, item.id)
                 if (sourceProvider.type == CloudProviderType.ONEDRIVE) {
                     oneDriveTrashStore?.recordTrashed(sourceAccountId, item)
                 }
@@ -1109,7 +1144,8 @@ class CloudTransferManager(
     private suspend fun scanTree(
         provider: CloudProvider,
         accountId: String,
-        items: List<ClipboardItem>
+        items: List<ClipboardItem>,
+        localCopy: Boolean = false
     ): ScanResult {
         val nodes = mutableListOf<TransferNode>()
         val googleNativeNames = mutableListOf<String>()
@@ -1124,7 +1160,8 @@ class CloudTransferManager(
                 }
                 return TransferNode.FileNode(item)
             }
-            val children = provider.listChildren(accountId, item.id)
+            val children = if (localCopy) provider.transferChildrenForCopy(accountId, item.id)
+                else provider.listChildren(accountId, item.id)
             val childNodes = children.map { buildNode(it) }
             val subtreeFiles = childNodes.sumOf { it.fileCount }
             if (childNodes.isEmpty()) {
@@ -1143,7 +1180,7 @@ class CloudTransferManager(
         provider: CloudProvider,
         accountId: String,
         folderId: String?
-    ): MutableMap<String, CloudItem> = provider.listChildren(accountId, folderId)
+    ): MutableMap<String, CloudItem> = provider.transferChildrenForCopy(accountId, folderId)
         .associateByTo(mutableMapOf()) { it.name.lowercase(Locale.ROOT) }
 
     private suspend fun onSameAccountMoved(

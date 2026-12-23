@@ -104,11 +104,6 @@ class MainActivity : ComponentActivity() {
         return false
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (handleHardwareKeyEvent(event)) return true
-        return super.dispatchKeyEvent(event)
-    }
-
     fun requestKeyContainerFocus(forceSelf: Boolean = false) {
         keyInterceptContainer?.let { container ->
             if (forceSelf) {
@@ -154,6 +149,11 @@ class MainActivity : ComponentActivity() {
             // FOCUS_BEFORE_DESCENDANTS ensures container.requestFocus() focuses this container
             // itself rather than delegating into ComposeView (which would focus the search box).
             descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (handleHardwareKeyEvent(event)) return true
+            return super.dispatchKeyEvent(event)
         }
 
         // Runs at ViewPreImeInputStage (Stage 1) — before Android's EarlyPostImeInputStage
@@ -386,8 +386,10 @@ private fun WpsCloudBridgeRoot(
 
         composable("browser") {
             val browserState by browserViewModel.uiState.collectAsState()
+            // Keep text input on the immediate UI path even while a large folder is sorting.
+            val searchText by browserViewModel.searchText.collectAsState()
             CloudBrowserScreen(
-                state = browserState,
+                state = browserState.copy(searchQuery = searchText),
                 hasAllFilesAccess = hasAllFiles,
                 onGrantAllFilesAccess = { openAllFilesAccessSettings(activity) },
                 onSelectAccount = browserViewModel::selectAccount,
@@ -399,6 +401,8 @@ private fun WpsCloudBridgeRoot(
                 onRemoveAccount = browserViewModel::removeAccount,
                 onSelectSidebarFilter = browserViewModel::selectSidebarFilter,
                 onNavigateBreadcrumb = browserViewModel::navigateToBreadcrumb,
+                onNavigateUp = browserViewModel::navigateUp,
+                onDismissTransferNotice = browserViewModel::dismissTransferNotice,
                 onSearchQueryChange = browserViewModel::onSearchQueryChanged,
                 onSubmitSearch = browserViewModel::submitSearch,
                 onSelectTypeFilter = browserViewModel::setTypeFilter,
@@ -483,6 +487,14 @@ private fun WpsCloudBridgeRoot(
                 onLanguage = activity::selectLanguage,
                 onTheme = { dark -> scope.launch { container.settingsRepository.setDarkTheme(dark) } },
                 onBack = { navController.popBackStack() },
+                onSelectAccount = { account ->
+                    browserViewModel.selectAccount(account)
+                    navController.popBackStack()
+                },
+                onAddAccount = { provider ->
+                    navController.popBackStack()
+                    browserViewModel.startAddAccount(provider)
+                },
                 onDebounceSecondsChange = settingsViewModel::setDebounceSeconds,
                 onCacheMaxAgeDaysChange = settingsViewModel::setCacheMaxAgeDays,
                 onCacheMaxSizeMbChange = settingsViewModel::setCacheMaxSizeMb,

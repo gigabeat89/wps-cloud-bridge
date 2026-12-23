@@ -53,11 +53,12 @@ class LocalVersionSnapshotManager(
         sourceFile: File,
         reason: SnapshotReason,
         maxSnapshots: Int = defaultMaxSnapshots,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        knownHash: String? = null
     ): LocalVersionSnapshot? = synchronized(lock) {
         if (!sourceFile.exists() || !sourceFile.isFile) return null
         val limit = maxSnapshots.coerceAtLeast(1)
-        val sha256 = FileUtils.sha256(sourceFile)
+        val sha256 = knownHash ?: FileUtils.sha256(sourceFile)
         if (sha256.isEmpty()) return null
 
         val dir = keyDir(localKey).apply { mkdirs() }
@@ -65,7 +66,7 @@ class LocalVersionSnapshotManager(
 
         // Avoid storing consecutive byte-identical copies
         val latest = existing.firstOrNull()
-        if (latest != null && latest.sha256 == sha256 && File(dir, latest.snapshotFileName).exists()) {
+        if (latest != null && latest.sha256 == sha256 && FileUtils.sha256(File(dir, latest.snapshotFileName)) == sha256) {
             return latest
         }
 
@@ -77,9 +78,9 @@ class LocalVersionSnapshotManager(
 
         try {
             sourceFile.copyTo(tempFile, overwrite = true)
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
+            if (FileUtils.sha256(tempFile) != sha256 || !tempFile.renameTo(destFile)) {
                 tempFile.delete()
+                return null
             }
         } catch (_: Exception) {
             tempFile.delete()
@@ -100,6 +101,10 @@ class LocalVersionSnapshotManager(
         val updated = listOf(entry) + existing
         val kept = updated.take(limit)
         val evicted = updated.drop(limit)
+        if (!writeIndexLocked(dir, kept)) {
+            destFile.delete()
+            return null
+        }
         evicted.forEach { old ->
             runCatching { File(dir, old.snapshotFileName).delete() }
         }
@@ -126,6 +131,26 @@ class LocalVersionSnapshotManager(
         val file = File(dir, entry.snapshotFileName)
         if (!file.isFile) return null
         entry to file
+    }
+
+    // Stage the requested revision before the new backup rotates the five-slot history.
+    fun restoreFile(localKey: String, snapshotId: String, name: String, target: File): Boolean = synchronized(lock) {
+        val (entry, source) = resolveSnapshotFile(localKey, snapshotId) ?: return false
+        val parent = target.parentFile ?: return false
+        parent.mkdirs()
+        val staged = File.createTempFile(".restore_", ".tmp", parent)
+        try {
+            source.copyTo(staged, overwrite = true)
+            if (FileUtils.sha256(staged) != entry.sha256) return false
+            if (target.exists()) {
+                val backup = captureSnapshot(localKey, name, target, SnapshotReason.BEFORE_RESTORE) ?: return false
+                if (FileUtils.sha256(target) != backup.sha256) return false
+            }
+            FileUtils.commitReplacement(staged, target)
+            true
+        } finally {
+            staged.delete()
+        }
     }
 
     fun deleteSnapshot(localKey: String, snapshotId: String): Boolean = synchronized(lock) {
@@ -164,17 +189,11 @@ class LocalVersionSnapshotManager(
         }.getOrDefault(emptyList())
     }
 
-    private fun writeIndexLocked(dir: File, entries: List<LocalVersionSnapshot>) {
-        val indexFile = File(dir, INDEX_FILE)
+    private fun writeIndexLocked(dir: File, entries: List<LocalVersionSnapshot>): Boolean = runCatching {
         val tmp = File(dir, "$INDEX_FILE.tmp")
-        runCatching {
-            tmp.writeText(json.encodeToString(entries), Charsets.UTF_8)
-            if (!tmp.renameTo(indexFile)) {
-                tmp.copyTo(indexFile, overwrite = true)
-                tmp.delete()
-            }
-        }
-    }
+        tmp.writeText(json.encodeToString(entries), Charsets.UTF_8)
+        tmp.renameTo(File(dir, INDEX_FILE))
+    }.getOrDefault(false)
 
     companion object {
         const val DEFAULT_MAX_SNAPSHOTS = 5

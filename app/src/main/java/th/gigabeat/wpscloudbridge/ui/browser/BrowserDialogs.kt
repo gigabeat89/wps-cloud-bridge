@@ -63,7 +63,7 @@ internal fun AddAccountProviderDialog(onDismiss: () -> Unit, onSelectProvider: (
 internal fun CreateNewFileDialog(type: NewDocumentType, onDismiss: () -> Unit, onCreate: (NewDocumentType, String) -> Unit) {
     val defaultName = stringResource(R.string.new_document)
     var name by rememberSaveable { mutableStateOf(defaultName) }
-    AlertDialog(onDismiss, icon = { Paper(type.extension, large = true) }, title = { Text(stringResource(R.string.create_type, type.label)) },
+    AlertDialog(onDismiss, icon = { Paper(type.extension, factor = FileViewMode.GRID.iconScale) }, title = { Text(stringResource(R.string.create_type, type.label)) },
         text = {
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text(stringResource(R.string.file_name)) }, suffix = { Text(".${type.extension}") })

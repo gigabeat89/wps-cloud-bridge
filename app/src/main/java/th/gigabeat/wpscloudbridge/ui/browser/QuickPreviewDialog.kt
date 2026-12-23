@@ -124,96 +124,101 @@ internal fun QuickPreviewDialog(
             border = BorderStroke(1.dp, c.outlineVariant)
         ) {
             Column(Modifier.fillMaxSize()) {
-                // Header bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Paper(state.item.extension, state.item.mimeType)
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = state.item.name,
-                            style = t.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val meta = buildList {
-                            if (state.item.sizeBytes > 0L) add(FileUtils.formatBytes(state.item.sizeBytes))
-                            subtitleDetail?.takeIf { it.isNotBlank() }?.let(::add)
-                        }.joinToString(" · ")
-                        if (meta.isNotEmpty()) {
-                            Text(
-                                text = meta,
-                                style = t.labelSmall,
-                                color = c.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (totalCount > 1 && currentIndex >= 0) {
-                        Surface(
-                            shape = CircleShape,
-                            color = c.surfaceVariant.copy(alpha = 0.75f),
-                            border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.7f))
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 2.dp)
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    val compact = maxWidth < 720.dp
+                    val tiny = maxWidth < 340.dp
+                    val tools: @Composable RowScope.() -> Unit = {
+                        if (totalCount > 1 && currentIndex >= 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = c.surfaceVariant.copy(alpha = 0.75f),
+                                border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.7f))
                             ) {
-                                IconButton(
-                                    onClick = { onPrevious?.invoke() },
-                                    enabled = onPrevious != null,
-                                    modifier = Modifier.size(34.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 2.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ChevronLeft,
-                                        contentDescription = stringResource(R.string.preview_previous),
-                                        modifier = Modifier.size(20.dp)
+                                    IconButton(
+                                        onClick = { onPrevious?.invoke() },
+                                        enabled = onPrevious != null,
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChevronLeft,
+                                            contentDescription = stringResource(R.string.preview_previous),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "${currentIndex + 1} / $totalCount",
+                                        style = t.labelMedium,
+                                        color = c.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
                                     )
-                                }
-                                Text(
-                                    text = "${currentIndex + 1} / $totalCount",
-                                    style = t.labelMedium,
-                                    color = c.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                IconButton(
-                                    onClick = { onNext?.invoke() },
-                                    enabled = onNext != null,
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ChevronRight,
-                                        contentDescription = stringResource(R.string.preview_next),
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    IconButton(
+                                        onClick = { onNext?.invoke() },
+                                        enabled = onNext != null,
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChevronRight,
+                                            contentDescription = stringResource(R.string.preview_next),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
+                        Button(
+                            onClick = onOpenInWps,
+                            colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (state.canOpenInWps) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.Apps,
+                                contentDescription = if (tiny) stringResource(if (state.canOpenInWps) R.string.open_wps else R.string.open_with) else null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            if (!tiny) Spacer(Modifier.width(6.dp))
+                            if (!tiny) Text(
+                                text = stringResource(if (state.canOpenInWps) R.string.open_wps else R.string.open_with),
+                                maxLines = 1
+                            )
+                        }
                     }
-                    Button(
-                        onClick = onOpenInWps,
-                        colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = Color.White),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (state.canOpenInWps) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.Apps,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(if (state.canOpenInWps) R.string.open_wps else R.string.open_with),
-                            maxLines = 1
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, stringResource(R.string.close))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Paper(state.item.extension, state.item.mimeType)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = state.item.name,
+                                    style = t.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val meta = buildList {
+                                    if (state.item.sizeBytes > 0L) add(FileUtils.formatBytes(state.item.sizeBytes))
+                                    subtitleDetail?.takeIf { it.isNotBlank() }?.let(::add)
+                                }.joinToString(" · ")
+                                if (meta.isNotEmpty()) {
+                                    Text(
+                                        text = meta,
+                                        style = t.labelSmall,
+                                        color = c.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (!compact) tools()
+                            IconButton(onClick = onDismiss) {
+                                Icon(Icons.Outlined.Close, stringResource(R.string.close))
+                            }
+                        }
+                        if (compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) { tools() }
                     }
                 }
                 HorizontalDivider()

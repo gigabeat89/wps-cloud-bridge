@@ -23,6 +23,45 @@ class LocalStorageProviderTest {
     }
 
     @Test
+    fun mergePreservesHiddenAndLateFiles() {
+        val (provider, root) = createProvider()
+        val folder = File(root, "Client").apply { mkdir() }
+        val hidden = File(folder, ".private").apply { writeText("data") }
+        assertEquals(".private", provider.transferChildren(folder.path).single().name)
+        hidden.renameTo(File(root, ".private"))
+        val late = File(folder, "late.txt").apply { writeText("new") }
+        assertTrue(runCatching { provider.removeEmptySource(folder.path) }.isFailure)
+        assertEquals("new", late.readText())
+        late.renameTo(File(root, "late.txt"))
+        provider.removeEmptySource(folder.path)
+        assertFalse(folder.exists())
+    }
+
+    @Test
+    fun failedOverwritePreservesDestination() = runBlocking {
+        val (provider, root) = createProvider()
+        val old = File(root, "old.txt").apply { writeText("keep me") }
+        val source = File(root, "source.txt")
+        for (move in listOf(true, false)) {
+            assertTrue(runCatching { provider.overwriteLocal(source.path, old.path, move) }.isFailure)
+            assertEquals("keep me", old.readText())
+        }
+        source.writeText("replacement")
+        assertTrue(runCatching {
+            provider.replaceFileContent("local", old.path, "text/plain", source) { _, _ ->
+                throw kotlinx.coroutines.CancellationException()
+            }
+        }.isFailure)
+        assertEquals("keep me", old.readText())
+        provider.overwriteLocal(source.path, old.path, false)
+        assertEquals("replacement", old.readText())
+        source.writeText("next")
+        provider.overwriteLocal(source.path, old.path, true)
+        assertEquals("next", old.readText())
+        assertFalse(source.exists())
+    }
+
+    @Test
     fun listChildrenHidesDotfilesAndWpsTempFilesAndSetsRootParentIdNull() = runBlocking {
         val (provider, root) = createProvider()
         File(root, "Documents").mkdir()

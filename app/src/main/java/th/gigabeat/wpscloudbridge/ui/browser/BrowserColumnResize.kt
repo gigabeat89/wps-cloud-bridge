@@ -216,7 +216,7 @@ internal fun ColumnResizeHandle(
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
+                        if (!change.pressed || change.isConsumed) {
                             if (started) {
                                 dragging = false
                                 latestEnd()
@@ -292,7 +292,7 @@ internal fun SidebarResizeDivider(
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
+                        if (!change.pressed || change.isConsumed) {
                             if (started) {
                                 dragging = false
                                 latestEnd()

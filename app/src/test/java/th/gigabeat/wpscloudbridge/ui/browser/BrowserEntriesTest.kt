@@ -36,6 +36,16 @@ class BrowserEntriesTest {
         trackedByRemoteId = mapOf("1" to pinned)
     )
 
+    @Test fun searchFolderUsesRealParentsAndSearchIsNotAPasteDestination() {
+        val root = java.io.File("/storage/emulated/0")
+        val result = java.io.File(root, "Download/Client")
+        val crumbs = localBreadcrumbs(root, result, Breadcrumb(null, "Home"))
+        assertEquals(listOf("Home", "Download", "Client"), crumbs.map { it.name })
+        assertEquals(result.parent, crumbs[1].id)
+        assertEquals(result.path, crumbs[2].id)
+        assertFalse(state.copy(searchResults = true).canWriteInCurrentFolder)
+    }
+
     @Test fun foldersFirstAndNewestFileFirst() {
         val rows = state.browserEntries()
         assertEquals(listOf("2", "3", "1"), rows.map { it.key })

@@ -24,6 +24,7 @@ import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.FolderStats
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
 import java.io.File
+import th.gigabeat.wpscloudbridge.util.FileUtils
 import java.io.FileOutputStream
 import java.io.IOException
 import java.time.Instant
@@ -612,7 +613,7 @@ class GoogleDriveProvider(
         if (parentDir != null && !parentDir.exists()) {
             parentDir.mkdirs()
         }
-        val tempFile = File(parentDir ?: File("."), "${destFile.name}.tmp")
+        val tempFile = File.createTempFile(".bridge_download_", ".tmp", destFile.absoluteFile.parentFile)
         val totalBytes = body.contentLength()
         var bytesRead = 0L
 
@@ -630,13 +631,7 @@ class GoogleDriveProvider(
                     output.flush()
                 }
             }
-            if (destFile.exists()) {
-                destFile.delete()
-            }
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
-                tempFile.delete()
-            }
+            FileUtils.commitReplacement(tempFile, destFile)
             return bytesRead
         } catch (t: Throwable) {
             tempFile.delete()

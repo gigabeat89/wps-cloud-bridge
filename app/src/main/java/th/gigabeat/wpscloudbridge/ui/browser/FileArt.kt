@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Subject
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -82,14 +83,23 @@ private val PaperFoldPath = Path().apply {
 private val PaperStroke = Stroke(1f)
 
 @Composable
-internal fun Paper(ext: String, mime: String = "", large: Boolean = false) {
-    val tag = when (mime) {
-        CloudItem.GOOGLE_DOC_MIME -> "GDOC"
-        CloudItem.GOOGLE_SHEET_MIME -> "GSHT"
-        CloudItem.GOOGLE_SLIDE_MIME -> "GSLD"
-        else -> ext.uppercase().take(4).ifBlank { "FILE" }
+internal fun Paper(ext: String, mime: String = "", factor: Float = 1f) {
+    val bounds = Modifier.size(40.dp * factor, 44.dp * factor)
+    val office = officeIcon(ext)
+    if (office != null) {
+        Image(painterResource(office.drawable), contentDescription = office.label, modifier = bounds)
+        return
     }
-    val tint = when (resolveFileTypeLabel(ext, mime, false)) {
+
+    val googleSymbol = when (mime) {
+        CloudItem.GOOGLE_DOC_MIME -> Icons.AutoMirrored.Outlined.Subject
+        CloudItem.GOOGLE_SHEET_MIME -> Icons.Outlined.GridOn
+        CloudItem.GOOGLE_SLIDE_MIME -> Icons.Outlined.Slideshow
+        else -> null
+    }
+    val tag = ext.uppercase().take(4).ifBlank { "FILE" }
+    val label = resolveFileTypeLabel(ext, mime, false)
+    val tint = when (label) {
         "Word", "Google Docs" -> Color(0xFF1D70EE)
         "Excel", "Google Sheets" -> Color(0xFF008A5A)
         "PowerPoint", "Google Slides" -> Color(0xFFE55619)
@@ -97,8 +107,19 @@ internal fun Paper(ext: String, mime: String = "", large: Boolean = false) {
         else -> Color(0xFF657790)
     }
     val lineTint = tint.copy(alpha = 0.58f)
-    val factor = if (large) 1.48f else 1f
-    Box(Modifier.size(40.dp * factor, 44.dp * factor)) {
+    if (googleSymbol != null) {
+        Box(bounds, contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                scale(size.width / 40f, pivot = Offset.Zero) {
+                    drawPath(PaperPagePath, tint)
+                    drawPath(PaperFoldPath, Color.White.copy(alpha = .48f))
+                }
+            }
+            Icon(googleSymbol, label, Modifier.offset(y = 3.dp * factor).size(22.dp * factor), Color.White)
+        }
+        return
+    }
+    Box(bounds) {
         Canvas(Modifier.fillMaxSize()) {
             scale(size.width / 40f, pivot = Offset.Zero) {
                 drawPath(PaperPagePath, Color(0xFFFAFCFF))
@@ -123,8 +144,10 @@ internal fun FileVisual(
     accountId: String?,
     provider: CloudProviderType?,
     isLocal: Boolean,
-    large: Boolean = false
+    mode: FileViewMode
 ) {
+    val large = mode.isGrid
+    val factor = mode.iconScale
     val isImage = QuickPreviewHelper.detectKind(item.name, item.mimeType) == PreviewKind.IMAGE
     val loader = if (isImage) LocalThumbnailLoader.current else null
     val localPath = if (isLocal) item.id else tracked?.localPath
@@ -132,7 +155,7 @@ internal fun FileVisual(
     val hasSource = !localPath.isNullOrBlank() || !thumbUrl.isNullOrBlank()
 
     if (!isImage || loader == null || !hasSource) {
-        Paper(item.extension, item.mimeType, large = large)
+        Paper(item.extension, item.mimeType, factor = factor)
         return
     }
 
@@ -159,12 +182,12 @@ internal fun FileVisual(
 
     val loaded = bitmap
     if (loaded == null) {
-        Paper(item.extension, item.mimeType, large = large)
+        Paper(item.extension, item.mimeType, factor = factor)
     } else {
         val c = MaterialTheme.colorScheme
         val shape = if (large) ThumbShapeLarge else ThumbShapeSmall
         Box(
-            modifier = (if (large) Modifier.size(92.dp, 65.dp) else Modifier.size(40.dp, 44.dp))
+            modifier = Modifier.size((if (large) 62.dp else 40.dp) * factor, 44.dp * factor)
                 .clip(shape)
                 .background(c.surfaceVariant)
                 .border(1.dp, c.outlineVariant.copy(alpha = 0.7f), shape)

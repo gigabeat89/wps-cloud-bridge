@@ -1,6 +1,7 @@
 package th.gigabeat.wpscloudbridge.ui.browser
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,9 +60,19 @@ internal fun OrderButton(state: BrowserUiState, folders: Boolean, compact: Boole
     Box {
         TextButton({ open = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
             Icon(Icons.AutoMirrored.Outlined.Sort, if (folders) stringResource(R.string.sort_folders) else stringResource(R.string.sort_items), Modifier.size(20.dp))
-            if (!compact) Text(" ${order.rules.first().field.heading(state)} ")
-            SortArrow(order.rules.first())
-            if (order.rules.size > 1) Text(" +${order.rules.size - 1}", style = MaterialTheme.typography.labelMedium)
+            if (compact) {
+                SortArrow(order.rules.first())
+                if (order.rules.size > 1) Text(" ${order.rules.size}")
+            } else {
+                Row(Modifier.widthIn(max = 310.dp).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    order.rules.forEachIndexed { index, rule ->
+                        Text(if (index == 0) " " else "  ·  ")
+                        Text(rule.field.heading(state), maxLines = 1)
+                        SortArrow(rule)
+                    }
+                }
+            }
         }
         OrderMenu(open, { open = false }, state, folders, setOrder)
     }
@@ -70,13 +81,12 @@ internal fun OrderButton(state: BrowserUiState, folders: Boolean, compact: Boole
 @Composable
 internal fun OrderMenu(
     open: Boolean, dismiss: () -> Unit, state: BrowserUiState, folders: Boolean,
-    setOrder: (FileOrder) -> Unit, before: @Composable () -> Unit = {}
+    setOrder: (FileOrder) -> Unit
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
     val order = if (folders) state.folderOrder else state.order
     val fields = FileSortField.entries.filterNot { folders && it == FileSortField.TYPE }
     DropdownMenu(open, dismiss) {
-        before()
         Text(if (folders) stringResource(R.string.sort_folders_by) else stringResource(R.string.sort_by), Modifier.padding(horizontal = 16.dp),
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         fields.forEach { field ->

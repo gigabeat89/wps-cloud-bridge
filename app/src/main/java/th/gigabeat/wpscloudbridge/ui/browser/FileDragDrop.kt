@@ -316,12 +316,19 @@ internal class FileDragDropController {
 
 internal val LocalFileDragDropController = compositionLocalOf<FileDragDropController?> { null }
 
-private data class FileDropTargetElement(
+private class FileDropTargetElement(
     val controller: FileDragDropController,
     val target: FileDropTarget,
     val priority: Int,
     val clipToListViewport: Boolean
 ) : ModifierNodeElement<FileDropTargetNode>() {
+    override fun equals(other: Any?) = other is FileDropTargetElement &&
+        controller === other.controller && target == other.target &&
+        priority == other.priority && clipToListViewport == other.clipToListViewport
+
+    override fun hashCode(): Int =
+        ((controller.hashCode() * 31 + target.hashCode()) * 31 + priority) * 31 + clipToListViewport.hashCode()
+
     override fun create() = FileDropTargetNode(controller, target, priority, clipToListViewport)
 
     override fun update(node: FileDropTargetNode) {
@@ -448,6 +455,7 @@ internal fun Modifier.fileDragAndLongPress(
     rightClickEnabled: Boolean = false,
     onRightClick: ((Offset) -> Unit)? = null,
     onLongSelect: (() -> Unit)?,
+    onPointerDown: (Boolean) -> Unit = {},
     onModifierSelect: ((ctrl: Boolean, shift: Boolean) -> Unit)? = null,
     buildPayload: (isMouseDrag: Boolean) -> FileDragPayload?
 ): Modifier {
@@ -462,6 +470,7 @@ internal fun Modifier.fileDragAndLongPress(
     val latestIsSelected by rememberUpdatedState(isSelected)
     val latestRightClickEnabled by rememberUpdatedState(rightClickEnabled)
     val latestOnRightClick by rememberUpdatedState(onRightClick)
+    val latestPointerDown by rememberUpdatedState(onPointerDown)
     val latestOnLongSelect by rememberUpdatedState(onLongSelect)
     val latestOnModifierSelect by rememberUpdatedState(onModifierSelect)
     val latestBuildPayload by rememberUpdatedState(buildPayload)
@@ -502,6 +511,7 @@ internal fun Modifier.fileDragAndLongPress(
                     if (down.isConsumed) continue
 
                     val isMouse = down.type == PointerType.Mouse
+                    latestPointerDown(isMouse)
                     val pointerMods = firstEvent.keyboardModifiers
                     val ctrlDown = pointerMods.isCtrlPressed ||
                         pointerMods.isMetaPressed ||
@@ -518,6 +528,7 @@ internal fun Modifier.fileDragAndLongPress(
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             if (controller?.isDragging == true) break
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break
                             if (!change.pressed) {
                                 if (!moved && event.type == PointerEventType.Release) {
                                     change.consume()
@@ -604,6 +615,7 @@ internal fun Modifier.fileDragAndLongPress(
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 if (controller.isDragging) break
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.isConsumed) break
                                 if (!change.pressed) {
                                     change.consume()
                                     break
