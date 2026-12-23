@@ -19,6 +19,7 @@ import okhttp3.Response
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.cloud.CloudProvider
+import th.gigabeat.wpscloudbridge.domain.cloud.CloudStreamSpec
 import th.gigabeat.wpscloudbridge.domain.model.CloudAccountProfile
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.FolderStats
@@ -168,6 +169,23 @@ class GoogleDriveProvider(
             streamResponseToFile(response, destFile, onProgress)
         }
         getMetadata(accountId, fileId)
+    }
+
+    override suspend fun getDirectStreamSpec(
+        accountId: String,
+        fileId: String
+    ): CloudStreamSpec = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val url = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addQueryParameter("alt", "media")
+            .addQueryParameter("supportsAllDrives", "true")
+            .build()
+            .toString()
+        CloudStreamSpec(
+            url = url,
+            headers = mapOf("Authorization" to "Bearer $token")
+        )
     }
 
     override suspend fun uploadUpdate(

@@ -13,6 +13,7 @@ enum class BrowserShortcutAction {
     DELETE,
     PROPERTIES,
     OPEN_FOCUSED,
+    QUICK_PREVIEW,
     TOGGLE_SELECT_FOCUSED,
     EXTEND_SELECT_UP,
     EXTEND_SELECT_DOWN,
@@ -69,6 +70,7 @@ internal fun resolveBrowserShortcut(
             KeyEvent.KEYCODE_DPAD_DOWN -> BrowserShortcutAction.EXTEND_SELECT_DOWN
             KeyEvent.KEYCODE_DPAD_LEFT -> BrowserShortcutAction.EXTEND_SELECT_LEFT
             KeyEvent.KEYCODE_DPAD_RIGHT -> BrowserShortcutAction.EXTEND_SELECT_RIGHT
+            KeyEvent.KEYCODE_SPACE -> BrowserShortcutAction.TOGGLE_SELECT_FOCUSED
             else -> null
         }
     }
@@ -106,7 +108,7 @@ internal fun resolveBrowserShortcut(
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> BrowserShortcutAction.OPEN_FOCUSED
             KeyEvent.KEYCODE_FORWARD_DEL -> BrowserShortcutAction.DELETE
             KeyEvent.KEYCODE_DEL -> BrowserShortcutAction.NAVIGATE_UP
-            KeyEvent.KEYCODE_SPACE -> BrowserShortcutAction.TOGGLE_SELECT_FOCUSED
+            KeyEvent.KEYCODE_SPACE -> BrowserShortcutAction.QUICK_PREVIEW
             KeyEvent.KEYCODE_ESCAPE -> BrowserShortcutAction.ESCAPE
             KeyEvent.KEYCODE_DPAD_UP -> BrowserShortcutAction.MOVE_FOCUS_UP
             KeyEvent.KEYCODE_DPAD_DOWN -> BrowserShortcutAction.MOVE_FOCUS_DOWN

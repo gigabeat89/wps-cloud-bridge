@@ -1564,7 +1564,7 @@ internal fun KeyboardShortcutsDialog(
                 ShortcutSection(
                     title = stringResource(R.string.shortcuts_section_selection),
                     rows = listOf(
-                        "Space" to stringResource(R.string.shortcut_toggle_select),
+                        "Shift+Space" to stringResource(R.string.shortcut_toggle_select),
                         "Shift+↑ ↓ ← →" to stringResource(R.string.shortcut_extend_select),
                         "Ctrl+A" to stringResource(R.string.shortcut_select_all),
                         "Esc" to stringResource(R.string.shortcut_clear_escape)
@@ -1584,8 +1584,9 @@ internal fun KeyboardShortcutsDialog(
                 ShortcutSection(
                     title = stringResource(R.string.shortcuts_section_preview),
                     rows = listOf(
+                        "Space" to stringResource(R.string.shortcut_quick_preview),
                         "← / →" to stringResource(R.string.shortcut_preview_prev_next),
-                        "Esc" to stringResource(R.string.shortcut_preview_close),
+                        "Space / Esc" to stringResource(R.string.shortcut_preview_close),
                         "Ctrl+/ / ? / F1" to stringResource(R.string.shortcut_show_help)
                     )
                 )

@@ -50,6 +50,14 @@ class BrowserKeyboardShortcutsTest {
             resolve(KeyEvent.KEYCODE_SPACE, ctrl = true)
         )
         assertEquals(
+            BrowserShortcutAction.TOGGLE_SELECT_FOCUSED,
+            resolve(KeyEvent.KEYCODE_SPACE, ctrl = true, shift = true)
+        )
+        assertEquals(
+            BrowserShortcutAction.TOGGLE_SELECT_FOCUSED,
+            resolve(KeyEvent.KEYCODE_SPACE, shift = true)
+        )
+        assertEquals(
             BrowserShortcutAction.EXTEND_SELECT_UP,
             resolve(KeyEvent.KEYCODE_DPAD_UP, shift = true)
         )
@@ -79,7 +87,7 @@ class BrowserKeyboardShortcutsTest {
         assertEquals(BrowserShortcutAction.NAVIGATE_UP, resolve(KeyEvent.KEYCODE_DPAD_LEFT, alt = true))
         assertEquals(BrowserShortcutAction.PROPERTIES, resolve(KeyEvent.KEYCODE_ENTER, alt = true))
         assertEquals(BrowserShortcutAction.PROPERTIES, resolve(KeyEvent.KEYCODE_NUMPAD_ENTER, alt = true))
-        assertEquals(BrowserShortcutAction.TOGGLE_SELECT_FOCUSED, resolve(KeyEvent.KEYCODE_SPACE))
+        assertEquals(BrowserShortcutAction.QUICK_PREVIEW, resolve(KeyEvent.KEYCODE_SPACE))
         assertEquals(BrowserShortcutAction.ESCAPE, resolve(KeyEvent.KEYCODE_ESCAPE))
         assertEquals(BrowserShortcutAction.MOVE_FOCUS_UP, resolve(KeyEvent.KEYCODE_DPAD_UP))
         assertEquals(BrowserShortcutAction.MOVE_FOCUS_DOWN, resolve(KeyEvent.KEYCODE_DPAD_DOWN))

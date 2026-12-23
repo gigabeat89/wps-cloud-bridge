@@ -1671,15 +1671,16 @@ private fun FileMenuContent(
                 action(stringResource(R.string.open_docs), Icons.AutoMirrored.Outlined.OpenInNew) {
                     entry.openWith(actions)
                 }
+                action(stringResource(R.string.quick_preview), Icons.Outlined.Visibility) {
+                    actions.preview(entry)
+                }
             }
             DefaultOpenBehavior.WPS_PC -> {
                 action(stringResource(R.string.open_wps), Icons.AutoMirrored.Outlined.OpenInNew) {
                     entry.openWith(actions)
                 }
-                if (QuickPreviewHelper.detectKind(file) != null) {
-                    action(stringResource(R.string.quick_preview), Icons.Outlined.Visibility) {
-                        actions.preview(entry)
-                    }
+                action(stringResource(R.string.quick_preview), Icons.Outlined.Visibility) {
+                    actions.preview(entry)
                 }
             }
             DefaultOpenBehavior.QUICK_PREVIEW -> {
@@ -1690,6 +1691,9 @@ private fun FileMenuContent(
             DefaultOpenBehavior.SYSTEM_APP -> {
                 action(stringResource(R.string.open_file), Icons.AutoMirrored.Outlined.OpenInNew) {
                     entry.openWith(actions)
+                }
+                action(stringResource(R.string.quick_preview), Icons.Outlined.Visibility) {
+                    actions.preview(entry)
                 }
             }
         }

@@ -605,4 +605,20 @@
     <string name="settings_sync">Sync and history</string>
     <string name="settings_general">Appearance and language</string>
     <string name="settings_accounts">Accounts and sign-in</string>
+    <string name="shortcut_quick_preview">Quick Preview focused item</string>
+    <string name="preview_cloud_pdf_badge">Cloud PDF</string>
+    <string name="preview_offline_office_badge">Offline Preview</string>
+    <string name="preview_office_parse_failed">Could not read this Office document for offline preview.</string>
+    <string name="preview_office_empty">No readable content found in this document.</string>
+    <string name="preview_office_truncated">Showing initial content only. Open in WPS Office PC to view the full document.</string>
+    <string name="preview_slide_number">Slide %1$d</string>
+    <string name="preview_slide_no_text">(No text on this slide)</string>
+    <string name="preview_media_failed">Could not play this media file. Try opening with another app.</string>
+    <string name="preview_table_view">Table</string>
+    <string name="preview_raw_view">Raw text</string>
+    <string name="preview_archive_failed">Could not read archive contents.</string>
+    <string name="preview_archive_truncated">Showing first %1$d of %2$d entries</string>
+    <string name="preview_open_folder">Open folder</string>
+    <string name="preview_folder_hint">Press Enter or click below to open this folder.</string>
+    <string name="preview_info_only_hint">Inline preview is unavailable for this file type.</string>
 </resources>

@@ -111,7 +111,7 @@ internal fun QuickPreviewDialog(
                             latestOnNext?.invoke()
                             latestOnNext != null
                         }
-                        Key.Escape -> {
+                        Key.Escape, Key.Spacebar -> {
                             latestOnDismiss()
                             true
                         }
@@ -174,14 +174,24 @@ internal fun QuickPreviewDialog(
                             colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = Color.White),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
+                            val btnLabelRes = when {
+                                state.item.isFolder -> R.string.preview_open_folder
+                                state.item.isGoogleNativeDoc -> R.string.open_docs
+                                state.canOpenInWps -> R.string.open_wps
+                                else -> R.string.open_with
+                            }
                             Icon(
-                                imageVector = if (state.canOpenInWps) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.Apps,
-                                contentDescription = if (tiny) stringResource(if (state.canOpenInWps) R.string.open_wps else R.string.open_with) else null,
+                                imageVector = when {
+                                    state.item.isFolder -> Icons.Outlined.FolderOpen
+                                    state.canOpenInWps || state.item.isGoogleNativeDoc -> Icons.AutoMirrored.Outlined.OpenInNew
+                                    else -> Icons.Outlined.Apps
+                                },
+                                contentDescription = if (tiny) stringResource(btnLabelRes) else null,
                                 modifier = Modifier.size(18.dp)
                             )
                             if (!tiny) Spacer(Modifier.width(6.dp))
                             if (!tiny) Text(
-                                text = stringResource(if (state.canOpenInWps) R.string.open_wps else R.string.open_with),
+                                text = stringResource(btnLabelRes),
                                 maxLines = 1
                             )
                         }
@@ -189,7 +199,11 @@ internal fun QuickPreviewDialog(
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Paper(state.item.extension, state.item.mimeType)
+                            if (state.item.isFolder) {
+                                FolderArt(state.item.name, 36.dp)
+                            } else {
+                                Paper(state.item.extension, state.item.mimeType)
+                            }
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = state.item.name,
@@ -198,8 +212,10 @@ internal fun QuickPreviewDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val cloudPdfBadge = if (state.isCloudConvertedPdf) stringResource(R.string.preview_cloud_pdf_badge) else null
                                 val meta = buildList {
-                                    if (state.item.sizeBytes > 0L) add(FileUtils.formatBytes(state.item.sizeBytes))
+                                    if (!state.item.isFolder && state.item.sizeBytes > 0L) add(FileUtils.formatBytes(state.item.sizeBytes))
+                                    cloudPdfBadge?.let(::add)
                                     subtitleDetail?.takeIf { it.isNotBlank() }?.let(::add)
                                 }.joinToString(" · ")
                                 if (meta.isNotEmpty()) {
@@ -270,21 +286,83 @@ internal fun QuickPreviewDialog(
                                 }
                             }
                         }
+                        state.kind == PreviewKind.INFO_CARD -> {
+                            UniversalInfoCardBody(
+                                item = state.item,
+                                tracked = state.tracked,
+                                canOpenInWps = state.canOpenInWps,
+                                onPrimaryAction = onOpenInWps
+                            )
+                        }
+                        state.kind == PreviewKind.VIDEO && (state.localFile != null || !state.streamUrl.isNullOrBlank()) -> {
+                            VideoPreviewBody(
+                                localFile = state.localFile,
+                                streamUrl = state.streamUrl,
+                                streamHeaders = state.streamHeaders,
+                                onMetaReady = { subtitleDetail = it }
+                            )
+                        }
+                        state.kind == PreviewKind.AUDIO && (state.localFile != null || !state.streamUrl.isNullOrBlank()) -> {
+                            AudioPreviewBody(
+                                fileName = state.item.name,
+                                localFile = state.localFile,
+                                streamUrl = state.streamUrl,
+                                streamHeaders = state.streamHeaders,
+                                onMetaReady = { subtitleDetail = it }
+                            )
+                        }
                         state.localFile != null -> {
                             when (state.kind) {
                                 PreviewKind.PDF -> PdfPreviewBody(
                                     file = state.localFile,
                                     onPageInfoChanged = { subtitleDetail = it }
                                 )
-                                PreviewKind.IMAGE -> ImagePreviewBody(
+                                PreviewKind.OFFICE -> OfficeOoxmlPreviewBody(
                                     file = state.localFile,
-                                    onDimensionsLoaded = { subtitleDetail = it }
+                                    fileName = state.item.name,
+                                    onMetaReady = { subtitleDetail = it }
                                 )
-                                PreviewKind.TEXT -> TextPreviewBody(
+                                PreviewKind.SVG -> SvgPreviewBody(
                                     file = state.localFile,
-                                    onStatsLoaded = { subtitleDetail = it },
-                                    onCopyAll = { text -> onCopyText(state.item.name, text) }
+                                    onMetaReady = { subtitleDetail = it }
                                 )
+                                PreviewKind.IMAGE -> {
+                                    if (QuickPreviewHelper.isAnimatedImage(state.item.name, state.item.mimeType) &&
+                                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                                    ) {
+                                        AnimatedGifPreviewBody(
+                                            file = state.localFile,
+                                            onMetaReady = { subtitleDetail = it }
+                                        )
+                                    } else {
+                                        ImagePreviewBody(
+                                            file = state.localFile,
+                                            onDimensionsLoaded = { subtitleDetail = it }
+                                        )
+                                    }
+                                }
+                                PreviewKind.TEXT -> {
+                                    if (QuickPreviewHelper.isCsvOrTsv(state.item.name)) {
+                                        val delimiter = if (state.item.extension.equals("tsv", ignoreCase = true)) '\t' else ','
+                                        CsvPreviewBody(
+                                            file = state.localFile,
+                                            delimiter = delimiter,
+                                            onCopyText = onCopyText,
+                                            onMetaReady = { subtitleDetail = it }
+                                        )
+                                    } else {
+                                        TextPreviewBody(
+                                            file = state.localFile,
+                                            onStatsLoaded = { subtitleDetail = it },
+                                            onCopyAll = { text -> onCopyText(state.item.name, text) }
+                                        )
+                                    }
+                                }
+                                PreviewKind.ARCHIVE -> ArchivePreviewBody(
+                                    file = state.localFile,
+                                    onMetaReady = { subtitleDetail = it }
+                                )
+                                PreviewKind.VIDEO, PreviewKind.AUDIO, PreviewKind.INFO_CARD -> Unit
                             }
                         }
                     }

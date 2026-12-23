@@ -423,6 +423,7 @@ private fun WpsCloudBridgeRoot(
                 onMoveItemsToTrash = browserViewModel::moveItemsToTrash,
                 onToggleSelectItem = browserViewModel::toggleSelectItem,
                 onModifierSelectItem = browserViewModel::handleModifierSelect,
+                onKeyboardRangeExtend = browserViewModel::handleKeyboardRangeExtend,
                 onFocusSelectionAnchor = browserViewModel::setSelectionAnchor,
                 onToggleSelectAll = browserViewModel::toggleSelectAllVisible,
                 onClearSelection = browserViewModel::clearSelection,

@@ -605,4 +605,20 @@
     <string name="settings_sync">ซิงก์และประวัติ</string>
     <string name="settings_general">การแสดงผลและภาษา</string>
     <string name="settings_accounts">บัญชีและการเข้าสู่ระบบ</string>
+    <string name="shortcut_quick_preview">เปิด Quick Preview รายการที่โฟกัส</string>
+    <string name="preview_cloud_pdf_badge">Cloud PDF</string>
+    <string name="preview_offline_office_badge">พรีวิวออฟไลน์</string>
+    <string name="preview_office_parse_failed">ไม่สามารถอ่านไฟล์เอกสารนี้แบบออฟไลน์ได้</string>
+    <string name="preview_office_empty">ไม่พบข้อความหรือข้อมูลที่แสดงได้ในเอกสารนี้</string>
+    <string name="preview_office_truncated">แสดงเฉพาะเนื้อหาส่วนแรก เปิดใน WPS Office PC เพื่อดูเอกสารทั้งหมด</string>
+    <string name="preview_slide_number">สไลด์ %1$d</string>
+    <string name="preview_slide_no_text">(ไม่มีข้อความบนสไลด์นี้)</string>
+    <string name="preview_media_failed">ไม่สามารถเล่นไฟล์สื่อนี้ได้ ลองเปิดผ่านแอปอื่นแทน</string>
+    <string name="preview_table_view">ตาราง</string>
+    <string name="preview_raw_view">ข้อความดิบ</string>
+    <string name="preview_archive_failed">ไม่สามารถอ่านรายการไฟล์ในไฟล์บีบอัดนี้ได้</string>
+    <string name="preview_archive_truncated">แสดง %1$d จากทั้งหมด %2$d รายการ</string>
+    <string name="preview_open_folder">เปิดโฟลเดอร์</string>
+    <string name="preview_folder_hint">กด Enter หรือปุ่มด้านล่างเพื่อเข้าโฟลเดอร์นี้</string>
+    <string name="preview_info_only_hint">ยังไม่รองรับการพรีวิวเนื้อหาไฟล์ชนิดนี้ในตัวแอป</string>
 </resources>

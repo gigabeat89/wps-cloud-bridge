@@ -16,6 +16,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.cloud.CloudProvider
+import th.gigabeat.wpscloudbridge.domain.cloud.CloudStreamSpec
 import th.gigabeat.wpscloudbridge.domain.model.CloudAccountProfile
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
@@ -154,6 +155,76 @@ class OneDriveProvider(
 
         val dto = executeJsonGet<GraphDriveItemDto>(itemUrl, token)
         dto.toCloudItem(forcedRemoteDriveId = ref.driveId)
+    }
+
+    override suspend fun downloadPreviewPdf(
+        accountId: String,
+        fileId: String,
+        destFile: File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val ref = parseItemRef(fileId)
+        val itemUrl = itemBaseUrl(ref)
+        destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+
+        val tempFile = File.createTempFile(".bridge_pdf_preview_", ".tmp", destFile.absoluteFile.parentFile)
+        val request = Request.Builder()
+            .url("$itemUrl/content?format=pdf")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext false
+                val body = response.body ?: return@withContext false
+                val totalBytes = body.contentLength().coerceAtLeast(0L)
+                var bytesReadTotal = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(DOWNLOAD_BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            bytesReadTotal += read
+                            onProgress(bytesReadTotal, totalBytes)
+                        }
+                        output.flush()
+                    }
+                }
+            }
+            if (!th.gigabeat.wpscloudbridge.util.QuickPreviewHelper.isPdfFile(tempFile)) {
+                tempFile.delete()
+                return@withContext false
+            }
+            FileUtils.commitReplacement(tempFile, destFile)
+            true
+        } catch (_: Throwable) {
+            tempFile.delete()
+            false
+        }
+    }
+
+    override suspend fun getDirectStreamSpec(
+        accountId: String,
+        fileId: String
+    ): CloudStreamSpec? = withContext(Dispatchers.IO) {
+        val token = accessTokenProvider(accountId)
+        val ref = parseItemRef(fileId)
+        val itemUrl = itemBaseUrl(ref)
+        val directUrl = runCatching {
+            executeJsonGet<GraphDriveItemDto>(itemUrl, token).downloadUrl
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (directUrl != null) {
+            CloudStreamSpec(url = directUrl)
+        } else {
+            CloudStreamSpec(
+                url = "$itemUrl/content",
+                headers = mapOf("Authorization" to "Bearer $token")
+            )
+        }
     }
 
     override suspend fun uploadUpdate(

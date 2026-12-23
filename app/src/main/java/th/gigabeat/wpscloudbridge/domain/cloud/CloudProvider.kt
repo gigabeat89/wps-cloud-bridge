@@ -8,6 +8,11 @@ import th.gigabeat.wpscloudbridge.domain.model.FolderStats
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
 import java.io.File
 
+data class CloudStreamSpec(
+    val url: String,
+    val headers: Map<String, String> = emptyMap()
+)
+
 interface CloudProvider {
     val type: CloudProviderType
 
@@ -110,4 +115,16 @@ interface CloudProvider {
     ): Long {
         throw UnsupportedOperationException("Export is only supported for Google Drive native files")
     }
+
+    suspend fun downloadPreviewPdf(
+        accountId: String,
+        fileId: String,
+        destFile: File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): Boolean = false
+
+    suspend fun getDirectStreamSpec(
+        accountId: String,
+        fileId: String
+    ): CloudStreamSpec? = null
 }

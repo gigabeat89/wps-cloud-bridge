@@ -909,6 +909,131 @@ class SyncCoordinator(
         }
     }
 
+    sealed interface PreparedPreview {
+        data class LocalFile(
+            val file: File,
+            val resolvedKind: th.gigabeat.wpscloudbridge.util.PreviewKind,
+            val isCloudConvertedPdf: Boolean = false
+        ) : PreparedPreview
+
+        data class MediaStream(
+            val url: String,
+            val headers: Map<String, String>,
+            val resolvedKind: th.gigabeat.wpscloudbridge.util.PreviewKind
+        ) : PreparedPreview
+
+        data object InfoOnly : PreparedPreview
+    }
+
+    suspend fun prepareQuickPreview(
+        accountId: String,
+        provider: CloudProviderType,
+        item: CloudItem,
+        tracked: TrackedFileEntity?,
+        requestedKind: th.gigabeat.wpscloudbridge.util.PreviewKind,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): PreparedPreview {
+        val helper = th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
+        if (requestedKind == th.gigabeat.wpscloudbridge.util.PreviewKind.INFO_CARD || item.isFolder) {
+            return PreparedPreview.InfoOnly
+        }
+
+        if (requestedKind == th.gigabeat.wpscloudbridge.util.PreviewKind.VIDEO ||
+            requestedKind == th.gigabeat.wpscloudbridge.util.PreviewKind.AUDIO
+        ) {
+            if (provider == CloudProviderType.LOCAL_STORAGE) {
+                val file = File(item.id)
+                if (!file.exists() || !file.isFile) {
+                    throw java.io.IOException(context.appString(R.string.local_not_found, item.name))
+                }
+                return PreparedPreview.LocalFile(file, requestedKind)
+            }
+            val localTracked = tracked ?: trackedFileDao.getByKey(TrackedFileEntity.keyOf(accountId, item.id))
+            if (localTracked != null) {
+                val cached = File(localTracked.localPath)
+                if (cached.isFile && (isRemoteUnchanged(localTracked, item) || localTracked.syncStatus != SyncStatus.SYNCED)) {
+                    return PreparedPreview.LocalFile(cached, requestedKind)
+                }
+            }
+            val streamSpec = runCatching { providerByType(provider).getDirectStreamSpec(accountId, item.id) }.getOrNull()
+            if (streamSpec != null) {
+                return PreparedPreview.MediaStream(streamSpec.url, streamSpec.headers, requestedKind)
+            }
+            val downloaded = prepareLocalFileForPreview(accountId, provider, item, tracked, onProgress)
+            return PreparedPreview.LocalFile(downloaded, requestedKind)
+        }
+
+        if (requestedKind == th.gigabeat.wpscloudbridge.util.PreviewKind.OFFICE) {
+            val previewDir = File(context.cacheDir, "quick_preview").apply { mkdirs() }
+            val keyHash = TrackedFileEntity.keyOf(accountId, item.id).hashCode().toUInt().toString(16)
+            val stamp = item.modifiedTimeMillis.coerceAtLeast(0L)
+            val pdfDest = File(previewDir, "${keyHash}_${stamp}.pdf")
+
+            if (item.isGoogleNativeDoc && provider == CloudProviderType.GOOGLE_DRIVE) {
+                if (helper.isPdfFile(pdfDest)) {
+                    return PreparedPreview.LocalFile(
+                        file = pdfDest,
+                        resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.PDF,
+                        isCloudConvertedPdf = true
+                    )
+                }
+                providerByType(provider).exportGoogleDocToOffice(
+                    accountId = accountId,
+                    fileId = item.id,
+                    targetMimeType = "application/pdf",
+                    destFile = pdfDest,
+                    onProgress = onProgress
+                )
+                if (helper.isPdfFile(pdfDest)) {
+                    return PreparedPreview.LocalFile(
+                        file = pdfDest,
+                        resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.PDF,
+                        isCloudConvertedPdf = true
+                    )
+                }
+                return PreparedPreview.InfoOnly
+            }
+
+            if (provider == CloudProviderType.ONEDRIVE) {
+                val localTracked = tracked ?: trackedFileDao.getByKey(TrackedFileEntity.keyOf(accountId, item.id))
+                val isLocallyModified = localTracked != null && localTracked.syncStatus != SyncStatus.SYNCED
+                if (!isLocallyModified) {
+                    if (helper.isPdfFile(pdfDest)) {
+                        return PreparedPreview.LocalFile(
+                            file = pdfDest,
+                            resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.PDF,
+                            isCloudConvertedPdf = true
+                        )
+                    }
+                    val converted = runCatching {
+                        providerByType(provider).downloadPreviewPdf(accountId, item.id, pdfDest, onProgress)
+                    }.getOrDefault(false)
+                    if (converted && helper.isPdfFile(pdfDest)) {
+                        return PreparedPreview.LocalFile(
+                            file = pdfDest,
+                            resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.PDF,
+                            isCloudConvertedPdf = true
+                        )
+                    }
+                }
+            }
+
+            // Hybrid offline/local fallback: pure-Kotlin OOXML parser for .docx / .xlsx / .pptx
+            if (helper.isOoxmlFile(item.name)) {
+                val file = prepareLocalFileForPreview(accountId, provider, item, tracked, onProgress)
+                return PreparedPreview.LocalFile(
+                    file = file,
+                    resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.OFFICE,
+                    isCloudConvertedPdf = false
+                )
+            }
+            return PreparedPreview.InfoOnly
+        }
+
+        val file = prepareLocalFileForPreview(accountId, provider, item, tracked, onProgress)
+        return PreparedPreview.LocalFile(file, requestedKind)
+    }
+
     suspend fun prepareLocalFileForPreview(
         accountId: String,
         provider: CloudProviderType,

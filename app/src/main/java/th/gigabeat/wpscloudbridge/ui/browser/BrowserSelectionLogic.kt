@@ -238,4 +238,77 @@ internal object BrowserSelectionReducer {
 
         return SelectionResult(selectedIds = candidate, anchor = effectiveAnchor)
     }
+
+    /**
+     * Keyboard Shift+Arrow range selection:
+     * - When already in multi-select mode, preserves all existing selections and auto-selects
+     *   from the nearest selected item (or continues the active Shift+Arrow anchor) to [targetId].
+     * - When not yet in multi-select mode, selects the contiguous range from focus/anchor to [targetId].
+     */
+    fun extendKeyboardRange(
+        orderedIds: List<String>,
+        currentSelected: Set<String>,
+        currentAnchor: SelectionAnchor?,
+        previousFocusId: String?,
+        targetId: String
+    ): SelectionResult {
+        val targetIndex = orderedIds.indexOf(targetId)
+        if (targetIndex < 0) {
+            return SelectionResult(currentSelected, currentAnchor)
+        }
+        val orderedSet = orderedIds.toSet()
+        val sanitizedCurrent = currentSelected.filterTo(mutableSetOf()) { it in orderedSet }
+
+        if (sanitizedCurrent.isEmpty()) {
+            val anchorId = when {
+                currentAnchor != null && currentAnchor.itemId in orderedSet -> currentAnchor.itemId
+                previousFocusId != null && previousFocusId in orderedSet -> previousFocusId
+                else -> targetId
+            }
+            val anchorIndex = orderedIds.indexOf(anchorId)
+            val start = minOf(anchorIndex, targetIndex)
+            val end = maxOf(anchorIndex, targetIndex)
+            val rangeIds = orderedIds.subList(start, end + 1).toSet()
+            return SelectionResult(
+                selectedIds = rangeIds,
+                anchor = SelectionAnchor(itemId = anchorId, adding = true, baseSelection = emptySet())
+            )
+        }
+
+        val effectiveAnchor = if (currentAnchor != null &&
+            currentAnchor.adding &&
+            currentAnchor.itemId in sanitizedCurrent
+        ) {
+            currentAnchor
+        } else {
+            val prevIndex = previousFocusId?.let { orderedIds.indexOf(it) } ?: -1
+            val refIndex = if (prevIndex >= 0) prevIndex else targetIndex
+            val nearestId = sanitizedCurrent
+                .asSequence()
+                .mapNotNull { id ->
+                    val idx = orderedIds.indexOf(id)
+                    if (idx >= 0) id to idx else null
+                }
+                .minWithOrNull(
+                    compareBy<Pair<String, Int>> { kotlin.math.abs(it.second - refIndex) }
+                        .thenBy { kotlin.math.abs(it.second - targetIndex) }
+                )
+                ?.first ?: targetId
+            SelectionAnchor(
+                itemId = nearestId,
+                adding = true,
+                baseSelection = sanitizedCurrent
+            )
+        }
+
+        val anchorIndex = orderedIds.indexOf(effectiveAnchor.itemId)
+        val start = minOf(anchorIndex, targetIndex)
+        val end = maxOf(anchorIndex, targetIndex)
+        val rangeIds = orderedIds.subList(start, end + 1).toSet()
+        val sanitizedBase = effectiveAnchor.baseSelection.filterTo(mutableSetOf()) { it in orderedSet }
+        return SelectionResult(
+            selectedIds = sanitizedBase + rangeIds,
+            anchor = effectiveAnchor
+        )
+    }
 }

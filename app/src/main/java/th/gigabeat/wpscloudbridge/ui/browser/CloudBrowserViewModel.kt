@@ -128,6 +128,9 @@ data class QuickPreviewState(
     val isLoading: Boolean = true,
     val downloadProgress: Float? = null,
     val localFile: File? = null,
+    val streamUrl: String? = null,
+    val streamHeaders: Map<String, String> = emptyMap(),
+    val isCloudConvertedPdf: Boolean = false,
     val errorMessage: String? = null,
     val canOpenInWps: Boolean = false
 )
@@ -849,8 +852,13 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setSelectionAnchor(itemId: String?) {
-        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES || _selectedItemIds.value.isNotEmpty()) return
-        selectionAnchor = itemId?.let { BrowserSelectionReducer.focusAnchor(it) }
+        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
+        if (itemId == null) {
+            selectionAnchor = null
+            return
+        }
+        if (_selectedItemIds.value.isNotEmpty()) return
+        selectionAnchor = BrowserSelectionReducer.focusAnchor(itemId)
     }
 
     fun toggleSelectItem(item: CloudItem) {
@@ -885,6 +893,20 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             )
             else -> BrowserSelectionReducer.toggleDirect(_selectedItemIds.value, item.id)
         }
+        _selectedItemIds.value = result.selectedIds
+        selectionAnchor = result.anchor
+    }
+
+    fun handleKeyboardRangeExtend(item: CloudItem, previousFocusId: String?) {
+        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
+        val orderedIds = uiState.value.filteredItems.map { it.id }
+        val result = BrowserSelectionReducer.extendKeyboardRange(
+            orderedIds = orderedIds,
+            currentSelected = _selectedItemIds.value,
+            currentAnchor = selectionAnchor,
+            previousFocusId = previousFocusId,
+            targetId = item.id
+        )
         _selectedItemIds.value = result.selectedIds
         selectionAnchor = result.anchor
     }
@@ -1811,7 +1833,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         tracked: TrackedFileEntity? = null,
         isShortcut: Boolean = false
     ) {
-        val kind = QuickPreviewHelper.detectKind(item) ?: return
+        val kind = QuickPreviewHelper.detectKind(item)
         previewJob?.cancel()
         val state = uiState.value
         val account = if (isShortcut && tracked != null) {
@@ -1821,10 +1843,24 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         }
         val provider = account?.provider ?: tracked?.provider ?: return
         val accountId = account?.id ?: tracked?.accountId ?: return
-        val effectiveTracked = tracked ?: if (provider.isCloud) {
+        val effectiveTracked = tracked ?: if (!item.isFolder && provider.isCloud) {
             state.trackedFiles.firstOrNull { it.accountId == accountId && it.remoteFileId == item.id }
         } else null
-        val canOpenInWps = item.isSupportedOfficeOrPdf
+        val canOpenInWps = !item.isFolder && item.isSupportedOfficeOrPdf
+
+        if (kind == PreviewKind.INFO_CARD || item.isFolder) {
+            _modalStates.value = _modalStates.value.copy(
+                quickPreviewState = QuickPreviewState(
+                    item = item,
+                    tracked = effectiveTracked,
+                    isShortcut = isShortcut,
+                    kind = PreviewKind.INFO_CARD,
+                    isLoading = false,
+                    canOpenInWps = canOpenInWps
+                )
+            )
+            return
+        }
 
         _modalStates.value = _modalStates.value.copy(
             quickPreviewState = QuickPreviewState(
@@ -1839,11 +1875,12 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
         previewJob = viewModelScope.launch {
             try {
-                val file = container.syncCoordinator.prepareLocalFileForPreview(
+                val prepared = container.syncCoordinator.prepareQuickPreview(
                     accountId = accountId,
                     provider = provider,
                     item = item,
                     tracked = effectiveTracked,
+                    requestedKind = kind,
                     onProgress = { read, total ->
                         val frac = if (total > 0L) (read.toFloat() / total).coerceIn(0f, 1f) else null
                         _modalStates.value = _modalStates.value.let { m ->
@@ -1853,13 +1890,36 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 )
                 ensureActive()
                 _modalStates.value = _modalStates.value.let { m ->
-                    m.copy(
-                        quickPreviewState = m.quickPreviewState?.copy(
+                    val updated = when (prepared) {
+                        is SyncCoordinator.PreparedPreview.LocalFile -> m.quickPreviewState?.copy(
                             isLoading = false,
-                            localFile = file,
+                            kind = prepared.resolvedKind,
+                            localFile = prepared.file,
+                            streamUrl = null,
+                            streamHeaders = emptyMap(),
+                            isCloudConvertedPdf = prepared.isCloudConvertedPdf,
                             errorMessage = null
                         )
-                    )
+                        is SyncCoordinator.PreparedPreview.MediaStream -> m.quickPreviewState?.copy(
+                            isLoading = false,
+                            kind = prepared.resolvedKind,
+                            localFile = null,
+                            streamUrl = prepared.url,
+                            streamHeaders = prepared.headers,
+                            isCloudConvertedPdf = false,
+                            errorMessage = null
+                        )
+                        SyncCoordinator.PreparedPreview.InfoOnly -> m.quickPreviewState?.copy(
+                            isLoading = false,
+                            kind = PreviewKind.INFO_CARD,
+                            localFile = null,
+                            streamUrl = null,
+                            streamHeaders = emptyMap(),
+                            isCloudConvertedPdf = false,
+                            errorMessage = null
+                        )
+                    }
+                    m.copy(quickPreviewState = updated)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1891,7 +1951,11 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     fun openFromQuickPreview() {
         val current = _modalStates.value.quickPreviewState ?: return
         dismissQuickPreview()
-        val target = if (current.canOpenInWps) {
+        if (current.item.isFolder) {
+            onItemClick(current.item)
+            return
+        }
+        val target = if (current.canOpenInWps || current.item.isGoogleNativeDoc) {
             SyncCoordinator.OpenTarget.DEFAULT
         } else {
             SyncCoordinator.OpenTarget.APP_CHOOSER

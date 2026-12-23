@@ -135,4 +135,49 @@ class BrowserSelectionLogicTest {
         )
         assertEquals(setOf("a", "b"), r2.selectedIds)
     }
+
+    @Test
+    fun keyboardShiftExtendInMultiSelectAutoSelectsFromNearestSelectedAndKeepsOthers() {
+        // Items: [a(0), b(1), c(2), d(3), e(4), f(5), g(6)]
+        // Multi-selected {b, g}; user moved focus with arrows to c (anchor cleared) and presses Shift+Down -> d
+        val r1 = BrowserSelectionReducer.extendKeyboardRange(
+            orderedIds = items,
+            currentSelected = setOf("b", "g"),
+            currentAnchor = null,
+            previousFocusId = "c",
+            targetId = "d"
+        )
+        // Nearest selected to c(2) is b(1) -> selects b..d and keeps g
+        assertEquals(setOf("b", "c", "d", "g"), r1.selectedIds)
+
+        // Pressing Shift+Down again to e continues from anchor b -> {b, c, d, e, g}
+        val r2 = BrowserSelectionReducer.extendKeyboardRange(
+            orderedIds = items,
+            currentSelected = r1.selectedIds,
+            currentAnchor = r1.anchor,
+            previousFocusId = "d",
+            targetId = "e"
+        )
+        assertEquals(setOf("b", "c", "d", "e", "g"), r2.selectedIds)
+
+        // Pressing Shift+Up back to d shrinks active range back to b..d while keeping g
+        val r3 = BrowserSelectionReducer.extendKeyboardRange(
+            orderedIds = items,
+            currentSelected = r2.selectedIds,
+            currentAnchor = r2.anchor,
+            previousFocusId = "e",
+            targetId = "d"
+        )
+        assertEquals(setOf("b", "c", "d", "g"), r3.selectedIds)
+
+        // With {b, f}, focus moved to e (nearest is f), Shift+Up -> d auto-selects d..f and keeps b
+        val r4 = BrowserSelectionReducer.extendKeyboardRange(
+            orderedIds = items,
+            currentSelected = setOf("b", "f"),
+            currentAnchor = null,
+            previousFocusId = "e",
+            targetId = "d"
+        )
+        assertEquals(setOf("b", "d", "e", "f"), r4.selectedIds)
+    }
 }

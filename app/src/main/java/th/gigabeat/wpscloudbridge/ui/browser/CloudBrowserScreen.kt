@@ -64,6 +64,7 @@ fun CloudBrowserScreen(
     onMoveItemsToTrash: (List<CloudItem>) -> Unit,
     onToggleSelectItem: (CloudItem) -> Unit,
     onModifierSelectItem: (CloudItem, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onKeyboardRangeExtend: (CloudItem, String?) -> Unit = { _, _ -> },
     onFocusSelectionAnchor: (String?) -> Unit = {},
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
@@ -332,6 +333,14 @@ fun CloudBrowserScreen(
                 }
                 true
             }
+            BrowserShortcutAction.QUICK_PREVIEW -> {
+                val entry = focusedEntry ?: visibleEntries.firstOrNull()
+                if (entry != null) {
+                    focusedKey = entry.key
+                    onOpenQuickPreview(entry.item, entry.tracked, entry.shortcut)
+                }
+                true
+            }
             BrowserShortcutAction.TOGGLE_SELECT_FOCUSED -> {
                 if (!cloud) return@rememberUpdatedState true
                 val entry = focusedEntry ?: visibleEntries.firstOrNull() ?: return@rememberUpdatedState true
@@ -368,8 +377,7 @@ fun CloudBrowserScreen(
                 focusedKey = targetEntry.key
                 keyboardFocusToken++
                 if (cloud && !targetEntry.shortcut) {
-                    val keepExisting = event.isCtrlPressed || event.isMetaPressed
-                    onModifierSelectItem(targetEntry.item, prevFocus, keepExisting, true)
+                    onKeyboardRangeExtend(targetEntry.item, prevFocus)
                 }
                 true
             }
@@ -433,6 +441,8 @@ fun CloudBrowserScreen(
                 keyboardFocusToken++
                 if (!state.isSelectionMode && cloud && !nextEntry.shortcut) {
                     onFocusSelectionAnchor(nextEntry.item.id)
+                } else if (state.isSelectionMode) {
+                    onFocusSelectionAnchor(null)
                 }
                 true
             }
@@ -1086,7 +1096,7 @@ fun CloudBrowserScreen(
                 val (f, e) = raw.partition { it.item.isFolder }
                 f + e
             }
-            ordered.filter { QuickPreviewHelper.detectKind(it.item) != null }
+            if (preview.item.isFolder) ordered else ordered.filter { !it.item.isFolder }
         }
         val previewKey = if (preview.isShortcut && preview.tracked != null) {
             preview.tracked.localKey

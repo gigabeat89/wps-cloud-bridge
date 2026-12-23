@@ -47,7 +47,8 @@ data class GraphDriveItemDto(
     val deleted: GraphDeletedFacetDto? = null,
     val remoteItem: GraphRemoteItemDto? = null,
     val shared: GraphSharedFacetDto? = null,
-    val thumbnails: List<GraphThumbnailSetDto>? = null
+    val thumbnails: List<GraphThumbnailSetDto>? = null,
+    @SerialName("@microsoft.graph.downloadUrl") val downloadUrl: String? = null
 )
 
 @Serializable
