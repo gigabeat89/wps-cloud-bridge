@@ -1,5 +1,8 @@
 package th.gigabeat.wpscloudbridge.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
@@ -9,6 +12,8 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewTreeObserver
+import android.view.animation.PathInterpolator
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import android.widget.Button
@@ -37,7 +42,7 @@ import java.util.Locale
 class SlideOverDrawerView(
     context: Context,
     dark: Boolean,
-    dockOnRight: Boolean = true,
+    private val dockOnRight: Boolean = true,
     private val onClose: () -> Unit,
     private val onOpenApp: () -> Unit,
     private val onForceSync: (TrackedFileEntity) -> Unit,
@@ -47,18 +52,36 @@ class SlideOverDrawerView(
 ) : FrameLayout(context) {
 
     private val palette = OverlayStyle(dark)
+    private val panelWidth = dp(410).coerceAtMost(resources.displayMetrics.widthPixels)
+    private val scrim: View
+    private val panel: LinearLayout
     private val contentContainer: LinearLayout
     private var showLocalPicker = false
+    private var latestLocalUnlinkedFiles: List<File> = emptyList()
+    private var lastRenderedKey: RenderKey? = null
+    private var openProgress = 0f
+    private var isClosing = false
+    private var slideAnimator: ValueAnimator? = null
+    private var pendingPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
+    private var pendingOpenRunnable: Runnable? = null
+    private val openInterpolator = PathInterpolator(0.22f, 0f, 0.12f, 1f)
+    private val closeInterpolator = PathInterpolator(0.32f, 0f, 0.25f, 1f)
 
     init {
-        setBackgroundColor(Color.parseColor("#550F172A"))
         isFocusableInTouchMode = true
-        setOnClickListener { onClose() }
 
-        val panel = LinearLayout(context).apply {
+        scrim = View(context).apply {
+            setBackgroundColor(Color.parseColor("#550F172A"))
+            alpha = 0f
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            setOnClickListener { onClose() }
+        }
+        addView(scrim)
+
+        panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val panelGravity = if (dockOnRight) Gravity.RIGHT else Gravity.LEFT
-            layoutParams = LayoutParams(dp(410).coerceAtMost(resources.displayMetrics.widthPixels), LayoutParams.MATCH_PARENT, panelGravity)
+            layoutParams = LayoutParams(panelWidth, LayoutParams.MATCH_PARENT, panelGravity)
             background = GradientDrawable().apply {
                 setColor(palette.canvas)
                 val r = dp(20).toFloat()
@@ -72,6 +95,7 @@ class SlideOverDrawerView(
             isClickable = true
             setPadding(dp(16), dp(20), dp(16), dp(16))
         }
+        panel.translationX = hiddenTranslationX()
 
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -123,13 +147,126 @@ class SlideOverDrawerView(
 
         // Footer button to open full Companion App
         val openAppBtn = primaryButton(context.getString(R.string.open_all_files)) {
-            onClose()
             onOpenApp()
         }
         (openAppBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(12)
         panel.addView(openAppBtn)
 
         addView(panel)
+    }
+
+    private fun hiddenTranslationX(): Float {
+        val w = (if (panel.width > 0) panel.width else panelWidth).toFloat()
+        return if (dockOnRight) w else -w
+    }
+
+    private fun applyOpenProgress(progress: Float) {
+        openProgress = progress.coerceIn(0f, 1f)
+        scrim.alpha = openProgress
+        panel.translationX = hiddenTranslationX() * (1f - openProgress)
+    }
+
+    fun animateOpen() {
+        isClosing = false
+        cancelPendingOpen()
+        slideAnimator?.cancel()
+        slideAnimator = null
+        applyOpenProgress(0f)
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            applyOpenProgress(1f)
+            return
+        }
+        val startRunnable = Runnable {
+            pendingOpenRunnable = null
+            if (!isAttachedToWindow || isClosing) return@Runnable
+            startSlideAnimator(from = openProgress, to = 1f, durationMs = 380L, opening = true)
+        }
+        pendingOpenRunnable = startRunnable
+        val preDrawListener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (viewTreeObserver.isAlive) {
+                    viewTreeObserver.removeOnPreDrawListener(this)
+                }
+                if (pendingPreDrawListener === this) {
+                    pendingPreDrawListener = null
+                    applyOpenProgress(0f)
+                    postOnAnimation(startRunnable)
+                }
+                return true
+            }
+        }
+        pendingPreDrawListener = preDrawListener
+        viewTreeObserver.addOnPreDrawListener(preDrawListener)
+    }
+
+    fun animateClose(onFinished: () -> Unit) {
+        if (isClosing) return
+        isClosing = true
+        cancelPendingOpen()
+        slideAnimator?.cancel()
+        slideAnimator = null
+        if (!isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled() || openProgress <= 0.001f) {
+            applyOpenProgress(0f)
+            onFinished()
+            return
+        }
+        val durationMs = (openProgress * 300L).toLong().coerceAtLeast(140L)
+        startSlideAnimator(from = openProgress, to = 0f, durationMs = durationMs, opening = false, onFinished = onFinished)
+    }
+
+    fun cancelAnimations() {
+        cancelPendingOpen()
+        slideAnimator?.cancel()
+        slideAnimator = null
+        panel.setLayerType(LAYER_TYPE_NONE, null)
+    }
+
+    private fun cancelPendingOpen() {
+        pendingPreDrawListener?.let { listener ->
+            if (viewTreeObserver.isAlive) {
+                viewTreeObserver.removeOnPreDrawListener(listener)
+            }
+        }
+        pendingPreDrawListener = null
+        pendingOpenRunnable?.let { removeCallbacks(it) }
+        pendingOpenRunnable = null
+    }
+
+    private fun startSlideAnimator(
+        from: Float,
+        to: Float,
+        durationMs: Long,
+        opening: Boolean,
+        onFinished: (() -> Unit)? = null
+    ) {
+        panel.setLayerType(LAYER_TYPE_HARDWARE, null)
+        var cancelled = false
+        slideAnimator = ValueAnimator.ofFloat(from, to).apply {
+            duration = durationMs
+            interpolator = if (opening) openInterpolator else closeInterpolator
+            addUpdateListener { applyOpenProgress(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (slideAnimator === animation) {
+                        slideAnimator = null
+                    }
+                    panel.setLayerType(LAYER_TYPE_NONE, null)
+                    if (!cancelled) {
+                        onFinished?.invoke()
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelAnimations()
+        super.onDetachedFromWindow()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -140,6 +277,15 @@ class SlideOverDrawerView(
         return super.dispatchKeyEvent(event)
     }
 
+    private data class RenderKey(
+        val activeFile: TrackedFileEntity?,
+        val recentFiles: List<TrackedFileEntity>,
+        val recentLogs: List<SyncLogEntity>,
+        val accounts: List<AccountEntity>,
+        val showLocalPicker: Boolean,
+        val visibleLocalFiles: List<File>
+    )
+
     fun render(
         activeFile: TrackedFileEntity?,
         recentFiles: List<TrackedFileEntity>,
@@ -147,6 +293,11 @@ class SlideOverDrawerView(
         accounts: List<AccountEntity>,
         localUnlinkedFiles: List<File>
     ) {
+        latestLocalUnlinkedFiles = localUnlinkedFiles
+        val visibleLocalFiles = if (showLocalPicker) latestLocalUnlinkedFiles else emptyList()
+        val key = RenderKey(activeFile, recentFiles, recentLogs, accounts, showLocalPicker, visibleLocalFiles)
+        if (key == lastRenderedKey) return
+        lastRenderedKey = key
         contentContainer.removeAllViews()
 
         // Active file card
@@ -201,7 +352,7 @@ class SlideOverDrawerView(
                 if (showLocalPicker) context.getString(R.string.hide_local) else context.getString(R.string.scan_local)
             ) {
                 showLocalPicker = !showLocalPicker
-                render(activeFile, recentFiles, recentLogs, accounts, localUnlinkedFiles)
+                render(activeFile, recentFiles, recentLogs, accounts, latestLocalUnlinkedFiles)
             }
         )
         if (showLocalPicker) {

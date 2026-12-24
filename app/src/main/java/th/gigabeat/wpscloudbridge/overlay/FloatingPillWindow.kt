@@ -1,6 +1,8 @@
 package th.gigabeat.wpscloudbridge.overlay
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.WindowManager
 import androidx.core.view.isVisible
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
@@ -24,6 +26,8 @@ internal class FloatingPillWindow(
     private val slide = FloatingPillView(
         context, initialOnRight, onTap, onDragStart, onDragBy, onDragEnd, compactOnly = false
     )
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingEmerge: Runnable? = null
     private var isDragging = false
     val activeWindow get() = if (slide.isVisible) slide else tab
     val width get() = activeWindow.width
@@ -45,8 +49,39 @@ internal class FloatingPillWindow(
     }
 
     fun detach(manager: WindowManager) {
+        cancelPendingEmerge()
+        tab.cancelEmerge()
+        slide.cancelEmerge()
         runCatching { manager.removeView(slide) }
         runCatching { manager.removeView(tab) }
+    }
+
+    fun hideForDrawer() {
+        cancelPendingEmerge()
+        tab.setDrawerHidden(true)
+        slide.setDrawerHidden(true)
+    }
+
+    fun emergeAfterDrawer(delayMs: Long = 190L) {
+        cancelPendingEmerge()
+        // Keep the compact tab hidden while the wider slide window prepares its Surface invisibly
+        // during the delay, then springs out from the edge in sync with GlideSwitch's floating pill.
+        tab.setDrawerHidden(true)
+        slide.prepareForEmerge()
+        val runnable = Runnable {
+            pendingEmerge = null
+            slide.startEmerge {
+                tab.setDrawerHidden(false)
+                slide.setDrawerHidden(false)
+            }
+        }
+        pendingEmerge = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelPendingEmerge() {
+        pendingEmerge?.let { mainHandler.removeCallbacks(it) }
+        pendingEmerge = null
     }
 
     fun move(manager: WindowManager, params: WindowManager.LayoutParams) {

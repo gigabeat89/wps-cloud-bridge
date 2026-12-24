@@ -258,15 +258,23 @@ class OverlayController(
             PixelFormat.TRANSLUCENT
         ).apply {
             title = DRAWER_WINDOW_TITLE
+            windowAnimations = 0
         }
 
         try {
             windowManager.addView(drawer, params)
             drawerView = drawer
+            pillView?.hideForDrawer()
             drawer.requestFocus()
+            val active = lastTracked.firstOrNull { it.localKey == activeKey }
+                ?: lastTracked.firstOrNull { it.syncStatus == SyncStatus.CONFLICT }
+                ?: lastTracked.firstOrNull()
+            drawer.render(active, lastTracked, lastLogs, lastAccounts, emptyList())
+            drawer.animateOpen()
             refreshDrawer()
         } catch (_: Exception) {
             drawerView = null
+            pillView?.emergeAfterDrawer(delayMs = 0L)
         }
     }
 
@@ -305,13 +313,21 @@ class OverlayController(
 
     private fun closeDrawer() {
         mainHandler.post {
-            closeDrawerInternal()
-            scheduleMinimize()
+            val drawer = drawerView ?: return@post
+            drawer.animateClose {
+                if (drawerView === drawer) {
+                    runCatching { windowManager.removeView(drawer) }
+                    drawerView = null
+                }
+                pillView?.emergeAfterDrawer()
+                scheduleMinimize()
+            }
         }
     }
 
     private fun closeDrawerInternal() {
         drawerView?.let { v ->
+            v.cancelAnimations()
             runCatching { windowManager.removeView(v) }
         }
         drawerView = null
@@ -334,10 +350,19 @@ class OverlayController(
         }
         val previous = lastStatus
         lastStatus = status
-        // Apply the new label and peek together, avoiding a resize to the previous label first.
-        val peek = previous != null && previous != status
+        // Keep the compact tab tucked during normal save/upload cycles so it never flashes open;
+        // only expand automatically for ERROR or CONFLICT that needs attention.
+        val keepTucked = status == SyncStatus.PENDING_UPLOAD ||
+            status == SyncStatus.UPLOADING ||
+            status == SyncStatus.SYNCED
+        val peek = previous != null && previous != status && !keepTucked
         pill.updateState(status, active?.fileName, conflictCount + pendingCount + errorCount, peek)
-        if (peek) scheduleMinimize()
+        if (keepTucked) {
+            mainHandler.removeCallbacks(minimizeRunnable)
+            pill.setTucked(true)
+        } else if (peek) {
+            scheduleMinimize()
+        }
     }
 
     private fun snapToNearestEdgeAndSave() {

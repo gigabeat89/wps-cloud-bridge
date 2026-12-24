@@ -1,5 +1,7 @@
 package th.gigabeat.wpscloudbridge.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -12,12 +14,14 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.toColorInt
+import androidx.core.widget.TextViewCompat
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import kotlin.math.abs
@@ -42,11 +46,12 @@ internal class FloatingPillView(
 
     private val compactWidth = dp(31)
     private val compactHeight = dp(48)
-    private val iconSize = dp(21)
-    private val indicatorSize = dp(16)
-    private val inset = dp(12)
-    private val gap = dp(8)
-    private val labelWidth = dp(112)
+    private val iconSize = dp(19)
+    private val indicatorSize = dp(14)
+    private val inset = dp(7)
+    private val gap = dp(4)
+    private val labelWidth = dp(52)
+    private val labelHeight = dp(22)
     // One open size for every status. Changing the text must never restart the slide.
     private val expandedWidth = inset * 2 + iconSize + gap * 2 + labelWidth + indicatorSize
     private val chrome = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
@@ -58,20 +63,24 @@ internal class FloatingPillView(
     }
 
     private fun statusLabel() = TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         setTypeface(typeface, Typeface.BOLD)
         setTextColor(Color.WHITE)
+        includeFontPadding = false
         maxLines = 1
         gravity = Gravity.CENTER
         ellipsize = TextUtils.TruncateAt.END
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+            this, 9, 12, 1, TypedValue.COMPLEX_UNIT_SP
+        )
     }
 
     private var label = statusLabel()
     private var previousLabel = statusLabel().apply { alpha = 0f }
     private val labels = FrameLayout(context).apply {
-        addView(previousLabel, LayoutParams(labelWidth, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        addView(label, LayoutParams(labelWidth, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        addView(previousLabel, LayoutParams(labelWidth, labelHeight, Gravity.CENTER))
+        addView(label, LayoutParams(labelWidth, labelHeight, Gravity.CENTER))
     }
     private var dockedOnRight = initialOnRight
     var onTouchHeld: (Boolean) -> Unit = {}
@@ -81,6 +90,10 @@ internal class FloatingPillView(
     private var currentStatus = SyncStatus.SYNCED
     private var visualWidth = compactWidth.toFloat()
     private var expanded = false
+    private var drawerHidden = false
+    private var emergeProgress = 1f
+    private var emergeAnimator: ValueAnimator? = null
+    private val springEmerge = PathInterpolator(0.22f, 1.16f, 0.36f, 1f)
     private val windowWidth = if (compactOnly) compactWidth else expandedWidth
     private val resize = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 340L
@@ -93,14 +106,13 @@ internal class FloatingPillView(
         setWillNotDraw(false)
         addView(icon, LayoutParams(iconSize, iconSize))
         addView(spinner, LayoutParams(indicatorSize, indicatorSize))
-        addView(labels, LayoutParams(labelWidth, LayoutParams.WRAP_CONTENT))
+        addView(labels, LayoutParams(labelWidth, labelHeight))
         updateState(currentStatus, null, 0)
         attachDragAndTapListener()
     }
 
     fun updateState(status: SyncStatus, activeFileName: String?, attentionCount: Int, peek: Boolean = false) {
         val text = when {
-            status == SyncStatus.SYNCED && activeFileName != null -> activeFileName
             status == SyncStatus.CONFLICT -> context.getString(R.string.log_conflict)
             status == SyncStatus.PENDING_UPLOAD && attentionCount > 0 ->
                 "${context.getString(R.string.pill_pending)} ($attentionCount)"
@@ -121,7 +133,7 @@ internal class FloatingPillView(
         statusFade.cancel()
         statusFade.removeAllUpdateListeners()
         val color = brightStatusColor(status)
-        val uploading = !compactOnly && status == SyncStatus.UPLOADING
+        val uploading = status == SyncStatus.UPLOADING
         val animate = isLaidOut && ValueAnimator.areAnimatorsEnabled()
         if (!animate) {
             label.text = text
@@ -183,9 +195,92 @@ internal class FloatingPillView(
         resizeIfNeeded()
     }
 
+    fun setDrawerHidden(hidden: Boolean) {
+        drawerHidden = hidden
+        if (hidden) {
+            cancelEmerge()
+            animate().cancel()
+            visibility = INVISIBLE
+        } else {
+            alpha = 1f
+            emergeProgress = 1f
+            if (compactOnly) {
+                visibility = VISIBLE
+            } else {
+                val showSlide = expanded || openFraction > 0.001f
+                visibility = if (showSlide) VISIBLE else INVISIBLE
+                resizeIfNeeded()
+            }
+            invalidate()
+        }
+    }
+
+    fun prepareForEmerge() {
+        cancelEmerge()
+        animate().cancel()
+        drawerHidden = true
+        emergeProgress = 0f
+        alpha = 0f
+        visibility = VISIBLE
+        invalidate()
+    }
+
+    fun startEmerge(onFinished: () -> Unit) {
+        cancelEmerge()
+        animate().cancel()
+        drawerHidden = false
+        if (!isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) {
+            emergeProgress = 1f
+            alpha = 1f
+            visibility = VISIBLE
+            invalidate()
+            onFinished()
+            return
+        }
+        emergeProgress = 0f
+        alpha = 0.25f
+        visibility = VISIBLE
+        invalidate()
+        var cancelled = false
+        emergeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 280L
+            interpolator = springEmerge
+            addUpdateListener {
+                val value = it.animatedValue as Float
+                emergeProgress = value
+                alpha = (0.25f + 0.75f * it.animatedFraction).coerceIn(0f, 1f)
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (emergeAnimator === animation) {
+                        emergeAnimator = null
+                    }
+                    emergeProgress = 1f
+                    alpha = 1f
+                    invalidate()
+                    if (!cancelled) {
+                        onFinished()
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    fun cancelEmerge() {
+        emergeAnimator?.cancel()
+        emergeAnimator = null
+        emergeProgress = 1f
+    }
+
     private fun resizeIfNeeded() {
-        if (compactOnly) return
-        val pinned = currentStatus == SyncStatus.CONFLICT || currentStatus == SyncStatus.UPLOADING
+        if (compactOnly || drawerHidden) return
+        val pinned = currentStatus == SyncStatus.CONFLICT
         val next = !tucked || pinned
         if (touchHeld || next == expanded) return
         expanded = next
@@ -204,7 +299,9 @@ internal class FloatingPillView(
     private fun renderOpenFraction(progress: Float) {
         visualWidth = compactWidth + (expandedWidth - compactWidth) * progress
         positionContents()
-        if (!expanded && progress == 0f) visibility = INVISIBLE
+        if (!expanded && progress == 0f && emergeAnimator == null && !drawerHidden) {
+            visibility = INVISIBLE
+        }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -248,6 +345,32 @@ internal class FloatingPillView(
         invalidate()
     }
 
+    override fun draw(canvas: Canvas) {
+        if (emergeProgress == 1f) {
+            super.draw(canvas)
+            return
+        }
+        val t = emergeProgress
+        val travel = visualWidth + dpf(8f)
+        val rawTx = if (dockedOnRight) travel * (1f - t) else -travel * (1f - t)
+        val scale = 0.84f + 0.16f * t
+        val pivotX = if (dockedOnRight) width.toFloat() else 0f
+        val pivotY = height / 2f
+        val save = canvas.save()
+        canvas.translate(rawTx, 0f)
+        canvas.scale(scale, scale, pivotX, pivotY)
+        if (!isDragging && t > 1f) {
+            val overlap = abs(rawTx) + dpf(4f)
+            if (dockedOnRight) {
+                canvas.drawRect(width - dpf(2f), 0f, width + overlap, height.toFloat(), chrome)
+            } else {
+                canvas.drawRect(-overlap, 0f, dpf(2f), height.toFloat(), chrome)
+            }
+        }
+        super.draw(canvas)
+        canvas.restoreToCount(save)
+    }
+
     override fun onDraw(canvas: Canvas) {
         val left = pillLeft
         val right = left + visualWidth
@@ -268,6 +391,7 @@ internal class FloatingPillView(
     }
 
     override fun onDetachedFromWindow() {
+        cancelEmerge()
         resize.cancel()
         statusFade.cancel()
         super.onDetachedFromWindow()
@@ -300,6 +424,7 @@ internal class FloatingPillView(
         setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (drawerHidden) return@setOnTouchListener false
                     // Ignore the transparent margin of the moving pill.
                     getLocationOnScreen(origin)
                     val x = event.rawX - origin[0]
@@ -344,6 +469,8 @@ internal class FloatingPillView(
         }
     }
 
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+    private fun dp(value: Int): Int = dpf(value.toFloat()).toInt()
+
+    private fun dpf(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 }
