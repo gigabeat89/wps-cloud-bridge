@@ -1,24 +1,27 @@
 package th.gigabeat.wpscloudbridge.overlay
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.toColorInt
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Edge-docked Sync Status tab rendered directly via WindowManager flush against the left or right edge.
@@ -27,160 +30,255 @@ import kotlin.math.abs
  * on release (never floats mid-screen).
  */
 @SuppressLint("ViewConstructor")
-class FloatingPillView(
+internal class FloatingPillView(
     context: Context,
-    dark: Boolean,
     initialOnRight: Boolean,
     private val onTap: () -> Unit,
     private val onDragStart: () -> Unit,
     private val onDragBy: (dx: Int, dy: Int) -> Unit,
-    private val onDragEnd: () -> Unit
+    private val onDragEnd: () -> Unit,
+    private val compactOnly: Boolean
 ) : FrameLayout(context) {
 
-    // Slim high-contrast tucked edge tab (32dp x 56dp, glued flush to left or right edge)
-    private val edgeTab = LinearLayout(context)
-    private val edgeIcon = ImageView(context)
-    private val edgeDot = View(context)
-    private val edgeSpinner = ProgressBar(context)
+    private val compactWidth = dp(31)
+    private val compactHeight = dp(48)
+    private val iconSize = dp(21)
+    private val indicatorSize = dp(16)
+    private val inset = dp(12)
+    private val gap = dp(8)
+    private val labelWidth = dp(112)
+    // One open size for every status. Changing the text must never restart the slide.
+    private val expandedWidth = inset * 2 + iconSize + gap * 2 + labelWidth + indicatorSize
+    private val chrome = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+    private val marker = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val icon = ImageView(context).apply { setImageResource(R.drawable.ic_cloud_sync_badge) }
+    private val spinner = ProgressBar(context).apply {
+        indeterminateTintList = ColorStateList.valueOf("#60A5FA".toColorInt())
+        visibility = INVISIBLE
+    }
 
-    // Expanded edge-anchored pill (shown briefly on status transitions or while UPLOADING / CONFLICT)
-    private val expandedRow = LinearLayout(context)
-    private val dot = View(context)
-    private val spinner = ProgressBar(context)
-    private val label = TextView(context)
+    private fun statusLabel() = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(Color.WHITE)
+        maxLines = 1
+        gravity = Gravity.CENTER
+        ellipsize = TextUtils.TruncateAt.END
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
 
+    private var label = statusLabel()
+    private var previousLabel = statusLabel().apply { alpha = 0f }
+    private val labels = FrameLayout(context).apply {
+        addView(previousLabel, LayoutParams(labelWidth, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        addView(label, LayoutParams(labelWidth, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+    }
     private var dockedOnRight = initialOnRight
+    var onTouchHeld: (Boolean) -> Unit = {}
+    private var touchHeld = false
     private var isDragging = false
     private var tucked = true
     private var currentStatus = SyncStatus.SYNCED
+    private var visualWidth = compactWidth.toFloat()
+    private var expanded = false
+    private val windowWidth = if (compactOnly) compactWidth else expandedWidth
+    private val resize = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 340L
+        addUpdateListener { renderOpenFraction(it.animatedFraction) }
+    }
+    private val statusFade = ValueAnimator.ofFloat(0f, 1f).apply { duration = 160L }
 
     init {
-        elevation = dp(10).toFloat()
-
-        // --- Tucked edge tab (31dp x 48dp, corner radius 18dp to align cleanly with GlideKeyboard) ---
-        edgeTab.apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            minimumWidth = dp(31)
-            minimumHeight = dp(48)
-            edgeIcon.setImageResource(R.drawable.ic_cloud_sync_badge)
-            addView(edgeIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
-            addView(edgeDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply {
-                topMargin = dp(5)
-            })
-            edgeSpinner.indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#60A5FA"))
-            addView(edgeSpinner, LinearLayout.LayoutParams(dp(12), dp(12)).apply {
-                topMargin = dp(4)
-            })
-        }
-        addView(edgeTab, LayoutParams(dp(31), dp(48)))
-
-        // --- Expanded edge-anchored pill ---
-        expandedRow.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(46)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            addView(ImageView(context).apply { setImageResource(R.drawable.ic_cloud_sync_badge) }, dp(22), dp(22))
-            label.apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                maxLines = 1
-                maxWidth = dp(120)
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(dp(8), 0, 0, 0)
-            }
-            addView(label)
-            addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginStart = dp(8) })
-            spinner.indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#60A5FA"))
-            addView(spinner, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginStart = dp(8) })
-        }
-        addView(expandedRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-
+        if (!compactOnly) visibility = INVISIBLE
+        setWillNotDraw(false)
+        addView(icon, LayoutParams(iconSize, iconSize))
+        addView(spinner, LayoutParams(indicatorSize, indicatorSize))
+        addView(labels, LayoutParams(labelWidth, LayoutParams.WRAP_CONTENT))
         updateState(currentStatus, null, 0)
         attachDragAndTapListener()
     }
 
-    fun updateState(status: SyncStatus, activeFileName: String?, attentionCount: Int) {
-        currentStatus = status
-        val busy = status == SyncStatus.UPLOADING
-        val dotColor = brightStatusColor(status)
-
-        dot.visibility = if (busy) GONE else VISIBLE
-        spinner.visibility = if (busy) VISIBLE else GONE
-        edgeDot.visibility = if (busy) GONE else VISIBLE
-        edgeSpinner.visibility = if (busy) VISIBLE else GONE
-
-        dot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(dotColor)
-        }
-        edgeDot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(dotColor)
-        }
-
-        label.text = when {
+    fun updateState(status: SyncStatus, activeFileName: String?, attentionCount: Int, peek: Boolean = false) {
+        val text = when {
             status == SyncStatus.SYNCED && activeFileName != null -> activeFileName
             status == SyncStatus.CONFLICT -> context.getString(R.string.log_conflict)
             status == SyncStatus.PENDING_UPLOAD && attentionCount > 0 ->
                 "${context.getString(R.string.pill_pending)} ($attentionCount)"
             else -> context.getString(status.labelRes)
         }
+        if (peek) tucked = false
+        if (status == currentStatus && label.text == text) {
+            resizeIfNeeded()
+            return
+        }
+        currentStatus = status
         contentDescription = context.getString(R.string.open_sync_panel, context.getString(status.labelRes))
+        changeStatus(text, status)
+        resizeIfNeeded()
+    }
 
-        applyChrome()
-        applyTuckedState()
+    private fun changeStatus(text: String, status: SyncStatus) {
+        statusFade.cancel()
+        statusFade.removeAllUpdateListeners()
+        val color = brightStatusColor(status)
+        val uploading = !compactOnly && status == SyncStatus.UPLOADING
+        val animate = isLaidOut && ValueAnimator.areAnimatorsEnabled()
+        if (!animate) {
+            label.text = text
+            label.alpha = 1f
+            previousLabel.alpha = 0f
+            marker.color = color
+            spinner.alpha = if (uploading) 1f else 0f
+            spinner.visibility = if (uploading) VISIBLE else INVISIBLE
+            invalidate()
+            return
+        }
+
+        // If statuses arrive faster than the fade, keep the more visible label.
+        if (label.alpha >= previousLabel.alpha) {
+            val old = label
+            label = previousLabel
+            previousLabel = old
+        }
+        label.text = text
+        val fromAlpha = label.alpha
+        val fromColor = marker.color or Color.BLACK
+        val fromSpinner = spinner.alpha
+        if (uploading) spinner.visibility = VISIBLE
+        statusFade.addUpdateListener {
+            val t = it.animatedFraction
+            label.alpha = fromAlpha + (1f - fromAlpha) * t
+            previousLabel.alpha = 1f - label.alpha
+            marker.color = ColorUtils.blendARGB(fromColor, color, t)
+            spinner.alpha = fromSpinner + ((if (uploading) 1f else 0f) - fromSpinner) * t
+            if (!uploading && t == 1f) spinner.visibility = INVISIBLE
+            invalidate()
+        }
+        statusFade.start()
     }
 
     fun setDockedSide(onRight: Boolean) {
         dockedOnRight = onRight
-        applyChrome()
+        positionContents()
     }
 
     fun setDragging(dragging: Boolean) {
-        if (isDragging == dragging) return
         isDragging = dragging
-        applyChrome()
+        positionContents()
+    }
+
+    // Capture the active window on down, before the finger passes the drag threshold.
+    fun holdSlide(held: Boolean) {
+        touchHeld = held
+        if (held) {
+            resize.pause()
+        } else {
+            resize.resume()
+            resizeIfNeeded()
+        }
     }
 
     fun setTucked(value: Boolean) {
         tucked = value
-        applyTuckedState()
+        resizeIfNeeded()
     }
 
-    private fun applyChrome() {
-        val fill = Color.BLACK
-        if (isDragging) {
-            edgeTab.setPadding(dp(5), dp(7), dp(5), dp(7))
-            edgeTab.background = roundedBackground(dp(18).toFloat(), fill)
-            expandedRow.background = roundedBackground(dp(23).toFloat(), fill)
-        } else if (dockedOnRight) {
-            edgeTab.setPadding(dp(6), dp(7), dp(4), dp(7))
-            edgeTab.background = dockedBackground(dp(18).toFloat(), onRight = true, fill)
-            expandedRow.background = dockedBackground(dp(23).toFloat(), onRight = true, fill)
-        } else {
-            edgeTab.setPadding(dp(4), dp(7), dp(6), dp(7))
-            edgeTab.background = dockedBackground(dp(18).toFloat(), onRight = false, fill)
-            expandedRow.background = dockedBackground(dp(23).toFloat(), onRight = false, fill)
+    private fun resizeIfNeeded() {
+        if (compactOnly) return
+        val pinned = currentStatus == SyncStatus.CONFLICT || currentStatus == SyncStatus.UPLOADING
+        val next = !tucked || pinned
+        if (touchHeld || next == expanded) return
+        expanded = next
+        if (expanded) visibility = VISIBLE
+        when {
+            !isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled() -> {
+                resize.cancel()
+                renderOpenFraction(if (expanded) 1f else 0f)
+            }
+            // Reverse on the same timeline, including a peek during auto-hide.
+            resize.isStarted || !expanded -> resize.reverse()
+            else -> resize.start()
         }
     }
 
-    private fun applyTuckedState() {
-        val forceExpanded = currentStatus == SyncStatus.CONFLICT || currentStatus == SyncStatus.UPLOADING
-        val showTucked = tucked && !forceExpanded
-        edgeTab.visibility = if (showTucked) VISIBLE else GONE
-        expandedRow.visibility = if (showTucked) GONE else VISIBLE
-        alpha = 1f
+    private fun renderOpenFraction(progress: Float) {
+        visualWidth = compactWidth + (expandedWidth - compactWidth) * progress
+        positionContents()
+        if (!expanded && progress == 0f) visibility = INVISIBLE
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        setMeasuredDimension(
+            resolveSize(windowWidth, widthMeasureSpec),
+            resolveSize(maxOf(compactHeight, labels.measuredHeight + dp(8)), heightMeasureSpec)
+        )
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        positionContents()
+    }
+
+    private val pillLeft get() = if (dockedOnRight) width - visualWidth else 0f
+    private val openFraction get() = (visualWidth - compactWidth) / (expandedWidth - compactWidth)
+
+    private fun positionContents() {
+        val open = openFraction
+        val remaining = 1f - open
+        val lift = remaining * remaining * remaining
+        val center = height / 2f
+        val start = pillLeft
+        val iconOffset = (compactWidth - iconSize) / 2f
+        val markerOffset = (compactWidth - indicatorSize) / 2f
+        icon.x = start + inset + (iconOffset - inset) * lift
+        icon.y = center - iconSize / 2f - dp(6) * lift
+        spinner.x = start + visualWidth - indicatorSize - inset + (inset - markerOffset) * lift
+        spinner.y = center - indicatorSize / 2f + dp(13) * lift
+
+        // Reveal the whole line as space opens between the icons. The text follows
+        // the same progress in both directions, without clipping through letters.
+        val available = (spinner.x - icon.x - iconSize - 2 * gap).coerceAtLeast(0f)
+        val scale = (available / labelWidth).coerceAtMost(1f)
+        labels.x = (icon.x + iconSize + spinner.x - labelWidth) / 2f
+        labels.y = center - labels.measuredHeight / 2f
+        labels.scaleX = scale
+        labels.scaleY = scale
+        labels.alpha = ((scale - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val left = pillLeft
+        val right = left + visualWidth
+        val radius = dp(18) + dp(6) * openFraction
+        canvas.drawRoundRect(left, 0f, right, height.toFloat(), radius, radius, chrome)
+        if (!isDragging) {
+            val mid = (left + right) / 2f
+            if (dockedOnRight) canvas.drawRect(mid, 0f, right, height.toFloat(), chrome)
+            else canvas.drawRect(left, 0f, mid, height.toFloat(), chrome)
+        }
+        if (spinner.alpha < 1f) {
+            marker.alpha = (255 * (1f - spinner.alpha)).roundToInt()
+            canvas.drawCircle(
+                spinner.x + indicatorSize / 2f, spinner.y + indicatorSize / 2f,
+                dp(4) + dp(1) * openFraction, marker
+            )
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        resize.cancel()
+        statusFade.cancel()
+        super.onDetachedFromWindow()
     }
 
     private fun brightStatusColor(status: SyncStatus): Int = when (status) {
-        SyncStatus.SYNCED -> Color.parseColor("#22C55E")
-        SyncStatus.UPLOADING -> Color.parseColor("#60A5FA")
-        SyncStatus.PENDING_UPLOAD -> Color.parseColor("#FBBF24")
-        SyncStatus.CONFLICT -> Color.parseColor("#FB923C")
-        SyncStatus.ERROR -> Color.parseColor("#F87171")
+        SyncStatus.SYNCED -> "#22C55E".toColorInt()
+        SyncStatus.UPLOADING -> "#60A5FA".toColorInt()
+        SyncStatus.PENDING_UPLOAD -> "#FBBF24".toColorInt()
+        SyncStatus.CONFLICT -> "#FB923C".toColorInt()
+        SyncStatus.ERROR -> "#F87171".toColorInt()
     }
 
     override fun performClick(): Boolean {
@@ -195,11 +293,19 @@ class FloatingPillView(
         var lastX = 0f
         var lastY = 0f
         var dragging = false
+        var tracking = false
+        val origin = IntArray(2)
         val slop = dp(6)
 
         setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // Ignore the transparent margin of the moving pill.
+                    getLocationOnScreen(origin)
+                    val x = event.rawX - origin[0]
+                    tracking = x >= pillLeft && x <= pillLeft + visualWidth
+                    if (!tracking) return@setOnTouchListener false
+                    onTouchHeld(true)
                     downX = event.rawX
                     downY = event.rawY
                     lastX = event.rawX
@@ -208,6 +314,7 @@ class FloatingPillView(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (!tracking) return@setOnTouchListener false
                     val dx = (event.rawX - lastX).toInt()
                     val dy = (event.rawY - lastY).toInt()
                     if (!dragging && (abs(event.rawX - downX) > slop || abs(event.rawY - downY) > slop)) {
@@ -222,33 +329,20 @@ class FloatingPillView(
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!tracking) return@setOnTouchListener false
+                    tracking = false
                     if (dragging) {
                         onDragEnd()
                     } else if (event.actionMasked == MotionEvent.ACTION_UP) {
                         performClick()
                     }
+                    onTouchHeld(false)
                     true
                 }
                 else -> false
             }
         }
     }
-
-    private fun dockedBackground(radius: Float, onRight: Boolean, fillColor: Int): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(fillColor)
-            cornerRadii = if (onRight) {
-                floatArrayOf(radius, radius, 0f, 0f, 0f, 0f, radius, radius)
-            } else {
-                floatArrayOf(0f, 0f, radius, radius, radius, radius, 0f, 0f)
-            }
-        }
-
-    private fun roundedBackground(radius: Float, fillColor: Int): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(fillColor)
-            cornerRadius = radius
-        }
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()

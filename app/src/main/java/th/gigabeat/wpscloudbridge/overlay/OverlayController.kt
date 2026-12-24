@@ -3,6 +3,7 @@ package th.gigabeat.wpscloudbridge.overlay
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -41,7 +42,7 @@ class OverlayController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private var pillView: FloatingPillView? = null
+    private var pillView: FloatingPillWindow? = null
     private var pillParams: WindowManager.LayoutParams? = null
     private var drawerView: SlideOverDrawerView? = null
 
@@ -116,14 +117,14 @@ class OverlayController(
         ).apply {
             // Use absolute Gravity.RIGHT / Gravity.LEFT so HarmonyOS WindowManager always anchors flush to the edge.
             title = PILL_WINDOW_TITLE
+            if (Build.VERSION.SDK_INT >= 34) setCanPlayMoveAnimation(false)
             gravity = Gravity.TOP or (if (onRight) Gravity.RIGHT else Gravity.LEFT)
             x = 0
             y = (screenH * yFraction / 100f).toInt().coerceIn(minTop, maxTop)
         }
 
-        val view = FloatingPillView(
+        val view = FloatingPillWindow(
             context = context.localized(),
-            dark = dark,
             initialOnRight = onRight,
             onTap = {
                 mainHandler.removeCallbacks(minimizeRunnable)
@@ -131,25 +132,25 @@ class OverlayController(
             },
             onDragStart = {
                 mainHandler.removeCallbacks(minimizeRunnable)
-                val p = pillParams ?: return@FloatingPillView
-                val v = pillView ?: return@FloatingPillView
+                val p = pillParams ?: return@FloatingPillWindow
+                val v = pillView ?: return@FloatingPillWindow
                 val dm = context.resources.displayMetrics
                 val startX = if (dockedOnRight) (dm.widthPixels - v.width).coerceAtLeast(0) else 0
                 p.gravity = Gravity.TOP or Gravity.LEFT
                 p.x = startX
                 v.setDragging(true)
-                runCatching { windowManager.updateViewLayout(v, p) }
+                runCatching { v.move(windowManager, p) }
             },
             onDragBy = { dx, dy ->
-                val p = pillParams ?: return@FloatingPillView
-                val v = pillView ?: return@FloatingPillView
+                val p = pillParams ?: return@FloatingPillWindow
+                val v = pillView ?: return@FloatingPillWindow
                 val dm = context.resources.displayMetrics
                 val topBound = (40 * dm.density).toInt()
                 val bottomBound = (dm.heightPixels - v.height - (24 * dm.density).toInt()).coerceAtLeast(topBound)
                 val maxX = (dm.widthPixels - v.width).coerceAtLeast(0)
                 p.x = (p.x + dx).coerceIn(0, maxX)
                 p.y = (p.y + dy).coerceIn(topBound, bottomBound)
-                runCatching { windowManager.updateViewLayout(v, p) }
+                runCatching { v.move(windowManager, p) }
             },
             onDragEnd = {
                 snapToNearestEdgeAndSave()
@@ -158,7 +159,7 @@ class OverlayController(
         )
 
         try {
-            windowManager.addView(view, params)
+            view.attach(windowManager, params)
             pillView = view
             pillParams = params
             isShowing = true
@@ -180,9 +181,7 @@ class OverlayController(
             attachJob = null
             mainHandler.removeCallbacks(minimizeRunnable)
             closeDrawerInternal()
-            pillView?.let { v ->
-                runCatching { windowManager.removeView(v) }
-            }
+            pillView?.detach(windowManager)
             pillView = null
             pillParams = null
             isShowing = false
@@ -335,12 +334,10 @@ class OverlayController(
         }
         val previous = lastStatus
         lastStatus = status
-        pill.updateState(status, active?.fileName, conflictCount + pendingCount + errorCount)
-        if (previous != null && previous != status) {
-            // Briefly peek at the edge on status transition (e.g., UPLOADING -> SYNCED), then tuck away
-            pill.setTucked(false)
-            scheduleMinimize()
-        }
+        // Apply the new label and peek together, avoiding a resize to the previous label first.
+        val peek = previous != null && previous != status
+        pill.updateState(status, active?.fileName, conflictCount + pendingCount + errorCount, peek)
+        if (peek) scheduleMinimize()
     }
 
     private fun snapToNearestEdgeAndSave() {
@@ -356,7 +353,7 @@ class OverlayController(
         p.y = p.y.coerceIn(topBound, bottomBound)
         v.setDockedSide(dockedOnRight)
         v.setDragging(false)
-        runCatching { windowManager.updateViewLayout(v, p) }
+        runCatching { v.move(windowManager, p) }
 
         val yFraction = ((p.y.toFloat() / dm.heightPixels.coerceAtLeast(1)) * 100f).toInt().coerceIn(10, 90)
         scope.launch(Dispatchers.IO) {
