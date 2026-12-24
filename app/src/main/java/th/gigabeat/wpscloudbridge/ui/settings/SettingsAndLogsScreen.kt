@@ -60,6 +60,7 @@ fun SettingsAndLogsScreen(
     onClearCacheNow: () -> Unit,
     onClearAllOfflineFiles: () -> Unit,
     onRetryUpload: (TrackedFileEntity) -> Unit,
+    onResolveConflict: (TrackedFileEntity) -> Unit = {},
     onSaveCustomOAuthClientIds: (String, String) -> Unit,
     onResetCustomOAuthClientIds: () -> Unit,
     onCopyText: (String, String) -> Unit
@@ -256,18 +257,28 @@ fun SettingsAndLogsScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(file.fileName, style = t.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         val status = when (file.syncStatus) {
-                                            SyncStatus.CONFLICT -> stringResource(R.string.resolve_hint)
+                                            SyncStatus.CONFLICT -> file.lastError?.takeIf { it.isNotBlank() }
+                                                ?: stringResource(R.string.resolve_hint)
                                             SyncStatus.ERROR -> file.lastError ?: stringResource(R.string.sync_failed)
                                             SyncStatus.UPLOADING -> stringResource(R.string.uploading)
-                                            else -> stringResource(R.string.waiting_upload)
+                                            else -> file.lastError?.takeIf { it.isNotBlank() }
+                                                ?: stringResource(R.string.waiting_upload)
                                         }
                                         Text(
                                             "${file.provider.displayName} · ${FileUtils.formatBytes(file.fileSizeBytes)} · $status",
                                             style = t.bodySmall,
-                                            color = if (file.syncStatus == SyncStatus.CONFLICT) warningColor else c.onSurfaceVariant
+                                            color = if (file.syncStatus == SyncStatus.CONFLICT) warningColor else c.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    TextButton({ onRetryUpload(file) }) { Text(stringResource(R.string.retry)) }
+                                    if (file.syncStatus == SyncStatus.CONFLICT) {
+                                        TextButton({ onResolveConflict(file) }) {
+                                            Text(stringResource(R.string.choose_version), color = warningColor)
+                                        }
+                                    } else {
+                                        TextButton({ onRetryUpload(file) }) { Text(stringResource(R.string.retry)) }
+                                    }
                                 }
                             }
                         }

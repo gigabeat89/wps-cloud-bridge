@@ -822,8 +822,14 @@ class SyncCoordinator(
                         UploadOutcome.Uploaded
                     }
                     is UploadResult.Conflict -> {
-                        trackedFileDao.updateStatus(localKey, SyncStatus.CONFLICT, context.appString(R.string.other_device))
-                        logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.CONFLICT, context.appString(R.string.remote_conflict), false)
+                        val reason = context.appString(
+                            if (result.isLocked) R.string.remote_locked else R.string.other_device
+                        )
+                        val logMsg = context.appString(
+                            if (result.isLocked) R.string.remote_locked_log else R.string.remote_conflict
+                        )
+                        trackedFileDao.updateStatus(localKey, SyncStatus.CONFLICT, reason)
+                        logAction(tracked.accountId, tracked.remoteFileId, tracked.fileName, SyncAction.CONFLICT, logMsg, false)
                         UploadOutcome.ConflictDetected
                     }
                     is UploadResult.RetryableError -> {

@@ -622,7 +622,6 @@ internal fun BrowserHeader(
     change: (String) -> Unit, submit: () -> Unit, refresh: () -> Unit,
     view: (FileViewMode) -> Unit, folder: () -> Unit, create: (NewDocumentType) -> Unit,
     togglePinCurrent: () -> Unit,
-    clearSyncedOffline: () -> Unit = {},
     searchFocusRequester: FocusRequester,
     onSearchFocusChanged: (Boolean) -> Unit
 ) {
@@ -717,37 +716,6 @@ internal fun BrowserHeader(
                     }
                 }
                 if (!narrow && (state.accounts.isNotEmpty() || offlineFolder)) ViewSwitcher(state.viewMode, view)
-                if (offlineFolder && state.offlineFiles.isNotEmpty()) {
-                    if (narrow) {
-                        IconButton(clearSyncedOffline) {
-                            Icon(
-                                Icons.Outlined.DeleteSweep,
-                                stringResource(R.string.clear_synced_offline),
-                                tint = c.error
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = clearSyncedOffline,
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            border = BorderStroke(1.dp, c.outline.copy(alpha = 0.45f))
-                        ) {
-                            Icon(
-                                Icons.Outlined.DeleteSweep,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = c.error
-                            )
-                            Text(
-                                stringResource(R.string.clear_synced_offline),
-                                Modifier.padding(start = 6.dp),
-                                color = c.error,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
                 if (state.canWriteInCurrentFolder) {
                     var open by remember { mutableStateOf(false) }
                     Box {

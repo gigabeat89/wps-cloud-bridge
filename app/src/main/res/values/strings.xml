@@ -38,8 +38,8 @@
     <string name="sync_now">Sync now</string>
     <string name="remote_changed">Another device changed this file in the cloud.</string>
     <string name="keep_both">Keep both versions (recommended)</string>
-    <string name="overwrite_remote">Replace the cloud version with this copy</string>
-    <string name="discard_local">Discard local changes and download the cloud version</string>
+    <string name="overwrite_remote">Use MatePad version (upload to cloud)</string>
+    <string name="discard_local">Use cloud version (replace local)</string>
     <string name="no_active_file">No active cloud file in this session.</string>
     <string name="link_local">Link a local file to the cloud</string>
     <string name="hide_local">Hide local files</string>
@@ -597,6 +597,9 @@
     <string name="transfer_remaining">Some files remain in the source folder.</string>
     <string name="transfer_changed">The source changed during transfer.</string>
     <string name="transfer_other">Check the source, permissions and free space.</string>
+    <string name="transfer_locked">File is currently open or locked on another device.</string>
+    <string name="transfer_permission_denied">Permission denied.</string>
+    <string name="transfer_already_exists">An item with the same name already exists.</string>
     <string name="transfer_retry_copy">Retry copy</string>
     <string name="search_device">Search entire device</string>
     <string name="search_results_in">Results across this device</string>
@@ -621,4 +624,7 @@
     <string name="preview_open_folder">Open folder</string>
     <string name="preview_folder_hint">Press Enter or click below to open this folder.</string>
     <string name="preview_info_only_hint">Inline preview is unavailable for this file type.</string>
+    <string name="remote_locked">File is currently open or locked on another device.</string>
+    <string name="remote_locked_log">Conflict: file is locked or open on another device.</string>
+    <string name="remote_locked_overwrite_hint">This file is still open on another device. Close it there first, or choose Keep both versions.</string>
 </resources>

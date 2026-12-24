@@ -8,7 +8,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -176,6 +178,21 @@ internal fun ConflictResolutionDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (!tracked.lastError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = warningColor.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, warningColor.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = tracked.lastError,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = warningColor,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -216,6 +233,8 @@ internal fun ConflictResolutionDialog(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = Color.White)
                     ) {
+                        Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.keep_both))
                     }
                     OutlinedButton(
@@ -224,6 +243,8 @@ internal fun ConflictResolutionDialog(
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, warningColor)
                     ) {
+                        Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(18.dp), tint = warningColor)
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.overwrite_remote), color = warningColor)
                     }
                     OutlinedButton(
@@ -231,8 +252,8 @@ internal fun ConflictResolutionDialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(Icons.Rounded.CloudDownload, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.discard_local))
                     }
                 }

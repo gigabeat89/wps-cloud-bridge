@@ -34,6 +34,7 @@ private class StubConflictProvider : CloudProvider {
     override val type = CloudProviderType.ONEDRIVE
     var uploadedNewName: String? = null
     var lastForceOverwrite: Boolean? = null
+    var nextUploadResult: UploadResult? = null
 
     override suspend fun getAccountProfile(accountId: String) = CloudAccountProfile("a", "e@x", "U")
     override suspend fun listChildren(accountId: String, folderId: String?) = emptyList<CloudItem>()
@@ -47,7 +48,7 @@ private class StubConflictProvider : CloudProvider {
     }
     override suspend fun uploadUpdate(accountId: String, item: TrackedFileEntity, sourceFile: File, forceOverwrite: Boolean): UploadResult {
         lastForceOverwrite = forceOverwrite
-        return UploadResult.Success(getMetadata(accountId, item.remoteFileId).copy(eTag = "etag-new"))
+        return nextUploadResult ?: UploadResult.Success(getMetadata(accountId, item.remoteFileId).copy(eTag = "etag-new"))
     }
     override suspend fun uploadNewFile(
         accountId: String,
@@ -139,5 +140,39 @@ class ConflictResolverTest {
         val download = resolver.resolve(entity, ConflictResolutionChoice.DOWNLOAD_REMOTE)
         assertTrue(download is ConflictResolver.ResolutionOutcome.DownloadedRemote)
         assertEquals("REMOTE_CONTENT", local.readText())
+    }
+
+    @Test
+    fun overwriteCloud_whenLocked_returnsStillConflictingWithLockedMessage() = runTest {
+        val dao = FakeTrackedFileDao()
+        val logDao = FakeSyncLogDao()
+        val cache = CacheManager(dao, tempFolder.newFolder("cache3"))
+        val provider = StubConflictProvider()
+        val resolver = ConflictResolver(dao, logDao, cache, SyncMessages { id, _ ->
+            if (id == th.gigabeat.wpscloudbridge.R.string.remote_locked_overwrite_hint) "LOCKED_HINT" else "OTHER"
+        }) { provider }
+
+        val local = cache.localFileFor("acc1", "orig3", "locked.docx")
+        local.parentFile?.mkdirs()
+        local.writeText("LOCAL")
+        val entity = TrackedFileEntity(
+            localKey = "acc1_orig3",
+            accountId = "acc1",
+            provider = CloudProviderType.ONEDRIVE,
+            remoteFileId = "orig3",
+            fileName = "locked.docx",
+            mimeType = FileUtils.mimeTypeForFileName("locked.docx"),
+            localPath = local.absolutePath,
+            syncStatus = SyncStatus.CONFLICT
+        )
+        dao.upsert(entity)
+        provider.nextUploadResult = UploadResult.Conflict(
+            remoteItem = provider.getMetadata("acc1", "orig3"),
+            isLocked = true
+        )
+
+        val outcome = resolver.resolve(entity, ConflictResolutionChoice.OVERWRITE_CLOUD)
+        assertTrue(outcome is ConflictResolver.ResolutionOutcome.StillConflicting)
+        assertEquals("LOCKED_HINT", (outcome as ConflictResolver.ResolutionOutcome.StillConflicting).message)
     }
 }

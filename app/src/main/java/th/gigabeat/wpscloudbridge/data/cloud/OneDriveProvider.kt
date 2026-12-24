@@ -252,7 +252,7 @@ class OneDriveProvider(
             return@withContext try {
                 httpClient.newCall(requestBuilder.build()).execute().use { response ->
                     when {
-                        response.code == 412 -> {
+                        response.code == 412 || response.code == 409 || response.code == 423 -> {
                             val remote = runCatching {
                                 executeJsonGet<GraphDriveItemDto>(
                                     itemUrl,
@@ -261,7 +261,7 @@ class OneDriveProvider(
                             }.getOrElse {
                                 item.toFallbackCloudItem()
                             }
-                            UploadResult.Conflict(remote)
+                            UploadResult.Conflict(remote, isLocked = response.code == 423)
                         }
                         response.code == 429 || response.code in 500..599 -> {
                             val err = response.body?.string().orEmpty()
@@ -276,7 +276,10 @@ class OneDriveProvider(
                         }
                         else -> {
                             val err = response.body?.string().orEmpty()
-                            throw IOException("OneDrive upload failed (HTTP ${response.code}): $err")
+                            throw OneDriveApiException(
+                                response.code,
+                                "OneDrive upload failed (HTTP ${response.code}): $err"
+                            )
                         }
                     }
                 }
@@ -301,7 +304,14 @@ class OneDriveProvider(
         }
 
         val sessionUrl = "$itemUrl/createUploadSession"
-        uploadViaSession(sessionUrl, token, sourceFile, forcedRemoteDriveId = ref.driveId)
+        uploadViaSession(
+            sessionUrl,
+            token,
+            sourceFile,
+            forcedRemoteDriveId = ref.driveId,
+            conflictMetadataUrl = itemUrl,
+            fallbackConflictItem = item.toFallbackCloudItem()
+        )
     }
 
     override suspend fun uploadNewFile(
@@ -670,8 +680,24 @@ class OneDriveProvider(
         token: String,
         sourceFile: File,
         onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit = { _, _ -> },
-        forcedRemoteDriveId: String? = null
+        forcedRemoteDriveId: String? = null,
+        conflictMetadataUrl: String? = null,
+        fallbackConflictItem: CloudItem? = null
     ): UploadResult {
+        fun resolveConflictResult(isLocked: Boolean): UploadResult.Conflict {
+            val remote = if (conflictMetadataUrl != null) {
+                runCatching {
+                    executeJsonGet<GraphDriveItemDto>(conflictMetadataUrl, token)
+                        .toCloudItem(forcedRemoteDriveId = forcedRemoteDriveId)
+                }.getOrElse {
+                    fallbackConflictItem ?: CloudItem("", sourceFile.name, DEFAULT_MIME_TYPE, false, sourceFile.length())
+                }
+            } else {
+                fallbackConflictItem ?: CloudItem("", sourceFile.name, DEFAULT_MIME_TYPE, false, sourceFile.length())
+            }
+            return UploadResult.Conflict(remote, isLocked = isLocked)
+        }
+
         val uploadUrl = try {
             val sessionBody = requestJson.encodeToString(GraphCreateUploadSessionRequest())
             val sessionRequest = Request.Builder()
@@ -682,17 +708,27 @@ class OneDriveProvider(
 
             httpClient.newCall(sessionRequest).execute().use { response ->
                 val bodyText = response.body?.string().orEmpty()
-                if (response.code == 429 || response.code in 500..599) {
-                    return UploadResult.RetryableError(
-                        IOException("OneDrive createUploadSession failed (HTTP ${response.code}): $bodyText")
-                    )
+                when {
+                    response.code == 412 || response.code == 409 || response.code == 423 -> {
+                        return resolveConflictResult(isLocked = response.code == 423)
+                    }
+                    response.code == 429 || response.code in 500..599 -> {
+                        return UploadResult.RetryableError(
+                            IOException("OneDrive createUploadSession failed (HTTP ${response.code}): $bodyText")
+                        )
+                    }
+                    !response.isSuccessful -> {
+                        throw OneDriveApiException(
+                            response.code,
+                            "OneDrive createUploadSession failed (HTTP ${response.code}): $bodyText"
+                        )
+                    }
+                    else -> {
+                        val dto = json.decodeFromString<GraphUploadSessionResponseDto>(bodyText)
+                        dto.uploadUrl.takeIf { it.isNotBlank() }
+                            ?: throw IOException("OneDrive createUploadSession response missing uploadUrl")
+                    }
                 }
-                if (!response.isSuccessful) {
-                    throw IOException("OneDrive createUploadSession failed (HTTP ${response.code}): $bodyText")
-                }
-                val dto = json.decodeFromString<GraphUploadSessionResponseDto>(bodyText)
-                dto.uploadUrl.takeIf { it.isNotBlank() }
-                    ?: throw IOException("OneDrive createUploadSession response missing uploadUrl")
             }
         } catch (e: IOException) {
             return UploadResult.RetryableError(e)
@@ -726,13 +762,19 @@ class OneDriveProvider(
                             response.code == 200 || response.code == 201 -> {
                                 finalItem = json.decodeFromString<GraphDriveItemDto>(bodyText)
                             }
+                            response.code == 412 || response.code == 409 || response.code == 423 -> {
+                                return resolveConflictResult(isLocked = response.code == 423)
+                            }
                             response.code == 429 || response.code in 500..599 -> {
                                 return UploadResult.RetryableError(
                                     IOException("OneDrive chunk upload failed (HTTP ${response.code}): $bodyText")
                                 )
                             }
                             else -> {
-                                throw IOException("OneDrive chunk upload failed (HTTP ${response.code}): $bodyText")
+                                throw OneDriveApiException(
+                                    response.code,
+                                    "OneDrive chunk upload failed (HTTP ${response.code}): $bodyText"
+                                )
                             }
                         }
                     }
@@ -938,3 +980,5 @@ class OneDriveProvider(
             "$REMOTE_ITEM_PREFIX$driveId$REMOTE_ITEM_SEP$itemId"
     }
 }
+
+class OneDriveApiException(val code: Int, message: String) : Exception(message)

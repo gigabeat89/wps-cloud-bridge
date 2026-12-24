@@ -93,7 +93,10 @@ class ConflictResolver(
             )
             trackedFileDao.upsert(newEntity)
 
-            // Mark original conflicted entry as resolved (download remote later if opened)
+            // Mark original conflicted entry as resolved and remove stale local copy so reopening fetches latest cloud version
+            if (localFile.absolutePath != newLocalFile.absolutePath && localFile.exists()) {
+                localFile.delete()
+            }
             trackedFileDao.updateStatus(entity.localKey, SyncStatus.SYNCED, null)
             syncLogDao.insert(
                 SyncLogEntity(
@@ -148,7 +151,11 @@ class ConflictResolver(
                 )
                 ResolutionOutcome.OverwrittenCloud(updated)
             }
-            is UploadResult.Conflict -> ResolutionOutcome.StillConflicting(messages.get(R.string.remote_still_changing))
+            is UploadResult.Conflict -> ResolutionOutcome.StillConflicting(
+                messages.get(
+                    if (result.isLocked) R.string.remote_locked_overwrite_hint else R.string.remote_still_changing
+                )
+            )
             is UploadResult.RetryableError -> ResolutionOutcome.Failed(result.message, result.cause)
         }
     }

@@ -91,7 +91,6 @@ fun CloudBrowserScreen(
     onToggleShortcutsExpanded: () -> Unit,
     onTogglePinnedFoldersExpanded: () -> Unit,
     onTogglePinTracked: (TrackedFileEntity) -> Unit,
-    onClearSyncedOffline: () -> Unit = {},
     onClearFileCache: (TrackedFileEntity) -> Unit = {},
     onConfirmForceClearFileCache: () -> Unit = {},
     onDismissClearFileCachePrompt: () -> Unit = {},
@@ -114,7 +113,6 @@ fun CloudBrowserScreen(
     onOpenSettings: () -> Unit
 ) {
     var showAddAccountDialog by rememberSaveable { mutableStateOf(false) }
-    var showClearSyncedOfflineDialog by rememberSaveable { mutableStateOf(false) }
     var showShortcutsDialog by rememberSaveable { mutableStateOf(false) }
     var newType by rememberSaveable { mutableStateOf<NewDocumentType?>(null) }
     var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
@@ -151,7 +149,6 @@ fun CloudBrowserScreen(
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES
     val close = { if (drawer.isOpen) scope.launch { drawer.close() }; Unit }
     val anyDialogOpen = showAddAccountDialog ||
-        showClearSyncedOfflineDialog ||
         showShortcutsDialog ||
         newType != null ||
         showCreateFolderDialog ||
@@ -672,13 +669,6 @@ fun CloudBrowserScreen(
                                 folder = { showCreateFolderDialog = true },
                                 create = { newType = it },
                                 togglePinCurrent = onTogglePinCurrentFolder,
-                                clearSyncedOffline = {
-                                    if (state.syncedOfflineFiles.isNotEmpty()) {
-                                        showClearSyncedOfflineDialog = true
-                                    } else {
-                                        onClearSyncedOffline()
-                                    }
-                                },
                                 searchFocusRequester = searchFocusRequester,
                                 onSearchFocusChanged = { isSearchFocused = it }
                             )
@@ -843,57 +833,6 @@ fun CloudBrowserScreen(
             onSelectProvider = { provider ->
                 showAddAccountDialog = false
                 onAddAccount(provider)
-            }
-        )
-    }
-
-    if (showClearSyncedOfflineDialog) {
-        val syncedCount = state.syncedOfflineFiles.size
-        val syncedSize = FileUtils.formatBytes(state.syncedOfflineBytes)
-        val unsyncedCount = state.unsyncedOfflineCount
-        AlertDialog(
-            onDismissRequest = { showClearSyncedOfflineDialog = false },
-            icon = {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteSweep,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error
-                )
-            },
-            title = { Text(stringResource(R.string.clear_synced_offline_title)) },
-            text = {
-                Text(
-                    if (unsyncedCount > 0) {
-                        stringResource(
-                            R.string.clear_synced_offline_message_with_kept,
-                            syncedCount,
-                            syncedSize,
-                            unsyncedCount
-                        )
-                    } else {
-                        stringResource(
-                            R.string.clear_synced_offline_message,
-                            syncedCount,
-                            syncedSize
-                        )
-                    }
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showClearSyncedOfflineDialog = false
-                        onClearSyncedOffline()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text(stringResource(R.string.clear_offline_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearSyncedOfflineDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
             }
         )
     }

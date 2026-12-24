@@ -149,7 +149,7 @@ enum class ConflictResolutionChoice {
 
 sealed class UploadResult {
     data class Success(val updatedItem: CloudItem) : UploadResult()
-    data class Conflict(val remoteItem: CloudItem) : UploadResult()
+    data class Conflict(val remoteItem: CloudItem, val isLocked: Boolean = false) : UploadResult()
     data class RetryableError(val cause: Throwable, val message: String = cause.message ?: "Upload failed") : UploadResult()
 }
 

@@ -1153,15 +1153,39 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             val detail = container.appString(R.string.transfer_done_with_issues, base, summary.skipped, summary.failed)
             if (summary.failed == 0) return detail
             val error = summary.firstError.orEmpty()
+            val errorLower = error.lowercase(java.util.Locale.ROOT)
             val reason = when {
-                error.startsWith("File not found") || error.startsWith("Item not found") -> R.string.transfer_missing_file
+                error.startsWith("File not found") || error.startsWith("Item not found") ||
+                    errorLower.contains("http 404") || errorLower.contains("itemnotfound") -> R.string.transfer_missing_file
+                errorLower.contains("http 423") || errorLower.contains("resourcelocked") ||
+                    errorLower.contains("is locked") -> R.string.transfer_locked
+                errorLower.contains("http 403") || errorLower.contains("accessdenied") -> R.string.transfer_permission_denied
+                errorLower.contains("http 409") || errorLower.contains("namealreadyexists") -> R.string.transfer_already_exists
                 error.startsWith("Folder not empty") -> R.string.transfer_remaining
                 error.startsWith("Source changed") -> R.string.transfer_changed
                 else -> R.string.transfer_other
             }
-            val name = error.substringAfter(": ", "").takeIf { reason != R.string.transfer_other && it.isNotBlank() }
-            listOfNotNull(detail, name, container.appString(reason)).joinToString(" · ")
+            val extractedDetail = if (reason == R.string.transfer_other) {
+                extractReadableTransferError(error)
+            } else null
+            val name = error.substringAfter(": ", "").takeIf {
+                reason != R.string.transfer_other && !error.contains("HTTP ") && it.isNotBlank()
+            }
+            listOfNotNull(detail, name, extractedDetail ?: container.appString(reason)).joinToString(" · ")
         } else base
+    }
+
+    private fun extractReadableTransferError(raw: String): String? {
+        if (raw.isBlank()) return null
+        val jsonMessage = Regex("\"message\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.getOrNull(1)
+        val httpCode = Regex("HTTP\\s+(\\d{3})").find(raw)?.groupValues?.getOrNull(1)
+        return when {
+            !jsonMessage.isNullOrBlank() && !httpCode.isNullOrBlank() -> "$jsonMessage (HTTP $httpCode)"
+            !jsonMessage.isNullOrBlank() -> jsonMessage
+            !httpCode.isNullOrBlank() -> "HTTP $httpCode"
+            raw.length <= 120 -> raw
+            else -> raw.take(120) + "…"
+        }
     }
 
     fun onItemClick(item: CloudItem) {
@@ -1822,6 +1846,15 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     fun openConflictPrompt(tracked: TrackedFileEntity) {
         _modalStates.value = _modalStates.value.copy(conflictPrompt = ConflictPrompt(tracked))
+        viewModelScope.launch {
+            val remote = runCatching {
+                container.providerFor(tracked.provider).getMetadata(tracked.accountId, tracked.remoteFileId)
+            }.getOrNull()
+            val current = _modalStates.value.conflictPrompt
+            if (remote != null && current != null && current.trackedFile.localKey == tracked.localKey) {
+                _modalStates.value = _modalStates.value.copy(conflictPrompt = current.copy(remoteItem = remote))
+            }
+        }
     }
 
     fun dismissConflictPrompt() {
@@ -2153,9 +2186,16 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             _workingMessage.value = container.appString(R.string.resolving)
             try {
                 val outcome = container.syncCoordinator.resolveConflict(prompt.trackedFile.localKey, choice)
-                _events.emit(BrowserEvent.Toast(container.appString(R.string.conflict_resolved)))
-                if (outcome is th.gigabeat.wpscloudbridge.sync.ConflictResolver.ResolutionOutcome.Failed) {
-                    _events.emit(BrowserEvent.Toast(outcome.message))
+                when (outcome) {
+                    is th.gigabeat.wpscloudbridge.sync.ConflictResolver.ResolutionOutcome.Failed -> {
+                        _events.emit(BrowserEvent.Toast(outcome.message))
+                    }
+                    is th.gigabeat.wpscloudbridge.sync.ConflictResolver.ResolutionOutcome.StillConflicting -> {
+                        _events.emit(BrowserEvent.Toast(outcome.message))
+                    }
+                    else -> {
+                        _events.emit(BrowserEvent.Toast(container.appString(R.string.conflict_resolved)))
+                    }
                 }
                 refresh()
             } finally {

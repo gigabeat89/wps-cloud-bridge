@@ -38,8 +38,8 @@
     <string name="sync_now">ซิงก์ตอนนี้</string>
     <string name="remote_changed">ไฟล์บนคลาวด์มีการแก้ไขจากเครื่องอื่น</string>
     <string name="keep_both">เก็บทั้งสองเวอร์ชัน (แนะนำ)</string>
-    <string name="overwrite_remote">ใช้ไฟล์ในเครื่องเขียนทับคลาวด์</string>
-    <string name="discard_local">ทิ้งการแก้ไขในเครื่องแล้วโหลดจากคลาวด์</string>
+    <string name="overwrite_remote">ใช้เวอร์ชันในเครื่อง (อัปโหลดทับบนคลาวด์)</string>
+    <string name="discard_local">ใช้เวอร์ชันบนคลาวด์ (แทนที่ไฟล์ในเครื่อง)</string>
     <string name="no_active_file">ยังไม่มีไฟล์คลาวด์ที่เปิดอยู่</string>
     <string name="link_local">เชื่อมไฟล์ในเครื่องกับคลาวด์</string>
     <string name="hide_local">ซ่อนรายการไฟล์ในเครื่อง</string>
@@ -597,6 +597,9 @@
     <string name="transfer_remaining">ยังมีไฟล์ที่ไม่ได้ย้ายอยู่ในโฟลเดอร์ต้นทาง</string>
     <string name="transfer_changed">ไฟล์ต้นทางเปลี่ยนแปลงระหว่างโอน</string>
     <string name="transfer_other">ตรวจสอบไฟล์ต้นทาง สิทธิ์ และพื้นที่ว่าง</string>
+    <string name="transfer_locked">ไฟล์นี้กำลังถูกเปิดใช้งานหรือล็อกอยู่บนอุปกรณ์อื่น</string>
+    <string name="transfer_permission_denied">ไม่มีสิทธิ์ดำเนินการกับไฟล์หรือโฟลเดอร์นี้</string>
+    <string name="transfer_already_exists">มีไฟล์หรือโฟลเดอร์ชื่อเดียวกันอยู่แล้ว</string>
     <string name="transfer_retry_copy">ลองคัดลอกอีกครั้ง</string>
     <string name="search_device">ค้นหาทั้งเครื่อง</string>
     <string name="search_results_in">ผลค้นหาจากทั้งเครื่อง</string>
@@ -621,4 +624,7 @@
     <string name="preview_open_folder">เปิดโฟลเดอร์</string>
     <string name="preview_folder_hint">กด Enter หรือปุ่มด้านล่างเพื่อเข้าโฟลเดอร์นี้</string>
     <string name="preview_info_only_hint">ยังไม่รองรับการพรีวิวเนื้อหาไฟล์ชนิดนี้ในตัวแอป</string>
+    <string name="remote_locked">ไฟล์นี้กำลังถูกเปิดใช้งานหรือล็อกอยู่บนอุปกรณ์อื่น</string>
+    <string name="remote_locked_log">พบ Conflict: ไฟล์กำลังถูกเปิดใช้งานหรือล็อกอยู่บนอุปกรณ์อื่น</string>
+    <string name="remote_locked_overwrite_hint">ไฟล์นี้ยังถูกเปิดค้างอยู่บนอุปกรณ์อื่น กรุณาปิดไฟล์นั้นก่อน หรือเลือกเก็บทั้งสองเวอร์ชัน</string>
 </resources>

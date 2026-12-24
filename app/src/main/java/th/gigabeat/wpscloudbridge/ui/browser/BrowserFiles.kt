@@ -1214,8 +1214,18 @@ private fun FileRow(
                     )
                 }
                 if (!details) Text("$date  ·  ${entry.summaryLabel}", style = t.labelSmall, color = c.onSurfaceVariant, maxLines = 1)
-                if (tracked?.syncStatus == SyncStatus.ERROR && tracked.lastError != null)
-                    Text(tracked.lastError, color = c.error, style = t.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (tracked?.lastError != null &&
+                    (tracked.syncStatus == SyncStatus.ERROR ||
+                        tracked.syncStatus == SyncStatus.CONFLICT ||
+                        tracked.syncStatus == SyncStatus.PENDING_UPLOAD)
+                ) {
+                    val errorTint = when (tracked.syncStatus) {
+                        SyncStatus.ERROR -> c.error
+                        SyncStatus.CONFLICT -> warningColor
+                        else -> c.onSurfaceVariant
+                    }
+                    Text(tracked.lastError, color = errorTint, style = t.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 if (thin) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Status(entry, isLocal, isTrash, actions)

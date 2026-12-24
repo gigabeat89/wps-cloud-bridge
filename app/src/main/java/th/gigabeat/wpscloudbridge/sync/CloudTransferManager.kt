@@ -1,6 +1,8 @@
 package th.gigabeat.wpscloudbridge.sync
 
 import android.content.Context
+import android.util.Log
+import th.gigabeat.wpscloudbridge.util.DiagLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1276,6 +1278,12 @@ class CloudTransferManager(
         var firstError: String? = null
 
         fun recordError(message: String?) {
+            if (!message.isNullOrBlank()) {
+                runCatching {
+                    Log.w("CloudTransfer", message)
+                    DiagLog.log("TransferError", message)
+                }
+            }
             if (firstError == null && !message.isNullOrBlank()) {
                 firstError = message
             }

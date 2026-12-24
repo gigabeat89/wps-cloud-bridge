@@ -450,7 +450,6 @@ private fun WpsCloudBridgeRoot(
                 onToggleShortcutsExpanded = browserViewModel::toggleShortcutsExpanded,
                 onTogglePinnedFoldersExpanded = browserViewModel::togglePinnedFoldersExpanded,
                 onTogglePinTracked = browserViewModel::togglePinTracked,
-                onClearSyncedOffline = browserViewModel::clearSyncedOfflineFiles,
                 onClearFileCache = browserViewModel::clearFileCache,
                 onConfirmForceClearFileCache = browserViewModel::confirmForceClearFileCache,
                 onDismissClearFileCachePrompt = browserViewModel::dismissClearFileCachePrompt,
@@ -502,6 +501,11 @@ private fun WpsCloudBridgeRoot(
                 onClearCacheNow = settingsViewModel::clearCacheNow,
                 onClearAllOfflineFiles = settingsViewModel::clearAllOfflineFiles,
                 onRetryUpload = settingsViewModel::retryUpload,
+                onResolveConflict = { tracked ->
+                    browserViewModel.selectSidebarFilter(th.gigabeat.wpscloudbridge.ui.browser.SidebarFilter.PENDING_SYNC)
+                    browserViewModel.openConflictPrompt(tracked)
+                    navController.popBackStack()
+                },
                 onSaveCustomOAuthClientIds = settingsViewModel::saveCustomOAuthClientIds,
                 onResetCustomOAuthClientIds = settingsViewModel::resetCustomOAuthClientIds,
                 onCopyText = { label, text ->

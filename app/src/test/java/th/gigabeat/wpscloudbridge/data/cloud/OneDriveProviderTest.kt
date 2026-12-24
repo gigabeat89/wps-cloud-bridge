@@ -804,6 +804,87 @@ class OneDriveProviderTest {
         assertEquals("/v1.0/me/drive/items/item-del-2/permanentDelete", req2.path)
     }
 
+    @Test
+    fun uploadUpdate_onHttp423Locked_returnsLockedConflict() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(423)
+                .setBody("""{"error":{"code":"notAllowed","message":"The resource you are attempting to access is locked","innerError":{"code":"resourceLocked"}}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "id": "item-locked",
+                      "name": "locked.docx",
+                      "size": 1024,
+                      "eTag": "\"etag-locked\"",
+                      "file": { "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val sourceFile = tempFolder.newFile("locked.docx").apply { writeText("local edit") }
+        val tracked = trackedFile(remoteFileId = "item-locked", remoteEtag = "\"etag-v1\"", localPath = sourceFile.absolutePath)
+
+        val result = provider.uploadUpdate("acc-1", tracked, sourceFile, forceOverwrite = false)
+
+        assertTrue(result is UploadResult.Conflict)
+        val conflict = result as UploadResult.Conflict
+        assertTrue(conflict.isLocked)
+        assertEquals("\"etag-locked\"", conflict.remoteItem.eTag)
+    }
+
+    @Test
+    fun uploadUpdate_onHttp409_returnsUnlockedConflict() = runTest {
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"resourceModified"}}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "id": "item-409",
+                      "name": "conflict.docx",
+                      "size": 512,
+                      "eTag": "\"etag-409\"",
+                      "file": { "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val sourceFile = tempFolder.newFile("conflict.docx").apply { writeText("local edit") }
+        val tracked = trackedFile(remoteFileId = "item-409", remoteEtag = "\"etag-v1\"", localPath = sourceFile.absolutePath)
+
+        val result = provider.uploadUpdate("acc-1", tracked, sourceFile, forceOverwrite = false)
+
+        assertTrue(result is UploadResult.Conflict)
+        val conflict = result as UploadResult.Conflict
+        assertFalse(conflict.isLocked)
+        assertEquals("\"etag-409\"", conflict.remoteItem.eTag)
+    }
+
+    @Test
+    fun uploadUpdate_onHttp403_throwsOneDriveApiExceptionInsteadOfRetry() = runTest {
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":{"code":"accessDenied"}}"""))
+
+        val sourceFile = tempFolder.newFile("denied.docx").apply { writeText("local edit") }
+        val tracked = trackedFile(remoteFileId = "item-403", remoteEtag = "\"etag-v1\"", localPath = sourceFile.absolutePath)
+
+        var thrown: Throwable? = null
+        try {
+            provider.uploadUpdate("acc-1", tracked, sourceFile, forceOverwrite = false)
+        } catch (t: Throwable) {
+            thrown = t
+        }
+        assertTrue("Expected OneDriveApiException, got $thrown", thrown is OneDriveApiException)
+        assertEquals(403, (thrown as OneDriveApiException).code)
+    }
+
     private fun trackedFile(
         remoteFileId: String,
         remoteEtag: String?,
