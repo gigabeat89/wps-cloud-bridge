@@ -583,6 +583,17 @@
     <string name="diag_share">Share</string>
     <string name="diag_email">Email developer</string>
     <string name="diag_copied">Diagnostics log copied</string>
+    <string name="support_title">Buy me a coffee</string>
+    <string name="support_detail">Your support helps keep WPS Cloud Bridge free and ad-free.</string>
+    <string name="support_thai_qr">Show PromptPay QR</string>
+    <string name="support_kofi">Open Ko-fi</string>
+    <string name="support_qr_title">Scan PromptPay QR</string>
+    <string name="support_qr_hint">Scan this code with a Thai banking app or TrueMoney on your phone.</string>
+    <string name="support_qr_local">On this tablet, save the image and select it from your gallery in your banking app.</string>
+    <string name="support_qr_save">Save QR image</string>
+    <string name="support_qr_saved">Saved QR image to Pictures/WPS Cloud Bridge</string>
+    <string name="support_qr_save_failed">Couldn\'t save QR image.</string>
+
     <string name="contact_developer">Contact the developer</string>
     <string name="contact_detail">Report an issue or share a suggestion by email.</string>
     <string name="contact_email">Contact by email</string>

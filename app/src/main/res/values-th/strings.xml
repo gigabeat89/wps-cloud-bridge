@@ -583,6 +583,17 @@
     <string name="diag_share">แชร์</string>
     <string name="diag_email">ส่งเมลผู้พัฒนา</string>
     <string name="diag_copied">คัดลอก Log เรียบร้อยแล้ว</string>
+    <string name="support_title">เลี้ยงกาแฟผู้พัฒนา</string>
+    <string name="support_detail">ขอบคุณที่ช่วยให้ WPS Cloud Bridge ใช้งานได้ฟรีและไม่มีโฆษณา</string>
+    <string name="support_thai_qr">แสดง QR พร้อมเพย์</string>
+    <string name="support_kofi">เปิด Ko-fi</string>
+    <string name="support_qr_title">สแกน QR พร้อมเพย์</string>
+    <string name="support_qr_hint">เปิดแอปธนาคารหรือ TrueMoney บนมือถือ แล้วสแกน QR นี้</string>
+    <string name="support_qr_local">ถ้าใช้แท็บเล็ตเครื่องนี้ ให้บันทึกรูปแล้วเลือกรูปจากแกลเลอรีในแอปธนาคาร</string>
+    <string name="support_qr_save">บันทึกรูป QR</string>
+    <string name="support_qr_saved">บันทึกรูป QR ลง Pictures/WPS Cloud Bridge แล้ว</string>
+    <string name="support_qr_save_failed">บันทึกรูป QR ไม่สำเร็จ</string>
+
     <string name="contact_developer">ติดต่อผู้พัฒนา</string>
     <string name="contact_detail">แจ้งปัญหาหรือส่งข้อเสนอแนะทางอีเมล</string>
     <string name="contact_email">ติดต่อทางอีเมล</string>

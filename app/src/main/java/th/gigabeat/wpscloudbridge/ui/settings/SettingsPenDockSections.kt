@@ -142,6 +142,14 @@ internal fun PenDockActionButton(
     }
 }
 
+internal fun Context.openSettingsLink(url: String) {
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, R.string.browser_unavailable, Toast.LENGTH_LONG).show()
+    }
+}
+
 private enum class UpdateStatusKind { NONE, UP_TO_DATE, ERROR }
 
 @Composable
@@ -213,14 +221,6 @@ internal fun PenDockAboutCard() {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             activeDownloadCancel?.set(true)
-        }
-    }
-
-    fun openUrl(url: String) {
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, R.string.browser_unavailable, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -382,7 +382,7 @@ internal fun PenDockAboutCard() {
                 } else {
                     TextButton(onClick = {
                         availableRelease = null
-                        openUrl(release.pageUrl)
+                        context.openSettingsLink(release.pageUrl)
                     }) {
                         Text(stringResource(R.string.update_open_github))
                     }
@@ -393,7 +393,7 @@ internal fun PenDockAboutCard() {
                     if (release.apkUrl != null) {
                         TextButton(onClick = {
                             availableRelease = null
-                            openUrl(release.pageUrl)
+                            context.openSettingsLink(release.pageUrl)
                         }) {
                             Text(stringResource(R.string.update_open_github))
                         }

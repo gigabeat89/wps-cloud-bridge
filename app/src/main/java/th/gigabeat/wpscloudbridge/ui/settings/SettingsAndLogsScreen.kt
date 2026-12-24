@@ -457,6 +457,10 @@ fun SettingsAndLogsScreen(
                         PenDockDiagnosticsCard(state = state)
                         Spacer(Modifier.height(14.dp))
                     }
+                    if (show(SettingsSection.ABOUT)) item(key = "support") {
+                        PenDockSupportCard()
+                        Spacer(Modifier.height(14.dp))
+                    }
                     if (show(SettingsSection.ABOUT)) item(key = "contact") {
                         PenDockContactCard()
                     }
