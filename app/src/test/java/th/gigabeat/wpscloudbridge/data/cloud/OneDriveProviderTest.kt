@@ -681,6 +681,7 @@ class OneDriveProviderTest {
 
         val children = provider.listChildren("acc-1", folder.id)
         assertEquals(1, children.size)
+        assertTrue(children.single().isSharedWithMe)
         assertEquals(OneDriveProvider.encodeRemoteItemId("owner-drive-77", "nested-doc-9"), children[0].id)
 
         val dest = tempFolder.newFile("Q4.xlsx")
@@ -883,6 +884,59 @@ class OneDriveProviderTest {
         }
         assertTrue("Expected OneDriveApiException, got $thrown", thrown is OneDriveApiException)
         assertEquals(403, (thrown as OneDriveApiException).code)
+    }
+
+    @Test
+    fun sharedListing_ignoresPartialReferencesAndDeduplicatesByDriveAndItem() = runTest {
+        val next = server.url("/v1.0/next")
+        server.enqueue(MockResponse().setBody("""
+            {"value":[
+              {"id":"mine","name":"Owned.docx","shared":{}},
+              {"id":"broken","remoteItem":{"id":"unknown-drive"}},
+              {"id":"broken","remoteItem":{"parentReference":{"driveId":"alice"}}},
+              {"deleted":{},"remoteItem":{"id":"gone","parentReference":{"driveId":"alice"}}},
+              {"name":"A.xlsx","remoteItem":{"id":"abc","parentReference":{"driveId":"alice"}}}
+            ],"@odata.nextLink":"$next"}
+        """.trimIndent()))
+        server.enqueue(MockResponse().setBody("""
+            {"value":[
+              {"name":"A.xlsx","remoteItem":{"id":"abc","parentReference":{"driveId":"alice"}}},
+              {"name":"B.xlsx","remoteItem":{"id":"abc","parentReference":{"driveId":"bob"}}}
+            ]}
+        """.trimIndent()))
+        val result = provider.listSharedWithMe("acc-1")
+        assertEquals(listOf("~od~alice~abc", "~od~bob~abc"), result.map { it.id })
+        assertTrue(result.all { it.isSharedWithMe })
+    }
+
+    @Test
+    fun sharedFileSync_keepsDriveAndETagWhenSaving() = runTest {
+        val id = OneDriveProvider.encodeRemoteItemId("owner", "report")
+        val local = tempFolder.newFile("Report.docx").apply { writeText("edited") }
+        server.enqueue(MockResponse().setBody("""{"id":"report","name":"Report.docx","eTag":"new"}"""))
+        val result = provider.uploadUpdate("acc-1", trackedFile(id, "old", local.path), local)
+        assertTrue(result is UploadResult.Success)
+        result as UploadResult.Success
+        assertEquals(id, result.updatedItem.id)
+        assertEquals("new", result.updatedItem.eTag)
+        val request = server.takeRequest()
+        assertEquals("PUT", request.method)
+        assertEquals("/v1.0/drives/owner/items/report/content", request.path)
+        assertEquals("old", request.getHeader("If-Match"))
+        assertEquals("edited", request.body.readUtf8())
+    }
+
+    @Test
+    fun readOnlySharedFile_deniedSaveKeepsLocalEdits() = runTest {
+        val id = OneDriveProvider.encodeRemoteItemId("owner", "report")
+        val local = tempFolder.newFile("Report.docx").apply { writeText("my changes") }
+        server.enqueue(MockResponse().setResponseCode(403))
+        val error = runCatching {
+            provider.uploadUpdate("acc-1", trackedFile(id, "old", local.path), local)
+        }.exceptionOrNull()
+        assertEquals(403, (error as OneDriveApiException).code)
+        assertEquals("my changes", local.readText())
+        assertEquals(1, server.requestCount)
     }
 
     private fun trackedFile(

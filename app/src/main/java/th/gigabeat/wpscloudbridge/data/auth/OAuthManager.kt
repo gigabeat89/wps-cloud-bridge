@@ -13,6 +13,7 @@ import net.openid.appauth.AuthorizationResponse
 import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
+import net.openid.appauth.TokenRequest
 import net.openid.appauth.TokenResponse
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.appString
@@ -57,15 +58,7 @@ class OAuthManager(
                 "profile",
                 "https://www.googleapis.com/auth/drive"
             )
-            CloudProviderType.ONEDRIVE -> listOf(
-                "openid",
-                "email",
-                "profile",
-                "offline_access",
-                "Files.ReadWrite",
-                "Files.ReadWrite.All",
-                "User.Read"
-            )
+            CloudProviderType.ONEDRIVE -> OneDriveScopes.requested
             CloudProviderType.LOCAL_STORAGE -> throw UnsupportedOperationException("OAuth is not used for local storage")
         }
 
@@ -116,7 +109,7 @@ class OAuthManager(
         }
 
         val authState = AuthState(response, null)
-        val tokenResponse = exchangeToken(response)
+        val tokenResponse = requestToken(response.createTokenExchangeRequest(), R.string.exchange_token_error)
         authState.update(tokenResponse, null)
 
         val tempAccountKey = "pending_${provider.name}_${System.currentTimeMillis()}"
@@ -141,6 +134,26 @@ class OAuthManager(
             val raw = tokenStore.readAuthStateJson(accountId)
                 ?: throw IOException(appContext.appString(R.string.missing_token))
             val authState = AuthState.jsonDeserialize(raw)
+            val login = authState.lastAuthorizationResponse?.request
+            if (login != null && login.configuration.tokenEndpoint.host == "login.microsoftonline.com") {
+                val refreshRequired = OneDriveScopes.needsRefresh(
+                    expiring = authState.needsTokenRefresh,
+                    login = login.scopeSet,
+                    tokenRequest = authState.lastTokenResponse?.request?.scopeSet
+                )
+                if (refreshRequired) {
+                    val refresh = authState.refreshToken ?: throw IOException(appContext.appString(R.string.missing_token))
+                    val request = TokenRequest.Builder(login.configuration, login.clientId)
+                        .setRefreshToken(refresh)
+                        .setScopes(OneDriveScopes.requested)
+                        .build()
+                    val response = requestToken(request, R.string.refresh_token_error)
+                    authState.update(response, null)
+                    tokenStore.saveAuthStateJson(accountId, authState.jsonSerializeString())
+                }
+                return@withLock authState.accessToken?.takeIf { it.isNotBlank() }
+                    ?: throw IOException(appContext.appString(R.string.no_access_token))
+            }
             val token = suspendCancellableCoroutine<String> { cont ->
                 authState.performActionWithFreshTokens(authService) { accessToken, _, ex ->
                     if (!cont.isActive) return@performActionWithFreshTokens
@@ -158,12 +171,12 @@ class OAuthManager(
         }
     }
 
-    private suspend fun exchangeToken(response: AuthorizationResponse): TokenResponse =
+    private suspend fun requestToken(request: TokenRequest, errorId: Int): TokenResponse =
         suspendCancellableCoroutine { cont ->
-            authService.performTokenRequest(response.createTokenExchangeRequest()) { tokenResp, ex ->
+            authService.performTokenRequest(request) { tokenResp, ex ->
                 if (!cont.isActive) return@performTokenRequest
                 if (ex != null) {
-                    cont.resumeWithException(IOException(appContext.appString(R.string.exchange_token_error, (ex.errorDescription ?: ex.message).orEmpty()), ex))
+                    cont.resumeWithException(IOException(appContext.appString(errorId, (ex.errorDescription ?: ex.message).orEmpty()), ex))
                 } else if (tokenResp == null) {
                     cont.resumeWithException(IOException(appContext.appString(R.string.empty_token)))
                 } else {

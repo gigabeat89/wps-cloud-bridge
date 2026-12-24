@@ -814,15 +814,19 @@ class OneDriveProvider(
 
         while (!nextUrl.isNullOrBlank() && visited.add(nextUrl)) {
             val page = executeJsonGet<GraphDriveItemListDto>(nextUrl, token)
-            items.addAll(
-                page.value.map {
-                    it.toCloudItem(forcedRemoteDriveId = forcedRemoteDriveId, sharedWithMe = sharedWithMe)
+            for (dto in page.value) {
+                if (sharedWithMe) {
+                    // A partial remote reference must never be treated as a My files ID.
+                    val remote = dto.remoteItem ?: continue
+                    if (dto.deleted != null || remote.id.isBlank() || remote.parentReference?.driveId.isNullOrBlank()) continue
                 }
-            )
+                items += dto.toCloudItem(forcedRemoteDriveId, sharedWithMe)
+            }
             nextUrl = page.nextLink
         }
 
-        return items.sortedWith(
+        val results = if (sharedWithMe) items.distinctBy { it.id } else items
+        return results.sortedWith(
             compareBy<CloudItem>({ !it.isFolder }, { it.name.lowercase(Locale.ROOT) })
         )
     }
@@ -873,7 +877,8 @@ class OneDriveProvider(
         val ownerIdentity = formatGraphIdentity(remote?.shared?.owner ?: shared?.owner)
         val createdByIdentity = formatGraphIdentity(remote?.createdBy ?: createdBy)
         val lastModifiedByIdentity = formatGraphIdentity(remote?.lastModifiedBy ?: lastModifiedBy)
-        val sharedByLabel = if (sharedWithMe || remote != null) ownerIdentity else null
+        val sharedItem = sharedWithMe || remote != null || remoteDriveId != null
+        val sharedByLabel = if (sharedItem) ownerIdentity else null
         val hashes = effectiveFile?.hashes
         val effectiveThumbnails = (remote?.thumbnails ?: thumbnails)?.firstOrNull()
         val resolvedThumbnailUrl = effectiveThumbnails?.medium?.url?.takeIf { it.isNotBlank() }
@@ -895,7 +900,7 @@ class OneDriveProvider(
             webViewLink = effectiveWebUrl,
             isTrashed = deleted != null,
             sharedBy = sharedByLabel,
-            isSharedWithMe = sharedWithMe || remote != null,
+            isSharedWithMe = sharedItem,
             owner = ownerIdentity,
             createdBy = createdByIdentity,
             lastModifiedBy = lastModifiedByIdentity,
