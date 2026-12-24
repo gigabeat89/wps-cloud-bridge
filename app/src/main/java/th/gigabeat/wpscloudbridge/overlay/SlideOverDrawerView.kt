@@ -92,7 +92,7 @@ class SlideOverDrawerView(
         }
         val title = TextView(context).apply {
             setText(th.gigabeat.wpscloudbridge.R.string.app_name)
-            val mark = androidx.core.content.ContextCompat.getDrawable(context, th.gigabeat.wpscloudbridge.R.drawable.ic_launcher_foreground)
+            val mark = androidx.core.content.ContextCompat.getDrawable(context, th.gigabeat.wpscloudbridge.R.drawable.ic_bridge_mark)
             mark?.setBounds(0, 0, dp(34), dp(34))
             setCompoundDrawables(mark, null, null, null)
             compoundDrawablePadding = dp(10)

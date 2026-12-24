@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -28,8 +29,13 @@ import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 
 @Composable
 fun BridgeMark(size: Dp = 44.dp) {
-    Image(painterResource(R.drawable.ic_launcher_foreground), null,
-        Modifier.size(size).shadow(4.dp, RoundedCornerShape(26), ambientColor = RoyalBlue, spotColor = RoyalBlue))
+    Image(
+        painterResource(R.drawable.ic_bridge_symbol),
+        contentDescription = null,
+        modifier = Modifier.size(size)
+            .shadow(4.dp, RoundedCornerShape(22), ambientColor = RoyalBlue, spotColor = RoyalBlue)
+            .background(colorResource(R.color.bridge_icon_blue))
+    )
 }
 
 @Composable

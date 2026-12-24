@@ -1,12 +1,4 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="64dp" android:height="64dp" android:viewportWidth="64" android:viewportHeight="64">
-    <path android:pathData="M17,0H47Q64,0 64,17V47Q64,64 47,64H17Q0,64 0,47V17Q0,0 17,0Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:startX="18" android:startY="0" android:endX="34" android:endY="62"
-                android:startColor="#58C8FF" android:centerColor="#1687FF" android:endColor="#0063EC"/>
-        </aapt:attr>
-    </path>
-    <path android:pathData="M21,41C8,34 15,15 28,16Q39,16 42,26C51,25 55,36 49,41M26,43L32,49L43,37"
-        android:strokeLineJoin="round" android:strokeLineCap="round" android:strokeWidth="4" android:strokeColor="#FFFFFF"/>
-</vector>
+<!-- Fit the 108-unit Pocket artwork to the launcher's central 72dp. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_bridge_symbol"
+    android:inset="16.6667%" />
