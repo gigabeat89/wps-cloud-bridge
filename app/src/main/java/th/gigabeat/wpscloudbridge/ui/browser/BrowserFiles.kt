@@ -879,14 +879,17 @@ private fun formatTrackedSourceLocation(
             resolvedAccountLabels[account.id] ?: tracked.provider.localizedDisplayName()
         else -> tracked.provider.localizedDisplayName()
     }
-    return SourcePathFormatter.formatSourceLocation(
-        providerLabel = providerLabel,
-        accountEmail = account?.email,
-        includeAccountEmail = false,
-        rawPathDisplay = tracked.remotePathDisplay,
-        fileName = tracked.fileName,
-        rootLabel = stringResource(R.string.my_files)
-    )
+    val rootLabel = stringResource(R.string.my_files)
+    return remember(tracked.localKey, providerLabel, tracked.remotePathDisplay, tracked.fileName, rootLabel) {
+        SourcePathFormatter.formatSourceLocation(
+            providerLabel = providerLabel,
+            accountEmail = account?.email,
+            includeAccountEmail = false,
+            rawPathDisplay = tracked.remotePathDisplay,
+            fileName = tracked.fileName,
+            rootLabel = rootLabel
+        )
+    }
 }
 
 @Composable

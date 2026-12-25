@@ -220,7 +220,7 @@ internal class FileDragDropController {
     var rootOriginInRoot by mutableStateOf(Offset.Zero)
     var rootSizePx by mutableStateOf(IntSize.Zero)
 
-    private val targets = LinkedHashMap<String, RegisteredDropTarget>()
+    private val targetResolvers = LinkedHashMap<String, () -> RegisteredDropTarget?>()
 
     val isDragging: Boolean
         get() = activeDrag != null
@@ -274,26 +274,25 @@ internal class FileDragDropController {
         armedItemKey = null
     }
 
-    fun registerTarget(
-        target: FileDropTarget,
-        boundsInRoot: Rect,
-        priority: Int,
-        clipToListViewport: Boolean
+    fun registerTargetResolver(
+        targetId: String,
+        resolver: () -> RegisteredDropTarget?
     ) {
-        targets[target.id] = RegisteredDropTarget(
-            target = target,
-            boundsInRoot = boundsInRoot,
-            priority = priority,
-            clipToListViewport = clipToListViewport
-        )
+        targetResolvers[targetId] = resolver
         if (activeDrag != null) {
             recomputeHoveredTarget()
         }
     }
 
     fun unregisterTarget(targetId: String) {
-        val removed = targets.remove(targetId)
+        val removed = targetResolvers.remove(targetId)
         if (removed != null && hoveredTarget?.id == targetId) {
+            recomputeHoveredTarget()
+        }
+    }
+
+    fun notifyTargetGeometryChanged() {
+        if (activeDrag != null) {
             recomputeHoveredTarget()
         }
     }
@@ -305,10 +304,14 @@ internal class FileDragDropController {
             hoveredTarget = null
             return
         }
+        val activeTargets = ArrayList<RegisteredDropTarget>(targetResolvers.size)
+        for (resolver in targetResolvers.values) {
+            resolver()?.let { activeTargets.add(it) }
+        }
         hoveredTarget = resolveDropTarget(
             pointerInRoot = pointer,
             payload = payload,
-            targets = targets.values,
+            targets = activeTargets,
             listViewportBounds = listViewportBounds
         )
     }
@@ -349,7 +352,24 @@ private class FileDropTargetNode(
 ) : Modifier.Node(), GlobalPositionAwareModifierNode {
 
     private var registeredId: String? = null
-    private var lastBounds: Rect? = null
+    private var lastCoords: LayoutCoordinates? = null
+
+    private val resolver: () -> RegisteredDropTarget? = {
+        val coords = lastCoords
+        if (isAttached && coords != null && coords.isAttached) {
+            RegisteredDropTarget(
+                target = target,
+                boundsInRoot = coords.boundsInRoot(),
+                priority = priority,
+                clipToListViewport = clipToListViewport
+            )
+        } else null
+    }
+
+    override fun onAttach() {
+        controller.registerTargetResolver(target.id, resolver)
+        registeredId = target.id
+    }
 
     fun updateTarget(
         newController: FileDragDropController,
@@ -366,25 +386,26 @@ private class FileDropTargetNode(
         target = newTarget
         priority = newPriority
         clipToListViewport = newClip
-        val bounds = lastBounds
-        if (isAttached && bounds != null) {
-            controller.registerTarget(target, bounds, priority, clipToListViewport)
+        if (isAttached && registeredId != target.id) {
+            controller.registerTargetResolver(target.id, resolver)
             registeredId = target.id
+        } else if (isAttached) {
+            controller.notifyTargetGeometryChanged()
         }
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (!coordinates.isAttached) return
-        val bounds = coordinates.boundsInRoot()
-        lastBounds = bounds
-        controller.registerTarget(target, bounds, priority, clipToListViewport)
-        registeredId = target.id
+        lastCoords = coordinates
+        if (controller.isDragging) {
+            controller.notifyTargetGeometryChanged()
+        }
     }
 
     override fun onDetach() {
         registeredId?.let { controller.unregisterTarget(it) }
         registeredId = null
-        lastBounds = null
+        lastCoords = null
     }
 }
 
@@ -446,6 +467,19 @@ internal fun Modifier.fileDragRootHost(
         }
 }
 
+private class DragPressState {
+    var dragEnabled: Boolean = false
+    var canSelect: Boolean = false
+    var isSelected: Boolean = false
+    var rightClickEnabled: Boolean = false
+    var onRightClick: ((Offset) -> Unit)? = null
+    var onPointerDown: (Boolean) -> Unit = {}
+    var onLongSelect: (() -> Unit)? = null
+    var onModifierSelect: ((ctrl: Boolean, shift: Boolean) -> Unit)? = null
+    var buildPayload: (isMouseDrag: Boolean) -> FileDragPayload? = { null }
+    var coords: LayoutCoordinates? = null
+}
+
 @Composable
 internal fun Modifier.fileDragAndLongPress(
     itemKey: String,
@@ -465,23 +499,23 @@ internal fun Modifier.fileDragAndLongPress(
     val density = LocalDensity.current
     val mouseDragSlopPx = remember(density) { with(density) { 10.dp.toPx() } }
 
-    val latestDragEnabled by rememberUpdatedState(dragEnabled)
-    val latestCanSelect by rememberUpdatedState(canSelect)
-    val latestIsSelected by rememberUpdatedState(isSelected)
-    val latestRightClickEnabled by rememberUpdatedState(rightClickEnabled)
-    val latestOnRightClick by rememberUpdatedState(onRightClick)
-    val latestPointerDown by rememberUpdatedState(onPointerDown)
-    val latestOnLongSelect by rememberUpdatedState(onLongSelect)
-    val latestOnModifierSelect by rememberUpdatedState(onModifierSelect)
-    val latestBuildPayload by rememberUpdatedState(buildPayload)
-    val itemCoordsRef = remember(itemKey) { CoordsRef() }
+    val state = remember(itemKey) { DragPressState() }
+    state.dragEnabled = dragEnabled
+    state.canSelect = canSelect
+    state.isSelected = isSelected
+    state.rightClickEnabled = rightClickEnabled
+    state.onRightClick = onRightClick
+    state.onPointerDown = onPointerDown
+    state.onLongSelect = onLongSelect
+    state.onModifierSelect = onModifierSelect
+    state.buildPayload = buildPayload
 
     return this
         .then(
             if (dragEnabled) {
                 Modifier.onGloballyPositioned { coords ->
                     if (coords.isAttached) {
-                        itemCoordsRef.value = coords
+                        state.coords = coords
                     }
                 }
             } else Modifier
@@ -496,11 +530,11 @@ internal fun Modifier.fileDragAndLongPress(
                     if (firstEvent.type != PointerEventType.Press) continue
                     if (controller?.isDragging == true) continue
                     if (firstEvent.buttons.isSecondaryPressed) {
-                        if (latestRightClickEnabled) {
+                        if (state.rightClickEnabled) {
                             val change = firstEvent.changes.firstOrNull()
                             if (change != null) {
                                 change.consume()
-                                latestOnRightClick?.invoke(change.position)
+                                state.onRightClick?.invoke(change.position)
                             }
                         }
                         continue
@@ -511,7 +545,7 @@ internal fun Modifier.fileDragAndLongPress(
                     if (down.isConsumed) continue
 
                     val isMouse = down.type == PointerType.Mouse
-                    latestPointerDown(isMouse)
+                    state.onPointerDown(isMouse)
                     val pointerMods = firstEvent.keyboardModifiers
                     val ctrlDown = pointerMods.isCtrlPressed ||
                         pointerMods.isMetaPressed ||
@@ -520,7 +554,7 @@ internal fun Modifier.fileDragAndLongPress(
                         (hwMods?.isShiftPressed == true)
 
                     // Hardware keyboard modifier click/tap (Ctrl+Select, Shift+Select, Ctrl+Shift+Select)
-                    if ((ctrlDown || shiftDown) && latestCanSelect && latestOnModifierSelect != null) {
+                    if ((ctrlDown || shiftDown) && state.canSelect && state.onModifierSelect != null) {
                         if (isMouse && !firstEvent.buttons.isPrimaryPressed) continue
                         val startPos = down.position
                         var moved = false
@@ -532,7 +566,7 @@ internal fun Modifier.fileDragAndLongPress(
                             if (!change.pressed) {
                                 if (!moved && event.type == PointerEventType.Release) {
                                     change.consume()
-                                    latestOnModifierSelect?.invoke(ctrlDown, shiftDown)
+                                    state.onModifierSelect?.invoke(ctrlDown, shiftDown)
                                 }
                                 break
                             }
@@ -546,7 +580,7 @@ internal fun Modifier.fileDragAndLongPress(
 
                     if (isMouse) {
                         if (!firstEvent.buttons.isPrimaryPressed) continue
-                        if (!latestDragEnabled || controller == null) continue
+                        if (!state.dragEnabled || controller == null) continue
                         val startPos = down.position
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -554,8 +588,8 @@ internal fun Modifier.fileDragAndLongPress(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed || change.isConsumed) break
                             if ((change.position - startPos).getDistance() >= mouseDragSlopPx) {
-                                val coords = itemCoordsRef.value
-                                val payload = latestBuildPayload(true)
+                                val coords = state.coords
+                                val payload = state.buildPayload(true)
                                 if (payload != null && coords != null && coords.isAttached) {
                                     change.consume()
                                     controller.startDrag(payload, coords.localToRoot(change.position))
@@ -564,9 +598,9 @@ internal fun Modifier.fileDragAndLongPress(
                             }
                         }
                     } else {
-                        if (!latestCanSelect && !latestDragEnabled) continue
+                        if (!state.canSelect && !state.dragEnabled) continue
                         val startPos = down.position
-                        val startRootPos = itemCoordsRef.value?.takeIf { it.isAttached }?.localToRoot(startPos)
+                        val startRootPos = state.coords?.takeIf { it.isAttached }?.localToRoot(startPos)
                         val cancelledBeforeLongPress: Boolean = withTimeoutOrNull<Boolean>(longPressTimeout) {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -589,11 +623,11 @@ internal fun Modifier.fileDragAndLongPress(
 
                         // Enter multi-select immediately on long-press without waiting for finger lift.
                         // Keep an already-selected item selected when drag is enabled so holding drags the selection.
-                        if (latestCanSelect && (!latestIsSelected || !latestDragEnabled)) {
-                            latestOnLongSelect?.invoke()
+                        if (state.canSelect && (!state.isSelected || !state.dragEnabled)) {
+                            state.onLongSelect?.invoke()
                         }
 
-                        if (!latestDragEnabled || controller == null) {
+                        if (!state.dragEnabled || controller == null) {
                             // Consume events until release so clickable does not also fire click.
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -607,7 +641,7 @@ internal fun Modifier.fileDragAndLongPress(
                         // Compare drag distance in root coordinates so any layout shift from
                         // SelectionActionBar appearing does not falsely trigger drag.
                         val dragAnchorRoot = startRootPos
-                            ?: itemCoordsRef.value?.takeIf { it.isAttached }?.localToRoot(startPos)
+                            ?: state.coords?.takeIf { it.isAttached }?.localToRoot(startPos)
 
                         controller.setArmedItem(itemKey)
                         try {
@@ -620,7 +654,7 @@ internal fun Modifier.fileDragAndLongPress(
                                     change.consume()
                                     break
                                 }
-                                val coords = itemCoordsRef.value
+                                val coords = state.coords
                                 val movedDistance = if (dragAnchorRoot != null && coords != null && coords.isAttached) {
                                     (coords.localToRoot(change.position) - dragAnchorRoot).getDistance()
                                 } else {
@@ -628,7 +662,7 @@ internal fun Modifier.fileDragAndLongPress(
                                 }
                                 change.consume()
                                 if (movedDistance >= touchSlop) {
-                                    val payload = latestBuildPayload(false)
+                                    val payload = state.buildPayload(false)
                                     if (payload != null && coords != null && coords.isAttached) {
                                         controller.startDrag(payload, coords.localToRoot(change.position))
                                     }

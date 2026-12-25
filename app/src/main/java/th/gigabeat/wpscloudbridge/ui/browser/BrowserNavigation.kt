@@ -220,18 +220,18 @@ internal fun BrowserSidebar(
                     }
                 }
             }
-            val localAccounts = state.accounts.filter { !it.provider.isCloud }
-            val cloudAccounts = state.accounts.filter { it.provider.isCloud }
+            val resolvedLabels = remember(state.accounts) {
+                AccountLabels.resolveAll(state.accounts)
+            }
+            val localAccounts = remember(state.accounts) { state.accounts.filter { !it.provider.isCloud } }
+            val cloudAccounts = remember(state.accounts) { state.accounts.filter { it.provider.isCloud } }
             if (localAccounts.isNotEmpty()) {
                 Text(stringResource(R.string.on_this_device), Modifier.padding(start = 14.dp, top = 24.dp, bottom = 9.dp),
                     c.onSurfaceVariant, style = t.labelMedium)
                 localAccounts.forEach { account ->
                     key(account.id) {
                         val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
-                        val resolvedLabels = remember(state.accounts) {
-                        th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveAll(state.accounts)
-                    }
-                    val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
+                        val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
                         val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
                         val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
                         val rowShape = RoundedCornerShape(15.dp)
@@ -274,9 +274,6 @@ internal fun BrowserSidebar(
             cloudAccounts.forEach { account ->
                 key(account.id) {
                     val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
-                    val resolvedLabels = remember(state.accounts) {
-                        th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveAll(state.accounts)
-                    }
                     val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
                     val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
                     val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
@@ -467,17 +464,15 @@ internal fun BrowserIconRail(
                 }
             }
 
-            val localAccounts = state.accounts.filter { !it.provider.isCloud }
-            val cloudAccounts = state.accounts.filter { it.provider.isCloud }
+            val resolvedLabels = remember(state.accounts) { AccountLabels.resolveAll(state.accounts) }
+            val localAccounts = remember(state.accounts) { state.accounts.filter { !it.provider.isCloud } }
+            val cloudAccounts = remember(state.accounts) { state.accounts.filter { it.provider.isCloud } }
             if (localAccounts.isNotEmpty() || cloudAccounts.isNotEmpty()) {
                 HorizontalDivider(Modifier.width(36.dp).padding(vertical = 6.dp))
             }
             localAccounts.forEach { account ->
                 key(account.id) {
                     val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
-                    val resolvedLabels = remember(state.accounts) {
-                        th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveAll(state.accounts)
-                    }
                     val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
                     val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
                     val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
@@ -500,9 +495,6 @@ internal fun BrowserIconRail(
             cloudAccounts.forEach { account ->
                 key(account.id) {
                     val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
-                    val resolvedLabels = remember(state.accounts) {
-                        th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveAll(state.accounts)
-                    }
                     val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
                     val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
                     val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
