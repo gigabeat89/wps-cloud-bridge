@@ -809,14 +809,29 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 val profile = container.providerFor(providerType).getAccountProfile(tempKey)
                 val finalAccountId = "${providerType.name.lowercase()}_${profile.remoteAccountId}"
                 container.oauthManager.promoteAccountToken(tempKey, finalAccountId)
+                val existingAccounts = container.database.accountDao().getAll()
+                val existingAccount = existingAccounts.firstOrNull { it.id == finalAccountId }
+                val assignedLabel = existingAccount?.customLabel?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.defaultUniqueLabel(
+                        provider = providerType,
+                        usedLowerNames = th.gigabeat.wpscloudbridge.data.local.db.AccountLabels
+                            .resolveAll(existingAccounts.filter { it.id != finalAccountId })
+                            .values
+                            .map { it.lowercase() }
+                            .toSet()
+                    )
                 val entity = AccountEntity(
                     id = finalAccountId,
                     provider = providerType,
                     email = profile.email,
                     displayName = profile.displayName,
+                    customLabel = assignedLabel,
                     avatarUrl = profile.avatarUrl,
                     quotaUsedBytes = profile.quotaUsedBytes,
-                    quotaTotalBytes = profile.quotaTotalBytes
+                    quotaTotalBytes = profile.quotaTotalBytes,
+                    sortOrder = existingAccount?.sortOrder
+                        ?: ((existingAccounts.maxOfOrNull { it.sortOrder } ?: -1) + 1),
+                    addedAt = existingAccount?.addedAt ?: System.currentTimeMillis()
                 )
                 container.database.accountDao().upsert(entity)
                 selectAccount(entity)
@@ -826,6 +841,28 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             } finally {
                 _isWorking.value = false
                 _workingMessage.value = null
+            }
+        }
+    }
+
+    fun renameAccount(account: AccountEntity, newLabel: String) {
+        viewModelScope.launch {
+            val allAccounts = withContext(Dispatchers.IO) {
+                container.database.accountDao().getAll()
+            }
+            when (val validation = th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.validateRename(account.id, newLabel, allAccounts)) {
+                is th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.RenameValidation.Empty -> {
+                    _events.emit(BrowserEvent.Toast(container.appString(R.string.cloud_account_name_empty)))
+                }
+                is th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.RenameValidation.Duplicate -> {
+                    _events.emit(BrowserEvent.Toast(container.appString(R.string.cloud_account_name_duplicate)))
+                }
+                is th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.RenameValidation.Valid -> {
+                    withContext(Dispatchers.IO) {
+                        container.database.accountDao().updateCustomLabel(account.id, validation.normalizedName)
+                    }
+                    _events.emit(BrowserEvent.Toast(container.appString(R.string.cloud_account_renamed, validation.normalizedName)))
+                }
             }
         }
     }

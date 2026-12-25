@@ -1,6 +1,11 @@
 package th.gigabeat.wpscloudbridge.ui.settings
 
+import android.provider.DocumentsContract
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -13,7 +18,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -21,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,10 +43,15 @@ import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.auth.OAuthClientConfig
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
+import th.gigabeat.wpscloudbridge.sync.CacheManager
+import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkDuplicateResolution
+import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkLocalOutcome
+import th.gigabeat.wpscloudbridge.ui.browser.AddAccountProviderDialog
 import th.gigabeat.wpscloudbridge.ui.onboarding.AccessList
 import th.gigabeat.wpscloudbridge.ui.onboarding.AccessOption
 import th.gigabeat.wpscloudbridge.ui.theme.*
 import th.gigabeat.wpscloudbridge.util.FileUtils
+import java.io.File
 
 private enum class SettingsSection(val title: Int, val icon: ImageVector) {
     GENERAL(R.string.settings_general, Icons.Outlined.Palette),
@@ -51,12 +70,20 @@ fun SettingsAndLogsScreen(
     onTheme: (Boolean?) -> Unit,
     language: AppLanguage,
     onLanguage: (AppLanguage) -> Unit,
+    onFloatingPillEnabledChange: (Boolean) -> Unit = {},
     onBack: () -> Unit,
-    onSelectAccount: (AccountEntity) -> Unit,
     onAddAccount: (CloudProviderType) -> Unit,
+    onRenameAccount: (AccountEntity, String) -> Unit = { _, _ -> },
+    onRemoveAccount: (AccountEntity) -> Unit = {},
+    onReorderAccounts: (List<String>) -> Unit = {},
     onDebounceSecondsChange: (Float) -> Unit,
     onCacheMaxAgeDaysChange: (Int) -> Unit,
     onCacheMaxSizeMbChange: (Int) -> Unit,
+    onLocalScanPathChange: (String) -> Unit = {},
+    onResetLocalScanPath: () -> Unit = {},
+    onRefreshLocalScanFiles: () -> Unit = {},
+    onListCloudFolders: (AccountEntity, String?, (Result<List<CloudItem>>) -> Unit) -> Unit = { _, _, cb -> cb(Result.success(emptyList())) },
+    onLinkLocalFile: (File, AccountEntity, String?, String, Boolean, LinkDuplicateResolution, (LinkLocalOutcome) -> Unit) -> Unit = { _, _, _, _, _, _, _ -> },
     onClearCacheNow: () -> Unit,
     onClearAllOfflineFiles: () -> Unit,
     onRetryUpload: (TrackedFileEntity) -> Unit,
@@ -67,11 +94,49 @@ fun SettingsAndLogsScreen(
 ) {
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
+    val context = LocalContext.current
     val prefs = state.settings
     var clear by rememberSaveable { mutableStateOf(false) }
     var clearOfflineFull by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var historyExpanded by rememberSaveable { mutableStateOf(false) }
+    var editScanPath by rememberSaveable { mutableStateOf(false) }
+    var showAddAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var renameTargetAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var removeTargetAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var linkTargetFile by remember { mutableStateOf<File?>(null) }
+    var openInWpsErrorFileName by remember { mutableStateOf<String?>(null) }
+    val cloudAccounts = remember(state.accounts) { state.accounts.filter { it.provider.isCloud } }
+    val haptic = LocalHapticFeedback.current
+    var orderedAccounts by remember { mutableStateOf(state.accounts) }
+    var draggingAccountId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val accountItemHeights = remember { mutableStateMapOf<String, Int>() }
+    LaunchedEffect(state.accounts, draggingAccountId) {
+        if (draggingAccountId == null) {
+            orderedAccounts = state.accounts
+        }
+    }
+    val resolvedAccountLabels = remember(orderedAccounts) { AccountLabels.resolveAll(orderedAccounts) }
+    val scanDir = remember(prefs.localScanPath) { CacheManager.resolveLocalScanDir(prefs.localScanPath) }
+    val scanPathDisplay = remember(scanDir) { CacheManager.formatLocalScanPathDisplay(scanDir) }
+    val isDefaultScanPath = prefs.localScanPath.isBlank()
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        val resolvedPath = CacheManager.parseTreeDocumentIdToPath(docId)
+        if (resolvedPath != null) {
+            if (CacheManager.isBlockedCacheScanPath(java.io.File(resolvedPath))) {
+                Toast.makeText(context, R.string.local_scan_path_cache_blocked, Toast.LENGTH_LONG).show()
+            } else {
+                onLocalScanPathChange(resolvedPath)
+            }
+        } else {
+            Toast.makeText(context, R.string.local_scan_path_invalid, Toast.LENGTH_LONG).show()
+        }
+    }
     val logs = state.logs
     var section by rememberSaveable { mutableStateOf(SettingsSection.GENERAL) }
 
@@ -151,6 +216,33 @@ fun SettingsAndLogsScreen(
                             language = language,
                             onLanguage = onLanguage
                         )
+                        Spacer(Modifier.height(14.dp))
+                    }
+                    if (show(SettingsSection.GENERAL)) item(key = "floating_pill_toggle") {
+                        Group(stringResource(R.string.floating_pill_setting_title), Icons.Outlined.Layers) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onFloatingPillEnabledChange(!prefs.floatingPillEnabled) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.floating_pill_setting_title), style = t.titleSmall)
+                                    Text(
+                                        stringResource(R.string.floating_pill_setting_desc),
+                                        style = t.bodySmall,
+                                        color = c.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = prefs.floatingPillEnabled,
+                                    onCheckedChange = onFloatingPillEnabledChange
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(14.dp))
                     }
                     if (show(SettingsSection.SYNC)) item(key = "auto_sync") {
@@ -235,6 +327,139 @@ fun SettingsAndLogsScreen(
                                     )
                                 }
                             }
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.outlineVariant)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.local_scan_folder), style = t.titleSmall)
+                                        Text(
+                                            scanPathDisplay,
+                                            color = c.primary,
+                                            style = t.bodyMedium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .padding(vertical = 2.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { editScanPath = true }
+                                                .padding(vertical = 2.dp, horizontal = 2.dp)
+                                        )
+                                        Text(
+                                            stringResource(R.string.local_scan_folder_hint),
+                                            color = c.onSurfaceVariant,
+                                            style = t.bodySmall
+                                        )
+                                    }
+                                    if (!isDefaultScanPath) {
+                                        TextButton(onClick = onResetLocalScanPath) {
+                                            Text(stringResource(R.string.reset_default))
+                                        }
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { folderPicker.launch(null) }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.FolderOpen,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.choose_folder))
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
+                    if (show(SettingsSection.STORAGE)) item(key = "link_local_files") {
+                        Group(stringResource(R.string.link_local), Icons.Outlined.CloudUpload) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    scanPathDisplay,
+                                    style = t.bodySmall,
+                                    color = c.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = onRefreshLocalScanFiles,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Refresh,
+                                        contentDescription = stringResource(R.string.refresh),
+                                        tint = c.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            when {
+                                cloudAccounts.isEmpty() -> {
+                                    Text(
+                                        stringResource(R.string.connect_first),
+                                        style = t.bodySmall,
+                                        color = c.error
+                                    )
+                                }
+                                state.localScanFiles.isEmpty() -> {
+                                    Text(
+                                        stringResource(R.string.no_local_files, scanPathDisplay),
+                                        style = t.bodySmall,
+                                        color = c.onSurfaceVariant
+                                    )
+                                }
+                                else -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        state.localScanFiles.forEach { file ->
+                                            fun handleLinkClick() {
+                                                if (!file.exists() || !file.isFile) {
+                                                    Toast.makeText(context, R.string.transfer_missing_file, Toast.LENGTH_SHORT).show()
+                                                    onRefreshLocalScanFiles()
+                                                } else if (CacheManager.isLocalFileOpenInWps(file)) {
+                                                    openInWpsErrorFileName = file.name
+                                                } else {
+                                                    linkTargetFile = file
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable { handleLinkClick() }
+                                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        file.name,
+                                                        style = t.titleSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        FileUtils.formatBytes(file.length()),
+                                                        style = t.bodySmall,
+                                                        color = c.onSurfaceVariant
+                                                    )
+                                                }
+                                                FilledTonalButton(
+                                                    onClick = { handleLinkClick() },
+                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text(stringResource(R.string.link))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Spacer(Modifier.height(14.dp))
                     }
@@ -264,8 +489,9 @@ fun SettingsAndLogsScreen(
                                             else -> file.lastError?.takeIf { it.isNotBlank() }
                                                 ?: stringResource(R.string.waiting_upload)
                                         }
+                                        val fileAccountLabel = resolvedAccountLabels[file.accountId] ?: file.provider.displayName
                                         Text(
-                                            "${file.provider.displayName} · ${FileUtils.formatBytes(file.fileSizeBytes)} · $status",
+                                            "$fileAccountLabel · ${FileUtils.formatBytes(file.fileSizeBytes)} · $status",
                                             style = t.bodySmall,
                                             color = if (file.syncStatus == SyncStatus.CONFLICT) warningColor else c.onSurfaceVariant,
                                             maxLines = 2,
@@ -286,24 +512,142 @@ fun SettingsAndLogsScreen(
                     }
                     if (show(SettingsSection.ACCOUNTS)) item(key = "accounts") {
                         Group(stringResource(R.string.accounts), Icons.Outlined.AccountCircle) {
-                            state.accounts.forEach { account ->
-                                Row(Modifier.fillMaxWidth().clickable { onSelectAccount(account) }
-                                    .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    ProviderIcon(account.provider)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(account.provider.displayName, style = t.titleSmall)
-                                        Text(account.email, color = c.onSurfaceVariant, style = t.bodySmall)
+                            orderedAccounts.forEachIndexed { index, account ->
+                                key(account.id) {
+                                    val accountLabel = resolvedAccountLabels[account.id] ?: account.provider.displayName
+                                    val isDragging = draggingAccountId == account.id
+                                    var options by remember { mutableStateOf(false) }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onSizeChanged { accountItemHeights[account.id] = it.height }
+                                            .zIndex(if (isDragging) 1f else 0f)
+                                            .graphicsLayer {
+                                                translationY = if (isDragging) dragOffsetY else 0f
+                                                if (isDragging) {
+                                                    scaleX = 1.015f
+                                                    scaleY = 1.015f
+                                                    shadowElevation = 10f
+                                                }
+                                            }
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isDragging) c.surfaceVariant.copy(alpha = 0.92f) else Color.Transparent)
+                                    ) {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .pointerInput(account.id) {
+                                                        detectDragGesturesAfterLongPress(
+                                                            onDragStart = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                draggingAccountId = account.id
+                                                                dragOffsetY = 0f
+                                                            },
+                                                            onDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                dragOffsetY += dragAmount.y
+                                                                val currentIdx = orderedAccounts.indexOfFirst { it.id == account.id }
+                                                                if (currentIdx != -1) {
+                                                                    val currentH = (accountItemHeights[account.id] ?: 120).toFloat()
+                                                                    if (dragOffsetY > currentH * 0.5f && currentIdx < orderedAccounts.lastIndex) {
+                                                                        val nextId = orderedAccounts[currentIdx + 1].id
+                                                                        val nextH = (accountItemHeights[nextId] ?: currentH.toInt()).toFloat()
+                                                                        orderedAccounts = orderedAccounts.toMutableList().apply {
+                                                                            add(currentIdx + 1, removeAt(currentIdx))
+                                                                        }
+                                                                        dragOffsetY -= nextH
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    } else if (dragOffsetY < -currentH * 0.5f && currentIdx > 0) {
+                                                                        val prevId = orderedAccounts[currentIdx - 1].id
+                                                                        val prevH = (accountItemHeights[prevId] ?: currentH.toInt()).toFloat()
+                                                                        orderedAccounts = orderedAccounts.toMutableList().apply {
+                                                                            add(currentIdx - 1, removeAt(currentIdx))
+                                                                        }
+                                                                        dragOffsetY += prevH
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    }
+                                                                }
+                                                            },
+                                                            onDragEnd = {
+                                                                val finalIds = orderedAccounts.map { it.id }
+                                                                draggingAccountId = null
+                                                                dragOffsetY = 0f
+                                                                onReorderAccounts(finalIds)
+                                                            },
+                                                            onDragCancel = {
+                                                                draggingAccountId = null
+                                                                dragOffsetY = 0f
+                                                                orderedAccounts = state.accounts
+                                                            }
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Menu,
+                                                    contentDescription = stringResource(R.string.reorder_account),
+                                                    tint = if (isDragging) c.primary else c.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            ProviderIcon(account.provider)
+                                            Column(Modifier.weight(1f)) {
+                                                Text(accountLabel, style = t.titleSmall)
+                                                Text(account.email, color = c.onSurfaceVariant, style = t.bodySmall)
+                                            }
+                                            Box {
+                                                IconButton(onClick = { options = true }) {
+                                                    Icon(
+                                                        Icons.Outlined.MoreHoriz,
+                                                        contentDescription = stringResource(R.string.manage_account),
+                                                        tint = c.onSurfaceVariant,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.rename)) },
+                                                        onClick = {
+                                                            options = false
+                                                            renameTargetAccount = account
+                                                        },
+                                                        leadingIcon = { Icon(Icons.Outlined.Edit, null) }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.remove_account), color = c.error) },
+                                                        onClick = {
+                                                            options = false
+                                                            removeTargetAccount = account
+                                                        },
+                                                        leadingIcon = { Icon(Icons.Outlined.PersonRemove, null, tint = c.error) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (!isDragging && index < orderedAccounts.lastIndex) {
+                                            HorizontalDivider()
+                                        }
                                     }
-                                    Icon(Icons.Outlined.ChevronRight, null)
                                 }
+                            }
+                            if (orderedAccounts.isNotEmpty()) {
                                 HorizontalDivider()
                             }
-                            CloudProviderType.cloudProviders.forEach { provider ->
-                                TextButton({ onAddAccount(provider) }) {
-                                    Icon(Icons.Outlined.Add, null)
-                                    Text(stringResource(R.string.connect_provider, provider.displayName))
-                                }
+                            TextButton(
+                                onClick = { showAddAccountDialog = true },
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                Icon(Icons.Outlined.AddCircleOutline, null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.add_account))
                             }
                         }
                         Spacer(Modifier.height(14.dp))
@@ -344,105 +688,93 @@ fun SettingsAndLogsScreen(
                         }
                         Spacer(Modifier.height(14.dp))
                     }
-                    if (show(SettingsSection.SYNC)) item(key = "sync_history_header") {
-                        val headerShape = if (historyExpanded && logs.isNotEmpty()) {
-                            RoundedCornerShape(topStart = 17.dp, topEnd = 17.dp)
-                        } else {
-                            RoundedCornerShape(17.dp)
-                        }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = headerShape,
-                            color = c.surface,
-                            border = BorderStroke(1.dp, c.outlineVariant)
-                        ) {
-                            Column {
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable { historyExpanded = !historyExpanded }
-                                        .padding(18.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Icon(Icons.Outlined.History, null, tint = c.primary)
-                                    Text(stringResource(R.string.sync_history), Modifier.weight(1f), style = t.titleMedium)
-                                    if (logs.isNotEmpty()) {
-                                        Text(
-                                            stringResource(R.string.sync_history_count, logs.size),
-                                            style = t.bodySmall,
-                                            color = c.onSurfaceVariant
-                                        )
-                                    }
-                                    Icon(
-                                        if (historyExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                        stringResource(if (historyExpanded) R.string.collapse_section else R.string.expand_section)
-                                    )
-                                }
-                                if (historyExpanded && logs.isEmpty()) {
-                                    Text(
-                                        stringResource(R.string.empty_history),
-                                        Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
-                                        color = c.onSurfaceVariant,
-                                        style = t.bodyMedium
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (show(SettingsSection.SYNC) && historyExpanded && logs.isNotEmpty()) {
-                        itemsIndexed(logs, key = { _, it -> "log_${it.id}" }) { index, log ->
-                            val isLast = index == logs.lastIndex
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = if (isLast) RoundedCornerShape(bottomStart = 17.dp, bottomEnd = 17.dp) else RoundedCornerShape(0.dp),
-                                color = c.surface,
-                                border = BorderStroke(1.dp, c.outlineVariant)
+                    if (show(SettingsSection.SYNC)) item(key = "sync_history_box") {
+                        val historyTitle = stringResource(R.string.sync_history)
+                        PenDockCard {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { historyExpanded = !historyExpanded }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    Modifier
+                                Icon(Icons.Outlined.History, null, tint = c.primary)
+                                Text(historyTitle, Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                if (logs.isNotEmpty()) {
+                                    Text(
+                                        stringResource(R.string.sync_history_count, logs.size),
+                                        style = t.bodySmall,
+                                        color = c.onSurfaceVariant
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val fmt = SimpleDateFormat("dd/MM HH:mm:ss", Locale.US)
+                                            val dump = logs.joinToString("\n") { log ->
+                                                "[${fmt.format(Date(log.timestamp))}] [${log.action.name}] ${log.fileName}: ${log.message}"
+                                            }
+                                            onCopyText(historyTitle, dump)
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.ContentCopy,
+                                            contentDescription = stringResource(R.string.copy_label, historyTitle),
+                                            tint = c.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    if (historyExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    stringResource(if (historyExpanded) R.string.collapse_section else R.string.expand_section)
+                                )
+                            }
+                            if (historyExpanded) {
+                                Spacer(Modifier.height(12.dp))
+                                Surface(
+                                    modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                        .heightIn(max = 400.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = c.surfaceVariant.copy(alpha = 0.35f),
+                                    border = BorderStroke(1.dp, c.outlineVariant)
                                 ) {
-                                    val color = when {
-                                        log.action == SyncAction.CONFLICT -> warningColor
-                                        !log.success || log.action == SyncAction.ERROR -> c.error
-                                        else -> c.onSecondaryContainer
-                                    }
-                                    Icon(if (log.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline, null, tint = color)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(log.fileName, style = t.titleSmall)
-                                        Text(log.message, style = t.bodySmall, color = c.onSurfaceVariant)
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
+                                    if (logs.isEmpty()) {
                                         Text(
-                                            stringResource(
-                                                when (log.action) {
-                                                    SyncAction.DOWNLOAD -> R.string.log_download
-                                                    SyncAction.UPLOAD -> R.string.log_upload
-                                                    SyncAction.CREATE -> R.string.create
-                                                    SyncAction.EXPORT -> R.string.log_export
-                                                    SyncAction.LINK_LOCAL -> R.string.link
-                                                    SyncAction.CONFLICT -> R.string.log_conflict
-                                                    SyncAction.RENAME -> R.string.rename
-                                                    SyncAction.TRASH -> R.string.trash
-                                                    SyncAction.ERROR -> R.string.log_error
+                                            stringResource(R.string.empty_history),
+                                            modifier = Modifier.padding(14.dp),
+                                            color = c.onSurfaceVariant,
+                                            style = t.bodyMedium
+                                        )
+                                    } else {
+                                        val fmt = remember { SimpleDateFormat("dd/MM HH:mm:ss", Locale.US) }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            logs.forEach { log ->
+                                                val lineColor = when {
+                                                    log.action == SyncAction.CONFLICT -> warningColor
+                                                    !log.success || log.action == SyncAction.ERROR -> c.error
+                                                    else -> c.onSurfaceVariant
                                                 }
-                                            ),
-                                            style = t.labelSmall,
-                                            color = color
-                                        )
-                                        Text(
-                                            SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(Date(log.timestamp)),
-                                            style = t.labelSmall,
-                                            color = c.onSurfaceVariant
-                                        )
+                                                Text(
+                                                    text = "[${fmt.format(Date(log.timestamp))}] ${log.fileName}: ${log.message}",
+                                                    style = t.bodySmall,
+                                                    color = lineColor
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                        Spacer(Modifier.height(14.dp))
                     }
                     if (!wide) item(key = "terms_spacer") { Spacer(Modifier.height(14.dp)) }
                     if (show(SettingsSection.ABOUT)) item(key = "about") {
@@ -526,6 +858,156 @@ fun SettingsAndLogsScreen(
                     Text(stringResource(R.string.cancel))
                 }
             }
+        )
+    }
+    if (showAddAccountDialog) {
+        AddAccountProviderDialog(
+            onDismiss = { showAddAccountDialog = false },
+            onSelectProvider = { provider ->
+                showAddAccountDialog = false
+                onAddAccount(provider)
+            }
+        )
+    }
+    if (editScanPath) {
+        var pathDraft by rememberSaveable(prefs.localScanPath) {
+            mutableStateOf(scanPathDisplay.trimEnd('/'))
+        }
+        val isBlockedCache = remember(pathDraft) {
+            CacheManager.isBlockedCacheScanPath(CacheManager.resolveLocalScanDir(pathDraft))
+        }
+        AlertDialog(
+            onDismissRequest = { editScanPath = false },
+            title = { Text(stringResource(R.string.local_scan_path_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.local_scan_path_dialog_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = pathDraft,
+                        onValueChange = { pathDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        isError = isBlockedCache,
+                        label = { Text(stringResource(R.string.local_scan_folder)) },
+                        supportingText = if (isBlockedCache) {
+                            { Text(stringResource(R.string.local_scan_path_cache_blocked), color = c.error) }
+                        } else null
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isBlockedCache,
+                    onClick = {
+                        editScanPath = false
+                        onLocalScanPathChange(pathDraft)
+                    }
+                ) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editScanPath = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    renameTargetAccount?.let { target ->
+        val currentLabel = resolvedAccountLabels[target.id] ?: target.provider.displayName
+        var nameDraft by remember(target.id) { mutableStateOf(currentLabel) }
+        val validation = remember(nameDraft, state.accounts, target.id) {
+            AccountLabels.validateRename(target.id, nameDraft, state.accounts)
+        }
+        val errorText = when (validation) {
+            AccountLabels.RenameValidation.Empty -> stringResource(R.string.cloud_account_name_empty)
+            AccountLabels.RenameValidation.Duplicate -> stringResource(R.string.cloud_account_name_duplicate)
+            is AccountLabels.RenameValidation.Valid -> null
+        }
+        AlertDialog(
+            onDismissRequest = { renameTargetAccount = null },
+            title = { Text(stringResource(R.string.rename_cloud_account)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        target.email,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { nameDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        isError = errorText != null,
+                        label = { Text(stringResource(R.string.cloud_account_name_hint)) },
+                        supportingText = errorText?.let { msg ->
+                            { Text(msg, color = c.error) }
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = validation is AccountLabels.RenameValidation.Valid,
+                    onClick = {
+                        onRenameAccount(target, nameDraft)
+                        renameTargetAccount = null
+                    }
+                ) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTargetAccount = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    removeTargetAccount?.let { acc ->
+        AlertDialog(
+            onDismissRequest = { removeTargetAccount = null },
+            title = { Text(stringResource(R.string.remove_title)) },
+            text = {
+                Text(stringResource(R.string.remove_confirmation, acc.email, acc.provider.displayName))
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        removeTargetAccount = null
+                        onRemoveAccount(acc)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.error)
+                ) {
+                    Text(stringResource(R.string.remove_account))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeTargetAccount = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    openInWpsErrorFileName?.let { fileName ->
+        SettingsFileOpenInWpsDialog(
+            fileName = fileName,
+            onDismiss = { openInWpsErrorFileName = null }
+        )
+    }
+    linkTargetFile?.let { file ->
+        SettingsLinkLocalFileDialog(
+            file = file,
+            cloudAccounts = cloudAccounts,
+            resolvedLabels = resolvedAccountLabels,
+            onListFolders = onListCloudFolders,
+            onLinkLocalFile = onLinkLocalFile,
+            onDismiss = { linkTargetFile = null }
         )
     }
 }

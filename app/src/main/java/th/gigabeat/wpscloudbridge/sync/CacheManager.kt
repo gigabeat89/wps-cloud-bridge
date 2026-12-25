@@ -170,5 +170,100 @@ class CacheManager(
             val ext = Environment.getExternalStorageDirectory()
             return File(ext, "PCEngine/Documents")
         }
+
+        fun resolveLocalScanDir(
+            customPath: String?,
+            externalRoot: File = Environment.getExternalStorageDirectory()
+        ): File {
+            val trimmed = customPath?.trim().orEmpty()
+            if (trimmed.isEmpty()) return File(externalRoot, DEFAULT_LOCAL_SCAN_RELATIVE_PATH)
+            val candidate = if (trimmed.startsWith("/")) {
+                File(trimmed)
+            } else {
+                File(externalRoot, trimmed.trimStart('/'))
+            }
+            return candidate
+        }
+
+        fun formatLocalScanPathDisplay(
+            dir: File,
+            externalRoot: File = Environment.getExternalStorageDirectory()
+        ): String {
+            val rootPath = externalRoot.absolutePath.trimEnd('/')
+            val absPath = dir.absolutePath.trimEnd('/')
+            val relative = when {
+                absPath == rootPath -> ""
+                absPath.startsWith("$rootPath/") -> absPath.removePrefix("$rootPath/")
+                else -> return "${absPath.trimEnd('/')}/"
+            }
+            return if (relative.isEmpty()) "/" else "$relative/"
+        }
+
+        fun parseTreeDocumentIdToPath(
+            documentId: String?,
+            externalRoot: File = Environment.getExternalStorageDirectory()
+        ): String? {
+            if (documentId.isNullOrBlank()) return null
+            val parts = documentId.split(':', limit = 2)
+            if (parts.size != 2) return null
+            val volume = parts[0]
+            val subPath = parts[1].trim('/')
+            return if (volume.equals("primary", ignoreCase = true)) {
+                if (subPath.isEmpty()) externalRoot.absolutePath
+                else File(externalRoot, subPath).absolutePath
+            } else {
+                null
+            }
+        }
+
+        /**
+         * Detects whether a local document currently has a WPS/Office lock file in the same directory.
+         * Confirmed on HarmonyOS MatePad: WPS Office PC (com.huawei.hsl) creates `.~<fileName>`.
+         */
+        fun isLocalFileOpenInWps(file: File): Boolean {
+            val parent = file.parentFile ?: return false
+            val name = file.name
+            if (name.isBlank()) return false
+            val candidates = mutableListOf(
+                ".~$name",
+                "~\$$name",
+                ".~lock.$name#"
+            )
+            if (name.length > 2) {
+                candidates.add("~$" + name.substring(2))
+            }
+            return candidates.any { lockName ->
+                val lockFile = File(parent, lockName)
+                lockFile.exists() && lockFile.isFile
+            }
+        }
+
+        fun isBlockedCacheScanPath(
+            dir: File,
+            externalRoot: File = Environment.getExternalStorageDirectory()
+        ): Boolean {
+            val rootNorm = normalizePathForCompare(externalRoot, externalRoot)
+            val targetNorm = normalizePathForCompare(dir, externalRoot)
+            val cacheRootNorm = "$rootNorm/PCEngine/Documents/.cloud_work".lowercase()
+            val appDataNorm = "$rootNorm/Android/data/th.gigabeat.wpscloudbridge".lowercase()
+            val targetLower = targetNorm.lowercase()
+            return targetLower == cacheRootNorm ||
+                targetLower.startsWith("$cacheRootNorm/") ||
+                targetLower == appDataNorm ||
+                targetLower.startsWith("$appDataNorm/")
+        }
+
+        private fun normalizePathForCompare(file: File, externalRoot: File): String {
+            val rootPath = externalRoot.toPath().normalize().toString().trimEnd('/')
+            var normalized = file.toPath().normalize().toString().trimEnd('/')
+            if (normalized == "/sdcard") {
+                normalized = rootPath
+            } else if (normalized.startsWith("/sdcard/")) {
+                normalized = rootPath + normalized.removePrefix("/sdcard")
+            }
+            return normalized
+        }
+
+        const val DEFAULT_LOCAL_SCAN_RELATIVE_PATH = "PCEngine/Documents"
     }
 }

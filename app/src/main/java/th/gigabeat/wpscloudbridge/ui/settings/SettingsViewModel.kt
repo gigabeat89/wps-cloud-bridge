@@ -3,12 +3,16 @@ package th.gigabeat.wpscloudbridge.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -16,12 +20,19 @@ import th.gigabeat.wpscloudbridge.AppContainer
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.auth.OAuthClientConfig
 import th.gigabeat.wpscloudbridge.data.local.AppSettings
-import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
+import th.gigabeat.wpscloudbridge.data.local.db.AccountLabels
+import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.SyncLogEntity
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
+import th.gigabeat.wpscloudbridge.domain.model.CloudItem
+import th.gigabeat.wpscloudbridge.sync.CacheManager
+import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkDuplicateResolution
+import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkLocalOutcome
+import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.OpenOutcome
 import th.gigabeat.wpscloudbridge.util.FileUtils
+import java.io.File
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
@@ -34,12 +45,15 @@ data class SettingsUiState(
     val pendingQueue: List<TrackedFileEntity> = emptyList(),
     val accounts: List<AccountEntity> = emptyList(),
     val accountProviders: List<CloudProviderType> = emptyList(),
-    val allTrackedFiles: List<TrackedFileEntity> = emptyList()
+    val allTrackedFiles: List<TrackedFileEntity> = emptyList(),
+    val localScanFiles: List<File> = emptyList()
 )
 
 class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _cacheSizeBytes = MutableStateFlow(0L)
+    private val _localScanFiles = MutableStateFlow<List<File>>(emptyList())
+    private var localScanJob: Job? = null
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents = _toastEvents.asSharedFlow()
 
@@ -47,12 +61,13 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         container.settingsRepository.settingsFlow,
         container.oauthConfigRepository.configFlow,
         _cacheSizeBytes,
-        container.database.syncLogDao().observeRecent(100),
+        container.database.syncLogDao().observeRecent(1000),
         combine(
             container.database.accountDao().observeAll(),
-            container.database.trackedFileDao().observeAll()
-        ) { accounts, tracked -> accounts to tracked }
-    ) { settings, oauth, cacheBytes, logs, (accounts, allTracked) ->
+            container.database.trackedFileDao().observeAll(),
+            _localScanFiles
+        ) { accounts, tracked, localFiles -> Triple(accounts, tracked, localFiles) }
+    ) { settings, oauth, cacheBytes, logs, (accounts, allTracked, localFiles) ->
         val pending = allTracked.filter { it.syncStatus != SyncStatus.SYNCED }
         val offline = allTracked.filter { it.isPinned }
         val offlineUnsynced = offline.count { it.syncStatus != SyncStatus.SYNCED }
@@ -68,7 +83,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             pendingQueue = pending,
             accounts = accounts,
             accountProviders = accounts.map { it.provider },
-            allTrackedFiles = allTracked
+            allTrackedFiles = allTracked,
+            localScanFiles = localFiles
         )
     }.stateIn(
         scope = viewModelScope,
@@ -78,6 +94,111 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         refreshCacheSize()
+        viewModelScope.launch {
+            container.settingsRepository.settingsFlow
+                .map { it.localScanPath }
+                .distinctUntilChanged()
+                .collect { path ->
+                    refreshLocalScanFiles(path)
+                }
+        }
+    }
+
+    fun refreshLocalScanFiles(pathOverride: String? = null) {
+        localScanJob?.cancel()
+        localScanJob = viewModelScope.launch {
+            val path = pathOverride ?: container.settingsRepository.settingsFlow.first().localScanPath
+            val files = withContext(Dispatchers.IO) {
+                val dir = CacheManager.resolveLocalScanDir(path)
+                if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
+                dir.listFiles()
+                    .orEmpty()
+                    .asSequence()
+                    .filter { file ->
+                        file.isFile &&
+                            !file.name.startsWith(".") &&
+                            file.extension.lowercase() in CloudItem.SUPPORTED_OFFICE_EXTENSIONS
+                    }
+                    .sortedByDescending { it.lastModified() }
+                    .take(20)
+                    .toList()
+            }
+            _localScanFiles.value = files
+        }
+    }
+
+    fun setFloatingPillEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setFloatingPillEnabled(enabled)
+        }
+    }
+
+    fun listCloudFolders(
+        account: AccountEntity,
+        folderId: String?,
+        onResult: (Result<List<CloudItem>>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    container.providerFor(account.provider)
+                        .listChildren(account.id, folderId)
+                        .filter { it.isFolder }
+                        .sortedBy { it.name.lowercase() }
+                }
+            }
+            onResult(result)
+        }
+    }
+
+    fun linkLocalFile(
+        file: File,
+        account: AccountEntity,
+        parentFolderId: String?,
+        sourcePathDisplay: String,
+        openAndDeleteLocal: Boolean,
+        duplicateResolution: LinkDuplicateResolution,
+        onComplete: (LinkLocalOutcome) -> Unit
+    ) {
+        viewModelScope.launch {
+            val stillExists = withContext(Dispatchers.IO) { file.exists() && file.isFile }
+            if (!stillExists) {
+                val msg = container.appString(R.string.transfer_missing_file)
+                _toastEvents.emit(msg)
+                refreshLocalScanFiles()
+                onComplete(LinkLocalOutcome.Error(msg))
+                return@launch
+            }
+            val outcome = withContext(Dispatchers.IO) {
+                container.syncCoordinator.linkLocalFileToCloud(
+                    localSourceFile = file,
+                    accountId = account.id,
+                    parentFolderId = parentFolderId,
+                    sourcePathDisplay = sourcePathDisplay,
+                    openAndDeleteLocal = openAndDeleteLocal,
+                    duplicateResolution = duplicateResolution
+                )
+            }
+            when (outcome) {
+                is LinkLocalOutcome.DuplicateFound -> onComplete(outcome)
+                is LinkLocalOutcome.Error -> {
+                    _toastEvents.emit(outcome.message)
+                    onComplete(outcome)
+                }
+                is LinkLocalOutcome.Success -> {
+                    if (outcome.openOutcome is OpenOutcome.Error) {
+                        _toastEvents.emit(outcome.openOutcome.message)
+                        onComplete(LinkLocalOutcome.Error(outcome.openOutcome.message, outcome.openOutcome.cause))
+                    } else {
+                        val accountLabel = AccountLabels.resolveFor(account, uiState.value.accounts)
+                        val msgRes = if (openAndDeleteLocal) R.string.linked_file_deleted else R.string.linked_file
+                        _toastEvents.emit(container.appString(msgRes, file.name, accountLabel))
+                        refreshLocalScanFiles()
+                        onComplete(outcome)
+                    }
+                }
+            }
+        }
     }
 
     fun refreshCacheSize() {
@@ -105,6 +226,41 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     fun setCacheMaxSizeMb(mb: Int) {
         viewModelScope.launch {
             container.settingsRepository.setCacheMaxSizeMb(mb)
+        }
+    }
+
+    fun setLocalScanPath(path: String) {
+        viewModelScope.launch {
+            val trimmed = path.trim()
+            val defaultDir = CacheManager.pcEngineDocumentsDir()
+            val resolved = CacheManager.resolveLocalScanDir(trimmed)
+            if (CacheManager.isBlockedCacheScanPath(resolved)) {
+                _toastEvents.emit(container.appString(R.string.local_scan_path_cache_blocked))
+                return@launch
+            }
+            val normalized = if (resolved.absolutePath.trimEnd('/') == defaultDir.absolutePath.trimEnd('/')) {
+                ""
+            } else {
+                resolved.absolutePath
+            }
+            container.settingsRepository.setLocalScanPath(normalized)
+            if (normalized.isEmpty()) {
+                _toastEvents.emit(container.appString(R.string.local_scan_path_reset))
+            } else {
+                _toastEvents.emit(
+                    container.appString(
+                        R.string.local_scan_path_saved,
+                        CacheManager.formatLocalScanPathDisplay(resolved)
+                    )
+                )
+            }
+        }
+    }
+
+    fun resetLocalScanPath() {
+        viewModelScope.launch {
+            container.settingsRepository.setLocalScanPath("")
+            _toastEvents.emit(container.appString(R.string.local_scan_path_reset))
         }
     }
 
@@ -137,6 +293,37 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     fun retryUpload(tracked: TrackedFileEntity) {
         container.syncCoordinator.forceSync(tracked.localKey)
         viewModelScope.launch { _toastEvents.emit(container.appString(R.string.retry_queued)) }
+    }
+
+    fun renameAccount(account: AccountEntity, newLabel: String) {
+        viewModelScope.launch {
+            val allAccounts = withContext(Dispatchers.IO) {
+                container.database.accountDao().getAll()
+            }
+            when (val validation = th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.validateRename(account.id, newLabel, allAccounts)) {
+                is th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.RenameValidation.Empty -> {
+                    _toastEvents.emit(container.appString(R.string.cloud_account_name_empty))
+                }
+                is th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.RenameValidation.Duplicate -> {
+                    _toastEvents.emit(container.appString(R.string.cloud_account_name_duplicate))
+                }
+                is th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.RenameValidation.Valid -> {
+                    withContext(Dispatchers.IO) {
+                        container.database.accountDao().updateCustomLabel(account.id, validation.normalizedName)
+                    }
+                    _toastEvents.emit(container.appString(R.string.cloud_account_renamed, validation.normalizedName))
+                }
+            }
+        }
+    }
+
+    fun reorderAccounts(orderedIds: List<String>) {
+        if (orderedIds.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.database.accountDao().updateSortOrders(orderedIds)
+            }
+        }
     }
 
     fun saveCustomOAuthClientIds(googleClientId: String, oneDriveClientId: String) {

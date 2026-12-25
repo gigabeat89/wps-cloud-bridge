@@ -50,11 +50,17 @@ class OverlayController(
     private var dockedOnRight = true
     private var isShowing = false
     private var attachJob: Job? = null
+    private var scanJob: Job? = null
+    private var cachedScanDirPath: String? = null
+    private var cachedLocalUnlinkedFiles: List<File> = emptyList()
+    private var cachedLocalHasMore: Boolean = false
     private var lastStatus: SyncStatus? = null
     private var lastTracked: List<TrackedFileEntity> = emptyList()
     private var lastLogs: List<SyncLogEntity> = emptyList()
     private var lastAccounts: List<AccountEntity> = emptyList()
     private var activeKey: String? = null
+    private var localScanPath: String = ""
+    private var floatingPillEnabled: Boolean = true
 
     private val minimizeRunnable = Runnable {
         pillView?.setTucked(true)
@@ -66,17 +72,28 @@ class OverlayController(
                 container.syncCoordinator.trackedFilesFlow,
                 container.syncCoordinator.recentLogsFlow,
                 container.database.accountDao().observeAll(),
-                container.syncCoordinator.activeTrackedFileKey
-            ) { tracked, logs, accounts, currentKey ->
-                Snapshot(tracked, logs, accounts, currentKey)
+                container.syncCoordinator.activeTrackedFileKey,
+                container.settingsRepository.settingsFlow
+            ) { tracked, logs, accounts, currentKey, settings ->
+                Snapshot(tracked, logs, accounts, currentKey, settings.localScanPath, settings.floatingPillEnabled)
             }.collect { snap ->
+                val scanPathChanged = snap.localScanPath != localScanPath
                 lastTracked = snap.tracked
                 lastLogs = snap.logs
                 lastAccounts = snap.accounts
                 activeKey = snap.activeKey
+                localScanPath = snap.localScanPath
+                floatingPillEnabled = snap.floatingPillEnabled
+                if (!floatingPillEnabled) {
+                    hideAllImmediate()
+                    return@collect
+                }
+                if (scanPathChanged) {
+                    cachedScanDirPath = null
+                }
                 updatePillUi()
                 if (drawerView != null) {
-                    refreshDrawer()
+                    refreshDrawer(rescanLocal = scanPathChanged)
                 }
             }
         }
@@ -84,17 +101,18 @@ class OverlayController(
 
     fun showPill() {
         mainHandler.post {
-            if (!Settings.canDrawOverlays(context)) return@post
+            if (!floatingPillEnabled || !Settings.canDrawOverlays(context)) return@post
             if ((isShowing && pillView != null) || attachJob?.isActive == true) return@post
 
             val dm = context.resources.displayMetrics
             val screenH = dm.heightPixels
             attachJob = scope.launch(Dispatchers.IO) {
                 val settings = container.settingsRepository.settingsFlow.first()
+                if (!settings.floatingPillEnabled) return@launch
                 val yFrac = settings.pillYFraction
                 val onRight = settings.pillOnRight
                 withContext(Dispatchers.Main) {
-                    if (isShowing && pillView != null) return@withContext
+                    if (!floatingPillEnabled || (isShowing && pillView != null)) return@withContext
                     dark = settings.darkTheme ?: ((context.resources.configuration.uiMode and
                         android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES)
                     dockedOnRight = onRight
@@ -176,16 +194,18 @@ class OverlayController(
     fun isDrawerOpen(): Boolean = drawerView != null
 
     fun hideAll() {
-        mainHandler.post {
-            attachJob?.cancel()
-            attachJob = null
-            mainHandler.removeCallbacks(minimizeRunnable)
-            closeDrawerInternal()
-            pillView?.detach(windowManager)
-            pillView = null
-            pillParams = null
-            isShowing = false
-        }
+        mainHandler.post { hideAllImmediate() }
+    }
+
+    private fun hideAllImmediate() {
+        attachJob?.cancel()
+        attachJob = null
+        mainHandler.removeCallbacks(minimizeRunnable)
+        closeDrawerInternal()
+        pillView?.detach(windowManager)
+        pillView = null
+        pillParams = null
+        isShowing = false
     }
 
     private fun openDrawer() {
@@ -197,9 +217,15 @@ class OverlayController(
             dockOnRight = dockedOnRight,
             onClose = { closeDrawer() },
             onOpenApp = {
-                hideAll()
+                hideAllImmediate()
                 val intent = Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    )
+                    putExtra(MainActivity.EXTRA_OPEN_BROWSER, true)
                 }
                 context.startActivity(intent)
             },
@@ -234,17 +260,61 @@ class OverlayController(
                     container.syncCoordinator.openCloudFile(entity.accountId, item)
                 }
             },
-            onLinkLocalFile = { file, account ->
+            onListFolders = { account, folderId, onResult ->
                 scope.launch(Dispatchers.IO) {
-                    val outcome = container.syncCoordinator.linkLocalFileToCloud(file, account.id)
+                    val result = runCatching {
+                        container.providerFor(account.provider)
+                            .listChildren(account.id, folderId)
+                            .filter { it.isFolder }
+                            .sortedBy { it.name.lowercase() }
+                    }
                     withContext(Dispatchers.Main) {
-                        val msg = if (outcome is th.gigabeat.wpscloudbridge.sync.SyncCoordinator.OpenOutcome.Error) {
-                            outcome.message
-                        } else {
-                            context.appString(R.string.linked_file, file.name, account.provider.displayName)
+                        onResult(result)
+                    }
+                }
+            },
+            onRescanLocal = {
+                refreshDrawer(rescanLocal = true)
+            },
+            onLinkLocalFile = { file, account, parentFolderId, sourcePathDisplay, openAndDeleteLocal, duplicateResolution, onComplete ->
+                scope.launch(Dispatchers.IO) {
+                    val outcome = container.syncCoordinator.linkLocalFileToCloud(
+                        localSourceFile = file,
+                        accountId = account.id,
+                        parentFolderId = parentFolderId,
+                        sourcePathDisplay = sourcePathDisplay,
+                        openAndDeleteLocal = openAndDeleteLocal,
+                        duplicateResolution = duplicateResolution
+                    )
+                    withContext(Dispatchers.Main) {
+                        when (outcome) {
+                            is th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkLocalOutcome.DuplicateFound -> {
+                                onComplete(outcome)
+                            }
+                            is th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkLocalOutcome.Error -> {
+                                Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+                                onComplete(outcome)
+                            }
+                            is th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkLocalOutcome.Success -> {
+                                if (outcome.openOutcome is th.gigabeat.wpscloudbridge.sync.SyncCoordinator.OpenOutcome.Error) {
+                                    Toast.makeText(context, outcome.openOutcome.message, Toast.LENGTH_LONG).show()
+                                    onComplete(
+                                        th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkLocalOutcome.Error(
+                                            outcome.openOutcome.message,
+                                            outcome.openOutcome.cause
+                                        )
+                                    )
+                                } else {
+                                    val msgRes = if (openAndDeleteLocal) R.string.linked_file_deleted else R.string.linked_file
+                                    val accountLabel = th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveFor(account, lastAccounts)
+                                    val msg = context.appString(msgRes, file.name, accountLabel)
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    cachedScanDirPath = null
+                                    onComplete(outcome)
+                                    closeDrawer()
+                                }
+                            }
                         }
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        closeDrawer()
                     }
                 }
             }
@@ -269,50 +339,86 @@ class OverlayController(
             val active = lastTracked.firstOrNull { it.localKey == activeKey }
                 ?: lastTracked.firstOrNull { it.syncStatus == SyncStatus.CONFLICT }
                 ?: lastTracked.firstOrNull()
-            drawer.render(active, lastTracked, lastLogs, lastAccounts, emptyList())
+            val scanDir = CacheManager.resolveLocalScanDir(localScanPath)
+            val initialLocal = if (cachedScanDirPath == scanDir.absolutePath) cachedLocalUnlinkedFiles else emptyList()
+            val initialHasMore = if (cachedScanDirPath == scanDir.absolutePath) cachedLocalHasMore else false
+            drawer.render(active, lastTracked, lastLogs, lastAccounts, initialLocal, initialHasMore, currentScanPathDisplay())
             drawer.animateOpen()
-            refreshDrawer()
+            refreshDrawer(rescanLocal = true)
         } catch (_: Exception) {
             drawerView = null
             pillView?.emergeAfterDrawer(delayMs = 0L)
         }
     }
 
-    private fun refreshDrawer() {
+    private fun refreshDrawer(rescanLocal: Boolean = false) {
         val drawer = drawerView ?: return
         val active = lastTracked.firstOrNull { it.localKey == activeKey }
             ?: lastTracked.firstOrNull { it.syncStatus == SyncStatus.CONFLICT }
             ?: lastTracked.firstOrNull()
 
-        scope.launch(Dispatchers.IO) {
-            val unlinked = scanRecentLocalDocs()
+        val scanDir = CacheManager.resolveLocalScanDir(localScanPath)
+        val scanPathDisplay = CacheManager.formatLocalScanPathDisplay(scanDir)
+        if (!rescanLocal && cachedScanDirPath == scanDir.absolutePath) {
+            drawer.render(active, lastTracked, lastLogs, lastAccounts, cachedLocalUnlinkedFiles, cachedLocalHasMore, scanPathDisplay)
+            return
+        }
+        scanJob?.cancel()
+        scanJob = scope.launch(Dispatchers.IO) {
+            val result = scanRecentLocalDocs(scanDir)
             withContext(Dispatchers.Main) {
+                cachedScanDirPath = scanDir.absolutePath
+                cachedLocalUnlinkedFiles = result.files
+                cachedLocalHasMore = result.hasMore
                 if (drawerView === drawer) {
-                    drawer.render(active, lastTracked, lastLogs, lastAccounts, unlinked)
+                    val latestActive = lastTracked.firstOrNull { it.localKey == activeKey }
+                        ?: lastTracked.firstOrNull { it.syncStatus == SyncStatus.CONFLICT }
+                        ?: lastTracked.firstOrNull()
+                    drawer.render(
+                        latestActive,
+                        lastTracked,
+                        lastLogs,
+                        lastAccounts,
+                        result.files,
+                        result.hasMore,
+                        scanPathDisplay
+                    )
                 }
             }
         }
     }
 
-    private fun scanRecentLocalDocs(): List<File> {
-        val dir = CacheManager.pcEngineDocumentsDir()
-        if (!dir.exists() || !dir.isDirectory) return emptyList()
-        val cachePath = CacheManager.defaultCacheRootDir().absolutePath
-        return dir.walkTopDown()
-            .maxDepth(3)
+    private fun currentScanPathDisplay(): String =
+        CacheManager.formatLocalScanPathDisplay(CacheManager.resolveLocalScanDir(localScanPath))
+
+    private data class LocalScanResult(
+        val files: List<File>,
+        val hasMore: Boolean
+    )
+
+    private fun scanRecentLocalDocs(dir: File): LocalScanResult {
+        if (!dir.exists() || !dir.isDirectory) return LocalScanResult(emptyList(), false)
+        val children = dir.listFiles() ?: return LocalScanResult(emptyList(), false)
+        val matched = children.asSequence()
             .filter { file ->
                 file.isFile &&
-                    !file.absolutePath.startsWith(cachePath) &&
                     !file.name.startsWith(".") &&
                     file.extension.lowercase() in CloudItem.SUPPORTED_OFFICE_EXTENSIONS
             }
             .sortedByDescending { it.lastModified() }
-            .take(10)
+            .take(MAX_LOCAL_RESULTS + 1)
             .toList()
+        val hasMore = matched.size > MAX_LOCAL_RESULTS
+        return LocalScanResult(
+            files = if (hasMore) matched.take(MAX_LOCAL_RESULTS) else matched,
+            hasMore = hasMore
+        )
     }
 
     private fun closeDrawer() {
         mainHandler.post {
+            scanJob?.cancel()
+            scanJob = null
             val drawer = drawerView ?: return@post
             drawer.animateClose {
                 if (drawerView === drawer) {
@@ -326,6 +432,8 @@ class OverlayController(
     }
 
     private fun closeDrawerInternal() {
+        scanJob?.cancel()
+        scanJob = null
         drawerView?.let { v ->
             v.cancelAnimations()
             runCatching { windowManager.removeView(v) }
@@ -400,12 +508,15 @@ class OverlayController(
         val tracked: List<TrackedFileEntity>,
         val logs: List<SyncLogEntity>,
         val accounts: List<AccountEntity>,
-        val activeKey: String?
+        val activeKey: String?,
+        val localScanPath: String,
+        val floatingPillEnabled: Boolean
     )
 
     companion object {
         private const val TAG = "WpsOverlay"
         private const val IDLE_MINIMIZE_DELAY_MS = 2500L
+        private const val MAX_LOCAL_RESULTS = 5
         const val PILL_WINDOW_TITLE = "WpsCloudSyncTab"
         const val DRAWER_WINDOW_TITLE = "WpsCloudSyncDrawer"
     }

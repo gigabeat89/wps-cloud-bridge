@@ -4,15 +4,16 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface AccountDao {
-    @Query("SELECT * FROM accounts ORDER BY addedAt ASC")
+    @Query("SELECT * FROM accounts ORDER BY sortOrder ASC, addedAt ASC")
     fun observeAll(): Flow<List<AccountEntity>>
 
-    @Query("SELECT * FROM accounts ORDER BY addedAt ASC")
+    @Query("SELECT * FROM accounts ORDER BY sortOrder ASC, addedAt ASC")
     suspend fun getAll(): List<AccountEntity>
 
     @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
@@ -20,6 +21,19 @@ interface AccountDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(account: AccountEntity)
+
+    @Query("UPDATE accounts SET customLabel = :customLabel WHERE id = :id")
+    suspend fun updateCustomLabel(id: String, customLabel: String)
+
+    @Query("UPDATE accounts SET sortOrder = :sortOrder WHERE id = :id")
+    suspend fun updateSortOrder(id: String, sortOrder: Int)
+
+    @Transaction
+    suspend fun updateSortOrders(orderedIds: List<String>) {
+        orderedIds.forEachIndexed { index, id ->
+            updateSortOrder(id, index)
+        }
+    }
 
     @Query("DELETE FROM accounts WHERE id = :id")
     suspend fun deleteById(id: String)
@@ -73,7 +87,7 @@ interface TrackedFileDao {
 @Dao
 interface SyncLogDao {
     @Query("SELECT * FROM sync_logs ORDER BY timestamp DESC LIMIT :limit")
-    fun observeRecent(limit: Int = 100): Flow<List<SyncLogEntity>>
+    fun observeRecent(limit: Int = 50): Flow<List<SyncLogEntity>>
 
     @Insert
     suspend fun insert(log: SyncLogEntity)

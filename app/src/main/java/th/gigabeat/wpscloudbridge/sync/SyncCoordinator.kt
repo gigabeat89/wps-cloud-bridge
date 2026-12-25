@@ -73,6 +73,21 @@ class SyncCoordinator(
         data class Error(val message: String, val cause: Throwable? = null) : OpenOutcome()
     }
 
+    enum class LinkDuplicateResolution {
+        ASK,
+        OVERWRITE,
+        KEEP_BOTH
+    }
+
+    sealed class LinkLocalOutcome {
+        data class Success(val openOutcome: OpenOutcome) : LinkLocalOutcome()
+        data class DuplicateFound(
+            val existingItem: CloudItem,
+            val suggestedUniqueName: String
+        ) : LinkLocalOutcome()
+        data class Error(val message: String, val cause: Throwable? = null) : LinkLocalOutcome()
+    }
+
     sealed class OfflineResult {
         data class Saved(val trackedFile: TrackedFileEntity, val alreadyLocal: Boolean) : OfflineResult()
         data class Error(val message: String, val cause: Throwable? = null) : OfflineResult()
@@ -113,7 +128,7 @@ class SyncCoordinator(
 
     val trackedFilesFlow: Flow<List<TrackedFileEntity>> = trackedFileDao.observeAll()
     val attentionFilesFlow: Flow<List<TrackedFileEntity>> = trackedFileDao.observeAttentionNeeded()
-    val recentLogsFlow: Flow<List<SyncLogEntity>> = syncLogDao.observeRecent(100)
+    val recentLogsFlow: Flow<List<SyncLogEntity>> = syncLogDao.observeRecent(50)
 
     private val conflictResolver = ConflictResolver(
         trackedFileDao = trackedFileDao,
@@ -683,24 +698,75 @@ class SyncCoordinator(
         localSourceFile: File,
         accountId: String,
         parentFolderId: String? = null,
-        sourcePathDisplay: String = ""
-    ): OpenOutcome {
+        sourcePathDisplay: String = "",
+        openAndDeleteLocal: Boolean = true,
+        duplicateResolution: LinkDuplicateResolution = LinkDuplicateResolution.ASK
+    ): LinkLocalOutcome {
         if (!localSourceFile.exists() || !localSourceFile.isFile) {
-            return OpenOutcome.Error(context.appString(R.string.missing_local))
+            return LinkLocalOutcome.Error(context.appString(R.string.missing_local))
         }
         val account = accountDao.getById(accountId)
-            ?: return OpenOutcome.Error(context.appString(R.string.missing_destination))
+            ?: return LinkLocalOutcome.Error(context.appString(R.string.missing_destination))
         val provider = providerByType(account.provider)
         val mimeType = FileUtils.mimeTypeForFileName(localSourceFile.name)
 
         return try {
-            val created = provider.uploadNewFile(
-                accountId = accountId,
-                parentFolderId = parentFolderId,
-                fileName = localSourceFile.name,
-                mimeType = mimeType,
-                sourceFile = localSourceFile
-            )
+            val existingChildren = provider.listChildren(accountId, parentFolderId)
+            val existingFileNamesLower = existingChildren
+                .filter { !it.isFolder }
+                .map { it.name.lowercase() }
+                .toSet()
+            val duplicate = existingChildren.firstOrNull {
+                !it.isFolder && it.name.equals(localSourceFile.name, ignoreCase = true)
+            }
+
+            val created = when {
+                duplicate != null && duplicateResolution == LinkDuplicateResolution.ASK -> {
+                    val suggested = generateUniqueName(
+                        baseName = localSourceFile.name,
+                        isFolder = false,
+                        existingLowerNames = existingFileNamesLower
+                    )
+                    return LinkLocalOutcome.DuplicateFound(duplicate, suggested)
+                }
+                duplicate != null && duplicateResolution == LinkDuplicateResolution.OVERWRITE -> {
+                    provider.replaceFileContent(
+                        accountId = accountId,
+                        fileId = duplicate.id,
+                        mimeType = mimeType,
+                        sourceFile = localSourceFile
+                    )
+                }
+                duplicate != null && duplicateResolution == LinkDuplicateResolution.KEEP_BOTH -> {
+                    val uniqueName = generateUniqueName(
+                        baseName = localSourceFile.name,
+                        isFolder = false,
+                        existingLowerNames = existingFileNamesLower
+                    )
+                    provider.uploadNewFile(
+                        accountId = accountId,
+                        parentFolderId = parentFolderId,
+                        fileName = uniqueName,
+                        mimeType = mimeType,
+                        sourceFile = localSourceFile
+                    )
+                }
+                else -> {
+                    provider.uploadNewFile(
+                        accountId = accountId,
+                        parentFolderId = parentFolderId,
+                        fileName = localSourceFile.name,
+                        mimeType = mimeType,
+                        sourceFile = localSourceFile
+                    )
+                }
+            }
+
+            val effectivePathDisplay = if (sourcePathDisplay.endsWith(localSourceFile.name) && created.name != localSourceFile.name) {
+                sourcePathDisplay.removeSuffix(localSourceFile.name) + created.name
+            } else {
+                sourcePathDisplay
+            }
             val cacheFile = cacheManager.localFileFor(accountId, created.id, created.name)
             cacheFile.parentFile?.mkdirs()
             withContext(Dispatchers.IO) { localSourceFile.copyTo(cacheFile, overwrite = true) }
@@ -713,7 +779,7 @@ class SyncCoordinator(
                 remoteFileId = created.id,
                 parentRemoteId = created.parentId ?: parentFolderId,
                 remotePathDisplay = resolveSourcePathDisplay(
-                    explicitPath = sourcePathDisplay,
+                    explicitPath = effectivePathDisplay,
                     itemPath = created.pathDisplay,
                     existingPath = "",
                     fileName = created.name
@@ -733,11 +799,29 @@ class SyncCoordinator(
             )
             trackedFileDao.upsert(tracked)
             withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(tracked.localKey, created.name, cacheFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
-            logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, context.appString(R.string.linked_local, account.provider.displayName), true)
-            launchAndTrack(tracked, cacheFile)
+            if (openAndDeleteLocal) {
+                val isSameFile = withContext(Dispatchers.IO) {
+                    runCatching { localSourceFile.canonicalPath == cacheFile.canonicalPath }.getOrDefault(false)
+                }
+                val deletedLocal = if (!isSameFile) {
+                    withContext(Dispatchers.IO) { runCatching { localSourceFile.delete() }.getOrDefault(false) }
+                } else {
+                    false
+                }
+                val logMessage = if (deletedLocal) {
+                    context.appString(R.string.linked_local_deleted, account.provider.displayName)
+                } else {
+                    context.appString(R.string.linked_local, account.provider.displayName)
+                }
+                logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, logMessage, true)
+                LinkLocalOutcome.Success(launchAndTrack(tracked, cacheFile))
+            } else {
+                logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, context.appString(R.string.linked_local, account.provider.displayName), true)
+                LinkLocalOutcome.Success(OpenOutcome.OpenedInWps(tracked, "LINKED"))
+            }
         } catch (e: Exception) {
             logAction(accountId, null, localSourceFile.name, SyncAction.ERROR, context.appString(R.string.link_failed, e.message.orEmpty()), false)
-            OpenOutcome.Error(context.appString(R.string.cloud_link_failed, e.message.orEmpty()), e)
+            LinkLocalOutcome.Error(context.appString(R.string.cloud_link_failed, e.message.orEmpty()), e)
         }
     }
 

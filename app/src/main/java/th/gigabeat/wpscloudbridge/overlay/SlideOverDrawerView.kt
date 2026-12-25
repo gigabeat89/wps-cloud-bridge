@@ -5,29 +5,51 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
+import android.os.Build
+import android.text.TextUtils
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
+import th.gigabeat.wpscloudbridge.data.local.db.AccountLabels
+import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.SyncLogEntity
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
+import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
+import th.gigabeat.wpscloudbridge.sync.CacheManager
+import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkDuplicateResolution
+import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkLocalOutcome
 import th.gigabeat.wpscloudbridge.util.FileUtils
+import th.gigabeat.wpscloudbridge.util.SourcePathFormatter
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,16 +70,30 @@ class SlideOverDrawerView(
     private val onForceSync: (TrackedFileEntity) -> Unit,
     private val onResolveConflict: (TrackedFileEntity, ConflictResolutionChoice) -> Unit,
     private val onOpenTrackedFile: (TrackedFileEntity) -> Unit,
-    private val onLinkLocalFile: (File, AccountEntity) -> Unit
+    private val onListFolders: (AccountEntity, String?, (Result<List<CloudItem>>) -> Unit) -> Unit,
+    private val onRescanLocal: () -> Unit = {},
+    private val onLinkLocalFile: (File, AccountEntity, String?, String, Boolean, LinkDuplicateResolution, (LinkLocalOutcome) -> Unit) -> Unit
 ) : FrameLayout(context) {
 
     private val palette = OverlayStyle(dark)
+    private val drawerPrefs = context.applicationContext.getSharedPreferences("overlay_drawer_prefs", Context.MODE_PRIVATE)
     private val panelWidth = dp(410).coerceAtMost(resources.displayMetrics.widthPixels)
     private val scrim: View
     private val panel: LinearLayout
     private val contentContainer: LinearLayout
-    private var showLocalPicker = false
+    private var conflictExpanded = drawerPrefs.getBoolean(PREF_CONFLICT_EXPANDED, true)
+    private var linkLocalExpanded = drawerPrefs.getBoolean(PREF_LINK_LOCAL_EXPANDED, true)
+    private var recentExpanded = drawerPrefs.getBoolean(PREF_RECENT_EXPANDED, true)
+    private var syncHistoryExpanded = drawerPrefs.getBoolean(PREF_SYNC_HISTORY_EXPANDED, true)
     private var latestLocalUnlinkedFiles: List<File> = emptyList()
+    private var latestLocalHasMore: Boolean = false
+    private var latestScanPathDisplay: String = "PCEngine/Documents/"
+    private var latestAccounts: List<AccountEntity> = emptyList()
+    private var latestAccountLabels: Map<String, String> = emptyMap()
+    private var linkModalOverlay: FrameLayout? = null
+    private var duplicateModalOverlay: FrameLayout? = null
+    private var pathTooltipView: TextView? = null
+    private var pendingTooltipHideRunnable: Runnable? = null
     private var lastRenderedKey: RenderKey? = null
     private var openProgress = 0f
     private var isClosing = false
@@ -132,6 +168,7 @@ class SlideOverDrawerView(
 
         // Scrollable body
         val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -202,6 +239,7 @@ class SlideOverDrawerView(
     fun animateClose(onFinished: () -> Unit) {
         if (isClosing) return
         isClosing = true
+        hidePathTooltip(immediate = true)
         cancelPendingOpen()
         slideAnimator?.cancel()
         slideAnimator = null
@@ -215,6 +253,7 @@ class SlideOverDrawerView(
     }
 
     fun cancelAnimations() {
+        hidePathTooltip(immediate = true)
         cancelPendingOpen()
         slideAnimator?.cancel()
         slideAnimator = null
@@ -269,9 +308,20 @@ class SlideOverDrawerView(
         super.onDetachedFromWindow()
     }
 
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && pathTooltipView != null) {
+            hidePathTooltip()
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-            onClose()
+            when {
+                duplicateModalOverlay != null -> dismissDuplicateDialog()
+                linkModalOverlay != null -> dismissLinkDialog()
+                else -> onClose()
+            }
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -282,8 +332,14 @@ class SlideOverDrawerView(
         val recentFiles: List<TrackedFileEntity>,
         val recentLogs: List<SyncLogEntity>,
         val accounts: List<AccountEntity>,
-        val showLocalPicker: Boolean,
-        val visibleLocalFiles: List<File>
+        val visibleLocalFiles: List<File>,
+        val localUnlinkedCount: Int,
+        val localHasMore: Boolean,
+        val localScanPathDisplay: String,
+        val conflictExpanded: Boolean,
+        val linkLocalExpanded: Boolean,
+        val recentExpanded: Boolean,
+        val syncHistoryExpanded: Boolean
     )
 
     fun render(
@@ -291,86 +347,141 @@ class SlideOverDrawerView(
         recentFiles: List<TrackedFileEntity>,
         recentLogs: List<SyncLogEntity>,
         accounts: List<AccountEntity>,
-        localUnlinkedFiles: List<File>
+        localUnlinkedFiles: List<File>,
+        localHasMore: Boolean = latestLocalHasMore,
+        localScanPathDisplay: String = latestScanPathDisplay
     ) {
         latestLocalUnlinkedFiles = localUnlinkedFiles
-        val visibleLocalFiles = if (showLocalPicker) latestLocalUnlinkedFiles else emptyList()
-        val key = RenderKey(activeFile, recentFiles, recentLogs, accounts, showLocalPicker, visibleLocalFiles)
+        latestLocalHasMore = localHasMore
+        latestScanPathDisplay = localScanPathDisplay
+        latestAccounts = accounts
+        latestAccountLabels = AccountLabels.resolveAll(accounts)
+        val visibleLocalFiles = if (linkLocalExpanded) latestLocalUnlinkedFiles else emptyList()
+        val key = RenderKey(
+            activeFile,
+            recentFiles,
+            recentLogs,
+            accounts,
+            visibleLocalFiles,
+            latestLocalUnlinkedFiles.size,
+            localHasMore,
+            localScanPathDisplay,
+            conflictExpanded,
+            linkLocalExpanded,
+            recentExpanded,
+            syncHistoryExpanded
+        )
         if (key == lastRenderedKey) return
         lastRenderedKey = key
         contentContainer.removeAllViews()
 
-        // Active file card
-        sectionTitle(context.getString(R.string.active_file))
-        if (activeFile != null) {
-            val card = cardLayout()
-            card.addView(textLine(activeFile.fileName, 14f, true, palette.text))
-            card.addView(
-                textLine(
-                    "${activeFile.provider.displayName} • ${context.getString(activeFile.syncStatus.labelRes)}",
-                    12f,
-                    false,
-                    palette.color(activeFile.syncStatus)
-                )
-            )
-            val actions = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(8) }
-            }
-            actions.addView(styledChipButton(context.getString(R.string.sync_now)) { onForceSync(activeFile) })
-            card.addView(actions)
+        fun toggleSection(mutate: () -> Unit) {
+            hidePathTooltip(immediate = true)
+            mutate()
+            render(activeFile, recentFiles, recentLogs, accounts, latestLocalUnlinkedFiles, latestLocalHasMore, latestScanPathDisplay)
+        }
 
-            if (activeFile.syncStatus == SyncStatus.CONFLICT) {
-                card.addView(textLine(context.getString(R.string.remote_changed), 12f, true, palette.warning).apply {
-                    setPadding(0, dp(10), 0, dp(6))
-                })
-                card.addView(primaryButton(context.getString(R.string.keep_both)) {
-                    onResolveConflict(activeFile, ConflictResolutionChoice.SAFE_COPY)
-                })
-                card.addView(secondaryRowButton(context.getString(R.string.overwrite_remote)) {
-                    onResolveConflict(activeFile, ConflictResolutionChoice.OVERWRITE_CLOUD)
-                })
-                card.addView(secondaryRowButton(context.getString(R.string.discard_local)) {
-                    onResolveConflict(activeFile, ConflictResolutionChoice.DOWNLOAD_REMOTE)
-                })
+        // Show conflict resolution card only when at least one tracked file has a conflict
+        val conflicts = recentFiles.filter { it.syncStatus == SyncStatus.CONFLICT }
+        if (conflicts.isNotEmpty()) {
+            collapsibleSectionHeader(
+                text = context.getString(SyncStatus.CONFLICT.labelRes),
+                expanded = conflictExpanded
+            ) {
+                toggleSection {
+                    conflictExpanded = !conflictExpanded
+                    drawerPrefs.edit().putBoolean(PREF_CONFLICT_EXPANDED, conflictExpanded).apply()
+                }
             }
-            contentContainer.addView(card)
-        } else {
-            val emptyCard = cardLayout()
-            emptyCard.addView(textLine(context.getString(R.string.no_active_file), 12f, false, palette.secondary))
-            contentContainer.addView(emptyCard)
+            if (conflictExpanded) {
+                conflicts.forEach { conflictFile ->
+                    val card = cardLayout()
+                    card.addView(textLine(conflictFile.fileName, 14f, true, palette.text))
+                    val conflictPath = formatRecentCloudPath(conflictFile)
+                    card.addView(textLine(conflictPath, 10.5f, false, palette.secondary))
+                    card.addView(
+                        textLine(
+                            "${accountLabelFor(conflictFile.accountId, conflictFile.provider)} • ${context.getString(conflictFile.syncStatus.labelRes)}",
+                            12f,
+                            false,
+                            palette.color(conflictFile.syncStatus)
+                        )
+                    )
+                    card.addView(textLine(context.getString(R.string.remote_changed), 12f, true, palette.warning).apply {
+                        setPadding(0, dp(10), 0, dp(6))
+                    })
+                    card.addView(primaryButton(context.getString(R.string.keep_both)) {
+                        onResolveConflict(conflictFile, ConflictResolutionChoice.SAFE_COPY)
+                    })
+                    card.addView(secondaryRowButton(context.getString(R.string.overwrite_remote)) {
+                        onResolveConflict(conflictFile, ConflictResolutionChoice.OVERWRITE_CLOUD)
+                    })
+                    card.addView(secondaryRowButton(context.getString(R.string.discard_local)) {
+                        onResolveConflict(conflictFile, ConflictResolutionChoice.DOWNLOAD_REMOTE)
+                    })
+                    contentContainer.addView(card)
+                }
+            }
         }
 
         // Link local file section
-        sectionTitle(context.getString(R.string.link_local))
-        val linkCard = cardLayout()
-        linkCard.addView(
-            secondaryRowButton(
-                if (showLocalPicker) context.getString(R.string.hide_local) else context.getString(R.string.scan_local)
-            ) {
-                showLocalPicker = !showLocalPicker
-                render(activeFile, recentFiles, recentLogs, accounts, latestLocalUnlinkedFiles)
+        val localBadge = if (!linkLocalExpanded && latestLocalUnlinkedFiles.isNotEmpty()) {
+            if (localHasMore) "${latestLocalUnlinkedFiles.size}+" else latestLocalUnlinkedFiles.size.toString()
+        } else null
+        collapsibleSectionHeader(
+            text = context.getString(R.string.link_local),
+            expanded = linkLocalExpanded,
+            badgeText = localBadge
+        ) {
+            toggleSection {
+                linkLocalExpanded = !linkLocalExpanded
+                drawerPrefs.edit().putBoolean(PREF_LINK_LOCAL_EXPANDED, linkLocalExpanded).apply()
             }
-        )
-        if (showLocalPicker) {
+        }
+        if (linkLocalExpanded) {
+            val linkCard = cardLayout()
+            val folderBar = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), 0, 0, dp(6))
+            }
+            folderBar.addView(
+                textLine(localScanPathDisplay, 11f, false, palette.secondary).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+            )
+            folderBar.addView(
+                TextView(context).apply {
+                    text = "↻"
+                    contentDescription = context.getString(R.string.refresh)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(palette.blue)
+                    gravity = Gravity.CENTER
+                    minWidth = dp(34)
+                    minHeight = dp(34)
+                    background = rippleRounded(Color.TRANSPARENT, dp(17).toFloat())
+                    makeInteractive(this)
+                    setOnClickListener { onRescanLocal() }
+                }
+            )
+            linkCard.addView(folderBar)
+
             if (accounts.isEmpty()) {
                 linkCard.addView(textLine(context.getString(R.string.connect_first), 12f, false, palette.error))
             } else if (localUnlinkedFiles.isEmpty()) {
-                linkCard.addView(textLine(context.getString(R.string.no_local_files), 12f, false, palette.secondary))
+                linkCard.addView(textLine(context.getString(R.string.no_local_files, localScanPathDisplay), 12f, false, palette.secondary))
             } else {
-                val targetAccount = accounts.first()
-                linkCard.addView(
-                    textLine(context.getString(R.string.destination, targetAccount.provider.displayName, targetAccount.email), 11f, false, palette.secondary)
-                        .apply { setPadding(0, dp(4), 0, dp(4)) }
-                )
-                localUnlinkedFiles.take(6).forEach { file ->
+                localUnlinkedFiles.take(5).forEach { file ->
                     val row = LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(0, dp(6), 0, dp(6))
+                        setPadding(dp(8), dp(8), dp(8), dp(8))
+                        background = rippleRounded(palette.surface, dp(12).toFloat())
+                        makeInteractive(this)
+                        setOnClickListener { openLinkOrShowOpenError(file, accounts) }
                     }
                     val info = LinearLayout(context).apply {
                         orientation = LinearLayout.VERTICAL
@@ -379,80 +490,955 @@ class SlideOverDrawerView(
                     info.addView(textLine(file.name, 12f, true, palette.text))
                     info.addView(textLine(FileUtils.formatBytes(file.length()), 11f, false, palette.secondary))
                     row.addView(info)
-                    row.addView(styledChipButton(context.getString(R.string.link)) {
-                        onLinkLocalFile(file, targetAccount)
-                        showLocalPicker = false
-                    })
+                    val linkPill = TextView(context).apply {
+                        text = context.getString(R.string.link)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(palette.blue)
+                        gravity = Gravity.CENTER
+                        minHeight = dp(40)
+                        minWidth = dp(64)
+                        setPadding(dp(16), dp(8), dp(16), dp(8))
+                        background = rippleRounded(palette.tint, dp(24).toFloat())
+                        isClickable = false
+                        isFocusable = false
+                        isDuplicateParentStateEnabled = true
+                    }
+                    row.addView(linkPill)
                     linkCard.addView(row)
                 }
             }
+            contentContainer.addView(linkCard)
         }
-        contentContainer.addView(linkCard)
 
-        // Quick switch recent files
-        sectionTitle(context.getString(R.string.recent))
-        val recentCard = cardLayout()
-        if (recentFiles.isEmpty()) {
-            recentCard.addView(textLine(context.getString(R.string.no_recent), 12f, false, palette.secondary))
-        } else {
-            recentFiles.take(6).forEach { item ->
-                val row = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    background = GradientDrawable().apply {
-                        setColor(if (item.syncStatus == SyncStatus.CONFLICT) palette.warningTint else palette.surface)
-                        cornerRadius = dp(13).toFloat()
+        // Quick switch recent files (max 5)
+        collapsibleSectionHeader(
+            text = context.getString(R.string.recent),
+            expanded = recentExpanded
+        ) {
+            toggleSection {
+                recentExpanded = !recentExpanded
+                drawerPrefs.edit().putBoolean(PREF_RECENT_EXPANDED, recentExpanded).apply()
+            }
+        }
+        if (recentExpanded) {
+            val recentCard = cardLayout()
+            if (recentFiles.isEmpty()) {
+                recentCard.addView(textLine(context.getString(R.string.no_recent), 12f, false, palette.secondary))
+            } else {
+                recentFiles.take(5).forEach { item ->
+                    val row = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(8), dp(8), dp(8), dp(8))
+                        background = rippleRounded(
+                            if (item.syncStatus == SyncStatus.CONFLICT) palette.warningTint else palette.surface,
+                            dp(13).toFloat()
+                        )
+                        makeInteractive(this)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(6) }
+                        setOnClickListener {
+                            onClose()
+                            onOpenTrackedFile(item)
+                        }
                     }
+                    row.addView(textLine(item.fileName, 13f, true, palette.text))
+                    val fullPath = formatRecentCloudPath(item)
+                    val pathView = textLine(fullPath, 10.5f, false, palette.secondary).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(2), 0, dp(2))
+                    }
+                    row.addView(pathView)
+                    row.setOnHoverListener { anchor, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_HOVER_ENTER -> {
+                                if (isEllipsized(pathView)) {
+                                    showPathTooltip(anchor, fullPath)
+                                }
+                            }
+                            MotionEvent.ACTION_HOVER_EXIT -> hidePathTooltip()
+                        }
+                        false
+                    }
+                    row.setOnLongClickListener { anchor ->
+                        if (isEllipsized(pathView)) {
+                            showPathTooltip(anchor, fullPath, autoHideMs = 3500L)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    row.addView(
+                        textLine(
+                            "${item.provider.displayName} • ${context.getString(item.syncStatus.labelRes)}${if (item.isPinned) " • ${context.getString(R.string.pinned)}" else ""}",
+                            11f,
+                            false,
+                            palette.color(item.syncStatus)
+                        )
+                    )
+                    recentCard.addView(row)
+                }
+            }
+            contentContainer.addView(recentCard)
+        }
+
+        // Sync history (box height matches Recently opened at max 5 files)
+        collapsibleSectionHeader(
+            text = context.getString(R.string.sync_history),
+            expanded = syncHistoryExpanded
+        ) {
+            toggleSection {
+                syncHistoryExpanded = !syncHistoryExpanded
+                drawerPrefs.edit().putBoolean(PREF_SYNC_HISTORY_EXPANDED, syncHistoryExpanded).apply()
+            }
+        }
+        if (syncHistoryExpanded) {
+            val logCard = cardLayout()
+            val logScroll = ScrollView(context).apply {
+                isVerticalScrollBarEnabled = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(400)
+                )
+                setOnTouchListener { v, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    false
+                }
+            }
+            val logList = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            }
+            if (recentLogs.isEmpty()) {
+                logList.addView(textLine(context.getString(R.string.no_activity), 12f, false, palette.secondary))
+            } else {
+                val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+                recentLogs.take(50).forEach { log ->
+                    logList.addView(
+                        textLine(
+                            "[${fmt.format(Date(log.timestamp))}] ${log.fileName}: ${log.message}",
+                            11f,
+                            false,
+                            if (log.success) palette.secondary else palette.error
+                        ).apply { setPadding(0, dp(3), 0, dp(3)) }
+                    )
+                }
+            }
+            logScroll.addView(logList)
+            logCard.addView(logScroll)
+            contentContainer.addView(logCard)
+        }
+    }
+
+    private fun accountLabelFor(accountId: String, provider: CloudProviderType): String =
+        latestAccountLabels[accountId] ?: provider.displayName
+
+    private fun formatRecentCloudPath(item: TrackedFileEntity): String {
+        val providerRoot = accountLabelFor(item.accountId, item.provider)
+        val folderSegments = SourcePathFormatter
+            .normalizeFolderPath(item.remotePathDisplay, item.fileName)
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        return if (folderSegments.isEmpty()) {
+            providerRoot
+        } else {
+            "$providerRoot/${folderSegments.joinToString("/")}"
+        }
+    }
+
+    private fun isEllipsized(tv: TextView): Boolean {
+        val layout = tv.layout ?: return false
+        val lines = layout.lineCount
+        return lines > 0 && layout.getEllipsisCount(lines - 1) > 0
+    }
+
+    private fun showPathTooltip(anchor: View, fullPath: String, autoHideMs: Long? = null) {
+        hidePathTooltip(immediate = true)
+        val maxTooltipWidth = (panelWidth - dp(32)).coerceAtLeast(dp(200))
+        val tooltip = TextView(context).apply {
+            text = fullPath
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(palette.canvas)
+            background = GradientDrawable().apply {
+                setColor(palette.text)
+                cornerRadius = dp(10).toFloat()
+            }
+            elevation = dp(56).toFloat()
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            maxWidth = maxTooltipWidth
+            alpha = 0f
+            scaleX = 0.96f
+            scaleY = 0.96f
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT)
+        }
+        addView(tooltip)
+        pathTooltipView = tooltip
+
+        tooltip.measure(
+            MeasureSpec.makeMeasureSpec(maxTooltipWidth, MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(height.coerceAtLeast(dp(200)), MeasureSpec.AT_MOST)
+        )
+        val anchorLoc = IntArray(2)
+        val rootLoc = IntArray(2)
+        anchor.getLocationInWindow(anchorLoc)
+        getLocationInWindow(rootLoc)
+        val relX = anchorLoc[0] - rootLoc[0]
+        val relY = anchorLoc[1] - rootLoc[1]
+
+        val tipW = tooltip.measuredWidth
+        val tipH = tooltip.measuredHeight
+        val margin = dp(12)
+        val maxLeft = (width - tipW - margin).coerceAtLeast(margin)
+        val targetX = relX.coerceIn(margin, maxLeft)
+        val aboveY = relY - tipH - dp(6)
+        val targetY = if (aboveY >= margin) {
+            aboveY
+        } else {
+            (relY + anchor.height + dp(6)).coerceAtMost((height - tipH - margin).coerceAtLeast(margin))
+        }
+        tooltip.translationX = targetX.toFloat()
+        tooltip.translationY = targetY.toFloat()
+
+        tooltip.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(130L)
+            .setInterpolator(openInterpolator)
+            .start()
+
+        if (autoHideMs != null) {
+            val hideTask = Runnable { hidePathTooltip() }
+            pendingTooltipHideRunnable = hideTask
+            postDelayed(hideTask, autoHideMs)
+        }
+    }
+
+    private fun hidePathTooltip(immediate: Boolean = false) {
+        pendingTooltipHideRunnable?.let { removeCallbacks(it) }
+        pendingTooltipHideRunnable = null
+        val tooltip = pathTooltipView ?: return
+        pathTooltipView = null
+        if (immediate) {
+            tooltip.animate().cancel()
+            removeView(tooltip)
+            return
+        }
+        tooltip.animate()
+            .alpha(0f)
+            .setDuration(100L)
+            .setInterpolator(closeInterpolator)
+            .withEndAction { removeView(tooltip) }
+            .start()
+    }
+
+    private fun updateModalFocusLock() {
+        val hasModal = linkModalOverlay != null || duplicateModalOverlay != null
+        panel.descendantFocusability = if (hasModal) {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        panel.importantForAccessibility = if (hasModal) {
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        } else {
+            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+        val topModal = duplicateModalOverlay ?: linkModalOverlay
+        if (topModal != null) {
+            topModal.requestFocus()
+        } else {
+            requestFocus()
+        }
+    }
+
+    private fun animateModalOpen(backdrop: FrameLayout, card: View) {
+        backdrop.alpha = 0f
+        card.alpha = 0f
+        card.scaleX = 0.94f
+        card.scaleY = 0.94f
+        card.translationY = dp(10).toFloat()
+
+        backdrop.animate()
+            .alpha(1f)
+            .setDuration(200L)
+            .setInterpolator(openInterpolator)
+            .start()
+
+        card.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(220L)
+            .setInterpolator(openInterpolator)
+            .withLayer()
+            .start()
+    }
+
+    private fun animateModalClose(overlay: FrameLayout, immediate: Boolean = false) {
+        overlay.setOnClickListener(null)
+        if (immediate) {
+            overlay.animate().cancel()
+            overlay.getChildAt(0)?.animate()?.cancel()
+            removeView(overlay)
+            return
+        }
+        val card = overlay.getChildAt(0)
+        card?.animate()
+            ?.alpha(0f)
+            ?.scaleX(0.96f)
+            ?.scaleY(0.96f)
+            ?.translationY(dp(6).toFloat())
+            ?.setDuration(150L)
+            ?.setInterpolator(closeInterpolator)
+            ?.withLayer()
+            ?.start()
+
+        overlay.animate()
+            .alpha(0f)
+            .setDuration(160L)
+            .setInterpolator(closeInterpolator)
+            .withEndAction {
+                removeView(overlay)
+            }
+            .start()
+    }
+
+    private fun dismissDuplicateDialog(immediate: Boolean = false) {
+        val overlay = duplicateModalOverlay ?: return
+        duplicateModalOverlay = null
+        animateModalClose(overlay, immediate)
+        updateModalFocusLock()
+    }
+
+    private fun dismissLinkDialog(immediate: Boolean = false) {
+        dismissDuplicateDialog(immediate)
+        val overlay = linkModalOverlay ?: return
+        linkModalOverlay = null
+        animateModalClose(overlay, immediate)
+        updateModalFocusLock()
+    }
+
+    private fun showDuplicateConfirmDialog(
+        fileName: String,
+        suggestedUniqueName: String,
+        onOverwrite: () -> Unit,
+        onKeepBoth: () -> Unit
+    ) {
+        dismissDuplicateDialog(immediate = true)
+
+        val backdrop = FrameLayout(context).apply {
+            setBackgroundColor(Color.parseColor("#8C0F172A"))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            elevation = dp(48).toFloat()
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnClickListener { dismissDuplicateDialog() }
+        }
+
+        val modalWidth = dp(350).coerceAtMost((resources.displayMetrics.widthPixels - dp(40)).coerceAtLeast(dp(250)))
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(palette.canvas)
+                cornerRadius = dp(20).toFloat()
+            }
+            elevation = dp(16).toFloat()
+            isClickable = true
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            layoutParams = LayoutParams(modalWidth, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+
+        card.addView(
+            textLine(context.getString(R.string.link_duplicate_title), 15.5f, true, palette.text)
+        )
+        card.addView(
+            textLine(
+                context.getString(R.string.link_duplicate_message, fileName, suggestedUniqueName),
+                12f,
+                false,
+                palette.secondary
+            ).apply {
+                setPadding(0, dp(8), 0, dp(14))
+            }
+        )
+
+        card.addView(
+            primaryButton(context.getString(R.string.link_duplicate_overwrite)) {
+                dismissDuplicateDialog()
+                onOverwrite()
+            }.apply {
+                background = rippleRounded(Color.parseColor("#DC2626"), dp(24).toFloat(), Color.parseColor("#44FFFFFF"))
+            }
+        )
+        card.addView(
+            secondaryRowButton(context.getString(R.string.link_duplicate_keep_both, suggestedUniqueName)) {
+                dismissDuplicateDialog()
+                onKeepBoth()
+            }
+        )
+        card.addView(
+            styledChipButton(context.getString(R.string.link_duplicate_cancel)) {
+                dismissDuplicateDialog()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            }
+        )
+
+        backdrop.addView(card)
+        addView(backdrop)
+        duplicateModalOverlay = backdrop
+        updateModalFocusLock()
+        animateModalOpen(backdrop, card)
+    }
+
+    private fun openLinkOrShowOpenError(file: File, accounts: List<AccountEntity>) {
+        if (accounts.isEmpty()) return
+        if (!file.exists() || !file.isFile) {
+            android.widget.Toast.makeText(context, R.string.transfer_missing_file, android.widget.Toast.LENGTH_SHORT).show()
+            onRescanLocal()
+            return
+        }
+        if (CacheManager.isLocalFileOpenInWps(file)) {
+            dismissLinkDialog(immediate = true)
+            showFileOpenInWpsDialog(fileName = file.name)
+        } else {
+            showLinkDestinationDialog(file, accounts)
+        }
+    }
+
+    private fun showFileOpenInWpsDialog(fileName: String) {
+        dismissDuplicateDialog(immediate = true)
+
+        val backdrop = FrameLayout(context).apply {
+            setBackgroundColor(Color.parseColor("#8C0F172A"))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            elevation = dp(48).toFloat()
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnClickListener { dismissDuplicateDialog() }
+        }
+
+        val modalWidth = dp(350).coerceAtMost((resources.displayMetrics.widthPixels - dp(40)).coerceAtLeast(dp(250)))
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(palette.canvas)
+                setStroke(dp(2), palette.error)
+                cornerRadius = dp(20).toFloat()
+            }
+            elevation = dp(16).toFloat()
+            isClickable = true
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            layoutParams = LayoutParams(modalWidth, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val iconBadge = TextView(context).apply {
+            text = "!"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(palette.error)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1AEF4444"))
+                shape = GradientDrawable.OVAL
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { rightMargin = dp(10) }
+        }
+        titleRow.addView(iconBadge)
+        titleRow.addView(
+            textLine(context.getString(R.string.link_file_open_dialog_title), 15.5f, true, palette.text).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        card.addView(titleRow)
+
+        card.addView(
+            textLine(
+                context.getString(R.string.link_file_open_dialog_message, fileName),
+                12f,
+                false,
+                palette.secondary
+            ).apply {
+                setPadding(0, dp(10), 0, dp(14))
+            }
+        )
+
+        card.addView(
+            primaryButton(context.getString(R.string.close)) {
+                dismissDuplicateDialog()
+            }
+        )
+
+        backdrop.addView(card)
+        addView(backdrop)
+        duplicateModalOverlay = backdrop
+        updateModalFocusLock()
+        animateModalOpen(backdrop, card)
+    }
+
+    private fun showLinkDestinationDialog(file: File, accounts: List<AccountEntity>) {
+        if (accounts.isEmpty()) return
+        dismissLinkDialog(immediate = true)
+
+        var selectedAccount = accounts.first()
+        val folderStack = mutableListOf<Pair<String?, String>>(null to context.getString(R.string.link_root_folder))
+        var isUploading = false
+        var loadGeneration = 0
+
+        val modalBackdrop = FrameLayout(context).apply {
+            setBackgroundColor(Color.parseColor("#880F172A"))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            elevation = dp(32).toFloat()
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnClickListener { if (!isUploading) dismissLinkDialog() }
+        }
+
+        val modalWidth = dp(380).coerceAtMost((resources.displayMetrics.widthPixels - dp(32)).coerceAtLeast(dp(260)))
+        val modalMaxH = (resources.displayMetrics.heightPixels * 0.78f).toInt().coerceAtLeast(dp(340))
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(palette.canvas)
+                cornerRadius = dp(20).toFloat()
+            }
+            elevation = dp(16).toFloat()
+            isClickable = true
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            layoutParams = LayoutParams(modalWidth, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+
+        // Title + file info
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            textLine(context.getString(R.string.link_dialog_title), 16f, true, palette.text).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        val closeChip = styledChipButton(context.getString(R.string.close)) {
+            if (!isUploading) dismissLinkDialog()
+        }
+        header.addView(closeChip)
+        card.addView(header)
+
+        card.addView(
+            textLine("${file.name}  •  ${FileUtils.formatBytes(file.length())}", 11f, false, palette.secondary).apply {
+                setPadding(0, dp(4), 0, dp(10))
+            }
+        )
+
+        // Account selector
+        card.addView(textLine(context.getString(R.string.link_choose_account), 12f, true, palette.text))
+        val accountList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6); bottomMargin = dp(10) }
+        }
+        card.addView(accountList)
+
+        // Folder header + breadcrumb + Up button
+        val folderHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        folderHeader.addView(
+            textLine(context.getString(R.string.link_choose_folder), 12f, true, palette.text).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        val upBtn = TextView(context).apply {
+            text = context.getString(R.string.link_folder_back)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(palette.blue)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            gravity = Gravity.CENTER
+            background = rippleRounded(palette.tint, dp(12).toFloat())
+            makeInteractive(this)
+        }
+        folderHeader.addView(upBtn)
+        card.addView(folderHeader)
+
+        val breadcrumbText = textLine("", 11f, false, palette.blue).apply {
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        card.addView(breadcrumbText)
+
+        // Material-style linear loading bar (matches main screen LinearProgressIndicator)
+        val folderLoadingBar = LinearLoadingBarView(context, palette.blue, palette.tint).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(4)
+            ).apply {
+                bottomMargin = dp(4)
+            }
+        }
+        card.addView(folderLoadingBar)
+
+        // Folder list inside bounded ScrollView
+        val folderContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        val folderScroll = ScrollView(context).apply {
+            background = GradientDrawable().apply {
+                setColor(palette.surface)
+                cornerRadius = dp(14).toFloat()
+            }
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (modalMaxH * 0.42f).toInt().coerceIn(dp(130), dp(260))
+            )
+            addView(folderContainer)
+        }
+        card.addView(folderScroll)
+
+        // Inline error / duplicate warning message
+        val errorBanner = textLine("", 11.5f, true, palette.error).apply {
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1AEF4444"))
+                cornerRadius = dp(10).toFloat()
+            }
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        card.addView(errorBanner)
+
+        // Option: open cloud file & delete local source copy (checked by default)
+        val openAndDeleteCheck = CheckBox(context).apply {
+            text = context.getString(R.string.link_open_and_delete_local)
+            isChecked = true
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(palette.text)
+            buttonTintList = ColorStateList(
+                arrayOf(
+                    intArrayOf(android.R.attr.state_checked),
+                    intArrayOf(-android.R.attr.state_checked)
+                ),
+                intArrayOf(palette.blue, palette.secondary)
+            )
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            makeInteractive(this)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        card.addView(openAndDeleteCheck)
+
+        // Bottom actions
+        val actionRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val uploadingSpinner = ProgressBar(context).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(8) }
+        }
+        val linkHereBtn = primaryButton(context.getString(R.string.link_here)) { }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        actionRow.addView(uploadingSpinner)
+        actionRow.addView(linkHereBtn)
+        card.addView(actionRow)
+
+        fun currentPathDisplay(): String {
+            val parts = folderStack.drop(1).map { it.second }
+            return if (parts.isEmpty()) "/" else "/${parts.joinToString("/")}/"
+        }
+
+        fun loadCurrentFolder() {
+            val reqGen = ++loadGeneration
+            val currentId = folderStack.last().first
+            breadcrumbText.text = currentPathDisplay()
+            upBtn.visibility = if (folderStack.size > 1) View.VISIBLE else View.INVISIBLE
+            folderLoadingBar.setLoading(true)
+            folderContainer.removeAllViews()
+            folderContainer.addView(
+                textLine(context.getString(R.string.link_loading_folders), 11f, false, palette.secondary).apply {
+                    setPadding(dp(6), dp(8), dp(6), dp(8))
+                }
+            )
+            onListFolders(selectedAccount, currentId) { result ->
+                if (reqGen != loadGeneration || linkModalOverlay !== modalBackdrop) return@onListFolders
+                folderLoadingBar.setLoading(false)
+                folderContainer.removeAllViews()
+                result.onSuccess { folders ->
+                    if (folders.isEmpty()) {
+                        folderContainer.addView(
+                            textLine(context.getString(R.string.link_no_subfolders), 11f, false, palette.secondary).apply {
+                                setPadding(dp(6), dp(8), dp(6), dp(8))
+                            }
+                        )
+                    } else {
+                        folders.forEach { folder ->
+                            val row = LinearLayout(context).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                gravity = Gravity.CENTER_VERTICAL
+                                setPadding(dp(10), dp(10), dp(10), dp(10))
+                                background = rippleRounded(palette.canvas, dp(10).toFloat())
+                                makeInteractive(this)
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply { bottomMargin = dp(5) }
+                                setOnClickListener {
+                                    if (isUploading) return@setOnClickListener
+                                    folderStack.add(folder.id to folder.name)
+                                    loadCurrentFolder()
+                                }
+                            }
+                            row.addView(
+                                textLine("📁  ${folder.name}", 12f, true, palette.text).apply {
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                }
+                            )
+                            row.addView(textLine("›", 14f, true, palette.secondary))
+                            folderContainer.addView(row)
+                        }
+                    }
+                }.onFailure { err ->
+                    folderContainer.addView(
+                        textLine(
+                            context.getString(R.string.link_folders_error, err.message.orEmpty()),
+                            11f,
+                            false,
+                            palette.error
+                        ).apply { setPadding(dp(6), dp(8), dp(6), dp(8)) }
+                    )
+                }
+            }
+        }
+
+        fun renderAccounts() {
+            accountList.removeAllViews()
+            accounts.forEach { account ->
+                val isSelected = account.id == selectedAccount.id
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(9), dp(12), dp(9))
+                    background = rippleRounded(
+                        color = if (isSelected) palette.tint else palette.surface,
+                        radiusPx = dp(12).toFloat(),
+                        strokeWidthPx = dp(1),
+                        strokeColor = if (isSelected) palette.blue else Color.TRANSPARENT
+                    )
+                    makeInteractive(this)
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) }
+                    ).apply { bottomMargin = dp(5) }
                     setOnClickListener {
-                        onClose()
-                        onOpenTrackedFile(item)
+                        if (isUploading || account.id == selectedAccount.id) return@setOnClickListener
+                        selectedAccount = account
+                        folderStack.clear()
+                        folderStack.add(null to context.getString(R.string.link_root_folder))
+                        errorBanner.visibility = View.GONE
+                        renderAccounts()
+                        loadCurrentFolder()
                     }
                 }
-                row.addView(textLine(item.fileName, 13f, true, palette.text))
+                val label = accountLabelFor(account.id, account.provider)
                 row.addView(
                     textLine(
-                        "${item.provider.displayName} • ${context.getString(item.syncStatus.labelRes)}${if (item.isPinned) " • ${context.getString(R.string.pinned)}" else ""}",
-                        11f,
-                        false,
-                        palette.color(item.syncStatus)
-                    )
+                        "$label  (${account.email})",
+                        11.5f,
+                        isSelected,
+                        if (isSelected) palette.blue else palette.text
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
                 )
-                recentCard.addView(row)
+                if (isSelected) {
+                    row.addView(textLine("✓", 13f, true, palette.blue))
+                }
+                accountList.addView(row)
             }
         }
-        contentContainer.addView(recentCard)
 
-        // Recent 5 sync logs
-        sectionTitle(context.getString(R.string.sync_history))
-        val logCard = cardLayout()
-        if (recentLogs.isEmpty()) {
-            logCard.addView(textLine(context.getString(R.string.no_activity), 12f, false, palette.secondary))
-        } else {
-            val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
-            recentLogs.take(5).forEach { log ->
-                logCard.addView(
-                    textLine(
-                        "[${fmt.format(Date(log.timestamp))}] ${log.fileName}: ${log.message}",
-                        11f,
-                        false,
-                        if (log.success) palette.secondary else palette.error
-                    ).apply { setPadding(0, dp(3), 0, dp(3)) }
-                )
+        upBtn.setOnClickListener {
+            if (isUploading || folderStack.size <= 1) return@setOnClickListener
+            folderStack.removeAt(folderStack.lastIndex)
+            loadCurrentFolder()
+        }
+
+        fun performLink(resolution: LinkDuplicateResolution) {
+            if (isUploading) return
+            // Always require closing the file in WPS Office before linking
+            if (resolution == LinkDuplicateResolution.ASK && CacheManager.isLocalFileOpenInWps(file)) {
+                dismissLinkDialog()
+                showFileOpenInWpsDialog(fileName = file.name)
+                return
+            }
+
+            val openAndDeleteLocal = openAndDeleteCheck.isChecked
+            isUploading = true
+            errorBanner.visibility = View.GONE
+            uploadingSpinner.visibility = View.VISIBLE
+            linkHereBtn.isEnabled = false
+            closeChip.isEnabled = false
+            upBtn.isEnabled = false
+            openAndDeleteCheck.isEnabled = false
+            linkHereBtn.text = context.getString(R.string.linking_progress)
+
+            val targetFolderId = folderStack.last().first
+            val pathDisplay = currentPathDisplay() + file.name
+            onLinkLocalFile(
+                file,
+                selectedAccount,
+                targetFolderId,
+                pathDisplay,
+                openAndDeleteLocal,
+                resolution
+            ) { outcome ->
+                if (linkModalOverlay !== modalBackdrop) return@onLinkLocalFile
+                isUploading = false
+                uploadingSpinner.visibility = View.GONE
+                linkHereBtn.isEnabled = true
+                closeChip.isEnabled = true
+                upBtn.isEnabled = true
+                openAndDeleteCheck.isEnabled = true
+                linkHereBtn.text = context.getString(R.string.link_here)
+                when (outcome) {
+                    is LinkLocalOutcome.DuplicateFound -> {
+                        showDuplicateConfirmDialog(
+                            fileName = file.name,
+                            suggestedUniqueName = outcome.suggestedUniqueName,
+                            onOverwrite = { performLink(LinkDuplicateResolution.OVERWRITE) },
+                            onKeepBoth = { performLink(LinkDuplicateResolution.KEEP_BOTH) }
+                        )
+                    }
+                    is LinkLocalOutcome.Error -> {
+                        errorBanner.text = outcome.message
+                        errorBanner.visibility = View.VISIBLE
+                    }
+                    is LinkLocalOutcome.Success -> {
+                        dismissLinkDialog()
+                    }
+                }
             }
         }
-        contentContainer.addView(logCard)
+
+        linkHereBtn.setOnClickListener {
+            performLink(LinkDuplicateResolution.ASK)
+        }
+
+        renderAccounts()
+        loadCurrentFolder()
+
+        modalBackdrop.addView(card)
+        addView(modalBackdrop)
+        linkModalOverlay = modalBackdrop
+        updateModalFocusLock()
+        animateModalOpen(modalBackdrop, card)
     }
 
-    private fun sectionTitle(text: String) {
-        contentContainer.addView(
+    private fun collapsibleSectionHeader(
+        text: String,
+        expanded: Boolean,
+        badgeCount: Int = 0,
+        badgeText: String? = null,
+        onToggle: () -> Unit
+    ) {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(44)
+            setPadding(dp(10), dp(10), dp(14), dp(10))
+            background = rippleRounded(Color.TRANSPARENT, dp(12).toFloat())
+            makeInteractive(this)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(4)
+            }
+            contentDescription = "$text (${context.getString(if (expanded) R.string.collapse_section else R.string.expand_section)})"
+            setOnClickListener { onToggle() }
+        }
+        row.addView(
             textLine(text, 15f, true, palette.text).apply {
-                setPadding(dp(4), dp(17), dp(4), dp(10))
+                isClickable = false
+                isFocusable = false
+                isDuplicateParentStateEnabled = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
         )
+        val resolvedBadge = badgeText ?: if (badgeCount > 0) badgeCount.toString() else null
+        if (resolvedBadge != null) {
+            row.addView(
+                TextView(context).apply {
+                    this.text = resolvedBadge
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(palette.blue)
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    isClickable = false
+                    isFocusable = false
+                    isDuplicateParentStateEnabled = true
+                    background = GradientDrawable().apply {
+                        setColor(palette.tint)
+                        cornerRadius = dp(12).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(8) }
+                }
+            )
+        }
+        row.addView(
+            TextView(context).apply {
+                this.text = if (expanded) "▾" else "▸"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTextColor(palette.secondary)
+                gravity = Gravity.CENTER
+                minWidth = dp(28)
+                minHeight = dp(28)
+                isClickable = false
+                isFocusable = false
+                isDuplicateParentStateEnabled = true
+            }
+        )
+        contentContainer.addView(row)
     }
 
     private fun cardLayout(): LinearLayout = LinearLayout(context).apply {
@@ -483,10 +1469,8 @@ class SlideOverDrawerView(
         setPadding(dp(10), dp(8), dp(10), dp(8))
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        background = GradientDrawable().apply {
-            setColor(Color.parseColor("#0068E9"))
-            cornerRadius = dp(24).toFloat()
-        }
+        background = rippleRounded(Color.parseColor("#0068E9"), dp(24).toFloat(), Color.parseColor("#44FFFFFF"))
+        makeInteractive(this)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -501,10 +1485,8 @@ class SlideOverDrawerView(
         setPadding(dp(10), dp(8), dp(10), dp(8))
         setTextColor(palette.blue)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        background = GradientDrawable().apply {
-            setColor(palette.tint)
-            cornerRadius = dp(24).toFloat()
-        }
+        background = rippleRounded(palette.tint, dp(24).toFloat())
+        makeInteractive(this)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -512,19 +1494,159 @@ class SlideOverDrawerView(
         setOnClickListener { onClick() }
     }
 
-    private fun styledChipButton(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+    private fun styledChipButton(label: String, onClick: () -> Unit): Button = Button(context).apply {
         text = label
+        isAllCaps = false
+        stateListAnimator = null
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         setTypeface(typeface, Typeface.BOLD)
         setTextColor(palette.blue)
-        setPadding(dp(16), dp(10), dp(16), dp(10))
-        background = GradientDrawable().apply {
-            setColor(palette.tint)
-            cornerRadius = dp(24).toFloat()
-        }
+        gravity = Gravity.CENTER
+        minHeight = dp(40)
+        minimumHeight = dp(40)
+        minWidth = dp(64)
+        minimumWidth = dp(64)
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        background = rippleRounded(palette.tint, dp(24).toFloat())
+        makeInteractive(this)
         setOnClickListener { onClick() }
+    }
+
+    private fun makeInteractive(view: View) {
+        view.isClickable = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            view.pointerIcon = PointerIcon.getSystemIcon(context, PointerIcon.TYPE_HAND)
+        }
+    }
+
+    private fun rippleRounded(
+        color: Int,
+        radiusPx: Float,
+        rippleColor: Int = Color.parseColor("#260068E9"),
+        strokeWidthPx: Int = 0,
+        strokeColor: Int = Color.TRANSPARENT
+    ): RippleDrawable {
+        val content = GradientDrawable().apply {
+            setColor(color)
+            if (strokeWidthPx > 0) setStroke(strokeWidthPx, strokeColor)
+            cornerRadius = radiusPx
+        }
+        val mask = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = radiusPx
+        }
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
     }
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
+    private class LinearLoadingBarView(
+        context: Context,
+        indicatorColor: Int,
+        trackColor: Int
+    ) : View(context) {
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = trackColor
+            style = Paint.Style.FILL
+        }
+        private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = indicatorColor
+            style = Paint.Style.FILL
+        }
+        private val rect = RectF()
+        private var progress = 0f
+        private var loading = false
+
+        private val line1Head = PathInterpolator(0.2f, 0f, 0.8f, 1f)
+        private val line1Tail = PathInterpolator(0.4f, 0f, 1f, 1f)
+        private val line2Head = PathInterpolator(0f, 0f, 0.65f, 1f)
+        private val line2Tail = PathInterpolator(0.1f, 0f, 0.45f, 1f)
+
+        private var animator: ValueAnimator? = null
+
+        init {
+            visibility = INVISIBLE
+        }
+
+        fun setLoading(isLoading: Boolean) {
+            if (loading == isLoading) return
+            loading = isLoading
+            visibility = if (isLoading) VISIBLE else INVISIBLE
+            if (isLoading) {
+                if (isAttachedToWindow) startAnim()
+            } else {
+                stopAnim()
+            }
+        }
+
+        private fun startAnim() {
+            if (animator?.isRunning == true) return
+            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1800L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    progress = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        private fun stopAnim() {
+            animator?.cancel()
+            animator = null
+            progress = 0f
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (loading) startAnim()
+        }
+
+        override fun onDetachedFromWindow() {
+            stopAnim()
+            super.onDetachedFromWindow()
+        }
+
+        private fun segment(startMs: Float, durMs: Float, interp: PathInterpolator): Float {
+            val tMs = progress * 1800f
+            val f = ((tMs - startMs) / durMs).coerceIn(0f, 1f)
+            return interp.getInterpolation(f)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val radius = h / 2f
+
+            // Track
+            rect.set(0f, 0f, w, h)
+            canvas.drawRoundRect(rect, radius, radius, trackPaint)
+
+            // Material 3 indeterminate dual-segment bar
+            val head1 = segment(0f, 750f, line1Head)
+            val tail1 = segment(333f, 850f, line1Tail)
+            if (head1 > tail1) {
+                rect.set(tail1 * w, 0f, head1 * w, h)
+                canvas.drawRoundRect(rect, radius, radius, indicatorPaint)
+            }
+
+            val head2 = segment(1000f, 567f, line2Head)
+            val tail2 = segment(1267f, 533f, line2Tail)
+            if (head2 > tail2) {
+                rect.set(tail2 * w, 0f, head2 * w, h)
+                canvas.drawRoundRect(rect, radius, radius, indicatorPaint)
+            }
+        }
+    }
+
+    companion object {
+        private const val PREF_CONFLICT_EXPANDED = "conflict_expanded"
+        private const val PREF_LINK_LOCAL_EXPANDED = "link_local_expanded"
+        private const val PREF_RECENT_EXPANDED = "recent_expanded"
+        private const val PREF_SYNC_HISTORY_EXPANDED = "sync_history_expanded"
+    }
 }

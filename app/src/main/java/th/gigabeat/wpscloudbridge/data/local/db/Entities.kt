@@ -10,9 +10,11 @@ data class AccountEntity(
     val provider: CloudProviderType,
     val email: String,
     val displayName: String,
+    val customLabel: String = "",
     val avatarUrl: String? = null,
     val quotaUsedBytes: Long = 0L,
     val quotaTotalBytes: Long = 0L,
+    val sortOrder: Int = 0,
     val addedAt: Long = System.currentTimeMillis()
 )
 

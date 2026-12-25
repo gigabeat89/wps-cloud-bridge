@@ -85,6 +85,12 @@ class MainActivity : ComponentActivity() {
     val hardwareModifierState = HardwareModifierState()
     private val _pendingShareIntent = MutableStateFlow<Intent?>(null)
     val pendingShareIntent: StateFlow<Intent?> = _pendingShareIntent.asStateFlow()
+    private val _openBrowserSignal = MutableStateFlow(0)
+    val openBrowserSignal: StateFlow<Int> = _openBrowserSignal.asStateFlow()
+
+    companion object {
+        const val EXTRA_OPEN_BROWSER = "th.gigabeat.wpscloudbridge.extra.OPEN_BROWSER"
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(newBase.localized())
@@ -167,6 +173,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_BROWSER, false)) {
+            _openBrowserSignal.value++
+        }
         captureIncomingShareIfPresent(intent)
     }
 
@@ -276,6 +285,7 @@ private fun WpsCloudBridgeRoot(
                     }
                 }
                 settingsViewModel.refreshCacheSize()
+                settingsViewModel.refreshLocalScanFiles()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -332,16 +342,32 @@ private fun WpsCloudBridgeRoot(
     val currentSettings = settings ?: return
     val startDestination = if (currentSettings.onboardingCompleted) "browser" else "onboarding"
     val pendingShare by activity.pendingShareIntent.collectAsState()
+    val openBrowserSignal by activity.openBrowserSignal.collectAsState()
+
+    fun navigateSafelyToBrowser() {
+        val currentRoute = navController.currentBackStackEntry?.destination?.route
+        if (currentRoute == "browser") return
+        val popped = navController.popBackStack("browser", inclusive = false)
+        if (!popped) {
+            navController.navigate("browser") {
+                launchSingleTop = true
+                popUpTo(0) { inclusive = true }
+            }
+        }
+    }
+
+    LaunchedEffect(openBrowserSignal, currentSettings.onboardingCompleted) {
+        if (openBrowserSignal > 0 && currentSettings.onboardingCompleted) {
+            navigateSafelyToBrowser()
+        }
+    }
 
     LaunchedEffect(pendingShare, currentSettings.onboardingCompleted) {
         val shareIntent = pendingShare ?: return@LaunchedEffect
         activity.consumePendingShareIntent()
         browserViewModel.handleIncomingShareIntent(activity, shareIntent)
-        if (currentSettings.onboardingCompleted && navController.currentDestination?.route != "browser") {
-            navController.navigate("browser") {
-                launchSingleTop = true
-                popUpTo("browser") { inclusive = false }
-            }
+        if (currentSettings.onboardingCompleted) {
+            navigateSafelyToBrowser()
         }
     }
 
@@ -398,6 +424,7 @@ private fun WpsCloudBridgeRoot(
                 onDeletePermanentlyItems = browserViewModel::deletePermanentlyFromTrash,
                 onOpenExternalUrl = browserViewModel::openExternalUrl,
                 onAddAccount = browserViewModel::startAddAccount,
+                onRenameAccount = browserViewModel::renameAccount,
                 onRemoveAccount = browserViewModel::removeAccount,
                 onSelectSidebarFilter = browserViewModel::selectSidebarFilter,
                 onNavigateBreadcrumb = browserViewModel::navigateToBreadcrumb,
@@ -478,7 +505,10 @@ private fun WpsCloudBridgeRoot(
 
         composable("settings") {
             val settingsState by settingsViewModel.uiState.collectAsState()
-            LaunchedEffect(Unit) { settingsViewModel.refreshCacheSize() }
+            LaunchedEffect(Unit) {
+                settingsViewModel.refreshCacheSize()
+                settingsViewModel.refreshLocalScanFiles()
+            }
             SettingsAndLogsScreen(
                 state = settingsState,
                 options = access,
@@ -486,25 +516,30 @@ private fun WpsCloudBridgeRoot(
                 language = activity.appLanguage(),
                 onLanguage = activity::selectLanguage,
                 onTheme = { dark -> scope.launch { container.settingsRepository.setDarkTheme(dark) } },
-                onBack = { navController.popBackStack() },
-                onSelectAccount = { account ->
-                    browserViewModel.selectAccount(account)
-                    navController.popBackStack()
-                },
+                onFloatingPillEnabledChange = settingsViewModel::setFloatingPillEnabled,
+                onBack = { navigateSafelyToBrowser() },
                 onAddAccount = { provider ->
-                    navController.popBackStack()
+                    navigateSafelyToBrowser()
                     browserViewModel.startAddAccount(provider)
                 },
+                onRenameAccount = settingsViewModel::renameAccount,
+                onRemoveAccount = browserViewModel::removeAccount,
+                onReorderAccounts = settingsViewModel::reorderAccounts,
                 onDebounceSecondsChange = settingsViewModel::setDebounceSeconds,
                 onCacheMaxAgeDaysChange = settingsViewModel::setCacheMaxAgeDays,
                 onCacheMaxSizeMbChange = settingsViewModel::setCacheMaxSizeMb,
+                onLocalScanPathChange = settingsViewModel::setLocalScanPath,
+                onResetLocalScanPath = settingsViewModel::resetLocalScanPath,
+                onRefreshLocalScanFiles = { settingsViewModel.refreshLocalScanFiles() },
+                onListCloudFolders = settingsViewModel::listCloudFolders,
+                onLinkLocalFile = settingsViewModel::linkLocalFile,
                 onClearCacheNow = settingsViewModel::clearCacheNow,
                 onClearAllOfflineFiles = settingsViewModel::clearAllOfflineFiles,
                 onRetryUpload = settingsViewModel::retryUpload,
                 onResolveConflict = { tracked ->
                     browserViewModel.selectSidebarFilter(th.gigabeat.wpscloudbridge.ui.browser.SidebarFilter.PENDING_SYNC)
                     browserViewModel.openConflictPrompt(tracked)
-                    navController.popBackStack()
+                    navigateSafelyToBrowser()
                 },
                 onSaveCustomOAuthClientIds = settingsViewModel::saveCustomOAuthClientIds,
                 onResetCustomOAuthClientIds = settingsViewModel::resetCustomOAuthClientIds,

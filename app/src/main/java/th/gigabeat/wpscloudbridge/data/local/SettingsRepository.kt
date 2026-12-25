@@ -30,6 +30,7 @@ data class AppSettings(
     val cacheMaxSizeMb: Int = 500,
     val pillYFraction: Int = 45, // 0..100 of screen height
     val pillOnRight: Boolean = true,
+    val floatingPillEnabled: Boolean = true,
     val onboardingCompleted: Boolean = false,
     val fileViewMode: String = "DETAILS",
     val darkTheme: Boolean? = null,
@@ -38,7 +39,8 @@ data class AppSettings(
     val folderOrder: FileOrder = FileOrder(),
     val pinnedFolders: List<PinnedFolder> = emptyList(),
     val shortcutsExpanded: Boolean = true,
-    val pinnedFoldersExpanded: Boolean = true
+    val pinnedFoldersExpanded: Boolean = true,
+    val localScanPath: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -47,12 +49,14 @@ class SettingsRepository(private val context: Context) {
     private val cacheMbKey = intPreferencesKey("cache_max_size_mb")
     private val pillYKey = intPreferencesKey("pill_y_fraction")
     private val pillRightKey = booleanPreferencesKey("pill_on_right")
+    private val floatingPillEnabledKey = booleanPreferencesKey("floating_pill_enabled")
     private val onboardingKey = booleanPreferencesKey("onboarding_done")
     private val darkKey = booleanPreferencesKey("dark_theme")
     private val fileViewModeKey = stringPreferencesKey("file_view_mode")
     private val pinnedFoldersKey = stringPreferencesKey("pinned_folders_json")
     private val shortcutsExpandedKey = booleanPreferencesKey("sidebar_shortcuts_expanded")
     private val pinnedFoldersExpandedKey = booleanPreferencesKey("sidebar_pinned_expanded")
+    private val localScanPathKey = stringPreferencesKey("local_scan_path")
 
     private val groupFoldersKey = booleanPreferencesKey("group_folders")
     private val fileSort = SortKeys("file")
@@ -77,6 +81,7 @@ class SettingsRepository(private val context: Context) {
             cacheMaxSizeMb = (prefs[cacheMbKey] ?: 500).coerceIn(100, 5000),
             pillYFraction = (prefs[pillYKey] ?: 45).coerceIn(10, 90),
             pillOnRight = prefs[pillRightKey] ?: true,
+            floatingPillEnabled = prefs[floatingPillEnabledKey] ?: true,
             onboardingCompleted = prefs[onboardingKey] ?: false,
             darkTheme = prefs[darkKey],
             groupFolders = prefs[groupFoldersKey] ?: true,
@@ -85,7 +90,8 @@ class SettingsRepository(private val context: Context) {
             fileViewMode = prefs[fileViewModeKey] ?: "DETAILS",
             pinnedFolders = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty()),
             shortcutsExpanded = prefs[shortcutsExpandedKey] ?: true,
-            pinnedFoldersExpanded = prefs[pinnedFoldersExpandedKey] ?: true
+            pinnedFoldersExpanded = prefs[pinnedFoldersExpandedKey] ?: true,
+            localScanPath = prefs[localScanPathKey].orEmpty()
         )
     }
 
@@ -106,6 +112,10 @@ class SettingsRepository(private val context: Context) {
             it[pillYKey] = yFraction.coerceIn(10, 90)
             it[pillRightKey] = onRight
         }
+    }
+
+    suspend fun setFloatingPillEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[floatingPillEnabledKey] = enabled }
     }
 
     suspend fun setOnboardingCompleted(done: Boolean) {
@@ -140,6 +150,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setPinnedFoldersExpanded(expanded: Boolean) {
         context.settingsDataStore.edit { it[pinnedFoldersExpandedKey] = expanded }
+    }
+
+    suspend fun setLocalScanPath(path: String) {
+        val trimmed = path.trim()
+        context.settingsDataStore.edit {
+            if (trimmed.isEmpty()) it.remove(localScanPathKey) else it[localScanPathKey] = trimmed
+        }
     }
 
     suspend fun togglePinnedFolder(folder: PinnedFolder): Boolean {

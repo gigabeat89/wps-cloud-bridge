@@ -58,6 +58,7 @@ internal fun BrowserSidebar(
     hasAllFilesAccess: Boolean = true,
     select: (AccountEntity) -> Unit,
     add: () -> Unit,
+    rename: (AccountEntity) -> Unit = {},
     remove: (AccountEntity) -> Unit,
     navigate: (SidebarFilter) -> Unit,
     openPinned: (PinnedFolder) -> Unit,
@@ -219,7 +220,10 @@ internal fun BrowserSidebar(
                 localAccounts.forEach { account ->
                     key(account.id) {
                         val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
-                        val accountLabel = account.provider.localizedDisplayName()
+                        val resolvedLabels = remember(state.accounts) {
+                        th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveAll(state.accounts)
+                    }
+                    val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
                         val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
                         val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
                         val rowShape = RoundedCornerShape(15.dp)
@@ -262,7 +266,10 @@ internal fun BrowserSidebar(
             cloudAccounts.forEach { account ->
                 key(account.id) {
                     val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
-                    val accountLabel = account.provider.localizedDisplayName()
+                    val resolvedLabels = remember(state.accounts) {
+                        th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveAll(state.accounts)
+                    }
+                    val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
                     val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
                     val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
                     val rowShape = RoundedCornerShape(15.dp)
@@ -301,8 +308,16 @@ internal fun BrowserSidebar(
                                     Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.manage_account), tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
                                 }
                                 DropdownMenu(options, { options = false }) {
-                                    DropdownMenuItem({ Text(stringResource(R.string.remove_account), color = c.error) }, { options = false; remove(account) },
-                                        leadingIcon = { Icon(Icons.Outlined.PersonRemove, null, tint = c.error) })
+                                    DropdownMenuItem(
+                                        { Text(stringResource(R.string.rename)) },
+                                        { options = false; rename(account) },
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, null) }
+                                    )
+                                    DropdownMenuItem(
+                                        { Text(stringResource(R.string.remove_account), color = c.error) },
+                                        { options = false; remove(account) },
+                                        leadingIcon = { Icon(Icons.Outlined.PersonRemove, null, tint = c.error) }
+                                    )
                                 }
                             }
                         }
@@ -442,7 +457,10 @@ internal fun BrowserIconRail(
             localAccounts.forEach { account ->
                 key(account.id) {
                     val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
-                    val accountLabel = account.provider.localizedDisplayName()
+                    val resolvedLabels = remember(state.accounts) {
+                        th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveAll(state.accounts)
+                    }
+                    val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
                     val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
                     val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
                     RailIconItem(
@@ -464,7 +482,10 @@ internal fun BrowserIconRail(
             cloudAccounts.forEach { account ->
                 key(account.id) {
                     val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
-                    val accountLabel = account.provider.localizedDisplayName()
+                    val resolvedLabels = remember(state.accounts) {
+                        th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveAll(state.accounts)
+                    }
+                    val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
                     val dropTarget = remember(account.id, accountLabel) { FileDropTarget.AccountRoot(account, accountLabel) }
                     val isDropHovered = dragController?.isTargetHovered(dropTarget.id) == true
                     RailIconItem(
@@ -635,7 +656,14 @@ internal fun BrowserHeader(
         nested -> state.breadcrumbs.last().name
         state.isTrashScope -> stringResource(R.string.trash_bin)
         state.isSharedWithMeScope -> stringResource(R.string.shared_with_me)
-        cloud -> state.selectedAccount!!.provider.localizedDisplayName()
+        cloud -> {
+            val selected = state.selectedAccount!!
+            if (selected.provider.isCloud) {
+                AccountLabels.resolveFor(selected, state.accounts)
+            } else {
+                selected.provider.localizedDisplayName()
+            }
+        }
         else -> state.sidebarFilter.title
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {

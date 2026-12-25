@@ -39,6 +39,7 @@ fun CloudBrowserScreen(
     onDeletePermanentlyItems: (List<CloudItem>) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     onAddAccount: (CloudProviderType) -> Unit,
+    onRenameAccount: (AccountEntity, String) -> Unit = { _, _ -> },
     onRemoveAccount: (AccountEntity) -> Unit,
     onSelectSidebarFilter: (SidebarFilter) -> Unit,
     onNavigateBreadcrumb: (Int) -> Unit,
@@ -119,6 +120,7 @@ fun CloudBrowserScreen(
     var renameTarget by remember { mutableStateOf<CloudItem?>(null) }
     var trashTargets by remember { mutableStateOf<List<CloudItem>>(emptyList()) }
     var permDeleteTargets by remember { mutableStateOf<List<CloudItem>>(emptyList()) }
+    var renameAccountTarget by remember { mutableStateOf<AccountEntity?>(null) }
     var removeAccountTarget by remember { mutableStateOf<AccountEntity?>(null) }
     var focusedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var folderColumns by remember { mutableIntStateOf(4) }
@@ -155,6 +157,7 @@ fun CloudBrowserScreen(
         renameTarget != null ||
         trashTargets.isNotEmpty() ||
         permDeleteTargets.isNotEmpty() ||
+        renameAccountTarget != null ||
         removeAccountTarget != null ||
         state.conflictPrompt != null ||
         state.propertiesState != null ||
@@ -543,6 +546,7 @@ fun CloudBrowserScreen(
             hasAllFilesAccess = hasAllFilesAccess,
             select = { close(); onSelectAccount(it) },
             add = { close(); showAddAccountDialog = true },
+            rename = { renameAccountTarget = it },
             remove = { removeAccountTarget = it },
             navigate = { close(); onSelectSidebarFilter(it) },
             openPinned = { close(); onOpenPinnedFolder(it) },
@@ -942,6 +946,61 @@ fun CloudBrowserScreen(
                 onCancel = onCancelTransfer
             )
         }
+    }
+
+    renameAccountTarget?.let { acc ->
+        val currentLabel = remember(acc.id, state.accounts) {
+            AccountLabels.resolveFor(acc, state.accounts)
+        }
+        var nameDraft by remember(acc.id) { mutableStateOf(currentLabel) }
+        val validation = remember(nameDraft, state.accounts, acc.id) {
+            AccountLabels.validateRename(acc.id, nameDraft, state.accounts)
+        }
+        val errorText = when (validation) {
+            AccountLabels.RenameValidation.Empty -> stringResource(R.string.cloud_account_name_empty)
+            AccountLabels.RenameValidation.Duplicate -> stringResource(R.string.cloud_account_name_duplicate)
+            is AccountLabels.RenameValidation.Valid -> null
+        }
+        AlertDialog(
+            onDismissRequest = { renameAccountTarget = null },
+            title = { Text(stringResource(R.string.rename_cloud_account)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        acc.email,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { nameDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        isError = errorText != null,
+                        label = { Text(stringResource(R.string.cloud_account_name_hint)) },
+                        supportingText = errorText?.let { msg ->
+                            { Text(msg, color = MaterialTheme.colorScheme.error) }
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = validation is AccountLabels.RenameValidation.Valid,
+                    onClick = {
+                        onRenameAccount(acc, nameDraft)
+                        renameAccountTarget = null
+                    }
+                ) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameAccountTarget = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 
     removeAccountTarget?.let { acc ->
