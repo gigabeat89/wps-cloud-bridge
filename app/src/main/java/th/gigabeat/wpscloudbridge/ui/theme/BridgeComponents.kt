@@ -34,7 +34,14 @@ fun BridgeMark(size: Dp = 44.dp) {
         contentDescription = null,
         modifier = Modifier.size(size)
             .shadow(4.dp, RoundedCornerShape(22), ambientColor = RoyalBlue, spotColor = RoyalBlue)
-            .background(colorResource(R.color.bridge_icon_blue))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        colorResource(R.color.bridge_icon_blue_start),
+                        colorResource(R.color.bridge_icon_blue_end)
+                    )
+                )
+            )
     )
 }
 

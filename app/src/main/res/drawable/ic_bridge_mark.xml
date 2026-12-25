@@ -1,7 +1,10 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="@color/bridge_icon_blue" />
+            <gradient
+                android:angle="315"
+                android:startColor="@color/bridge_icon_blue_start"
+                android:endColor="@color/bridge_icon_blue_end" />
             <corners android:radius="7.5dp" />
         </shape>
     </item>
