@@ -3,14 +3,10 @@
     android:height="24dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
-    <group
-        android:translateX="-8"
-        android:translateY="-8">
-        <path
-            android:pathData="M21,41C8,34 15,15 28,16Q39,16 42,26C51,25 55,36 49,41M26,43L32,49L43,37"
-            android:strokeColor="#FFFFFF"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:strokeWidth="4" />
-    </group>
+    <path
+        android:pathData="M14 32H12C7.3 32 4 28.4 4 24.3c0-4 2.7-7.2 6.5-8C11.2 12 14.4 9.7 18.1 10.4C20.1 7 23.5 5.4 27.3 6c5.4.7 9.1 4.8 9.1 10c4.5.5 7.6 3.8 7.6 8.1S40.6 32 36 32h-1 M20 22h6.5l5.5 5.5V39a2 2 0 0 1-2 2H20a2 2 0 0 1-2-2V24a2 2 0 0 1 2-2Z M26 22v6h6 M22.5 34h5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.25" />
 </vector>
