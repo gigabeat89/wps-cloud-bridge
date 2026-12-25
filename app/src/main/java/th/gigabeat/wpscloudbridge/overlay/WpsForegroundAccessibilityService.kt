@@ -184,5 +184,9 @@ class WpsForegroundAccessibilityService : AccessibilityService() {
         fun showOverlayIfRunning() {
             activeInstance?.get()?.overlayController?.showPill()
         }
+
+        fun syncOverlayIfRunning() {
+            activeInstance?.get()?.syncOverlayWithCurrentWindows()
+        }
     }
 }

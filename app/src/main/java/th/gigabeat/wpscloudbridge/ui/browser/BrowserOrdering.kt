@@ -24,7 +24,11 @@ import th.gigabeat.wpscloudbridge.domain.model.*
 @Composable
 internal fun FileSortField.heading(state: BrowserUiState) = stringResource(when (this) {
     FileSortField.NAME -> R.string.sort_name
-    FileSortField.MODIFIED -> if (state.sidebarFilter == SidebarFilter.CLOUD_FILES) R.string.sort_modified else R.string.last_opened
+    FileSortField.MODIFIED -> when (state.sidebarFilter) {
+        SidebarFilter.CLOUD_FILES -> R.string.sort_modified
+        SidebarFilter.RECENT_OPENED -> R.string.last_activity
+        else -> R.string.last_opened
+    }
     FileSortField.TYPE -> R.string.sort_type
     FileSortField.SIZE -> R.string.sort_size
 })

@@ -52,6 +52,7 @@ class OverlayController(
     private var attachJob: Job? = null
     private var scanJob: Job? = null
     private var cachedScanDirPath: String? = null
+    private var cachedScanIncludeSubfolders: Boolean? = null
     private var cachedLocalUnlinkedFiles: List<File> = emptyList()
     private var cachedLocalHasMore: Boolean = false
     private var lastStatus: SyncStatus? = null
@@ -60,10 +61,14 @@ class OverlayController(
     private var lastAccounts: List<AccountEntity> = emptyList()
     private var activeKey: String? = null
     private var localScanPath: String = ""
+    private var localScanIncludeSubfolders: Boolean = false
     private var floatingPillEnabled: Boolean = true
 
     private val minimizeRunnable = Runnable {
         pillView?.setTucked(true)
+    }
+    private val hideIndicatorRunnable = Runnable {
+        pillView?.setIndicatorVisible(false)
     }
 
     init {
@@ -75,25 +80,40 @@ class OverlayController(
                 container.syncCoordinator.activeTrackedFileKey,
                 container.settingsRepository.settingsFlow
             ) { tracked, logs, accounts, currentKey, settings ->
-                Snapshot(tracked, logs, accounts, currentKey, settings.localScanPath, settings.floatingPillEnabled)
+                Snapshot(
+                    tracked,
+                    logs,
+                    accounts,
+                    currentKey,
+                    settings.localScanPath,
+                    settings.localScanIncludeSubfolders,
+                    settings.floatingPillEnabled
+                )
             }.collect { snap ->
-                val scanPathChanged = snap.localScanPath != localScanPath
+                val scanConfigChanged = snap.localScanPath != localScanPath ||
+                    snap.localScanIncludeSubfolders != localScanIncludeSubfolders
                 lastTracked = snap.tracked
                 lastLogs = snap.logs
                 lastAccounts = snap.accounts
                 activeKey = snap.activeKey
                 localScanPath = snap.localScanPath
+                localScanIncludeSubfolders = snap.localScanIncludeSubfolders
+                val reenabled = !floatingPillEnabled && snap.floatingPillEnabled
                 floatingPillEnabled = snap.floatingPillEnabled
                 if (!floatingPillEnabled) {
                     hideAllImmediate()
                     return@collect
                 }
-                if (scanPathChanged) {
+                if (reenabled) {
+                    WpsForegroundAccessibilityService.syncOverlayIfRunning()
+                }
+                if (scanConfigChanged) {
                     cachedScanDirPath = null
+                    cachedScanIncludeSubfolders = null
                 }
                 updatePillUi()
                 if (drawerView != null) {
-                    refreshDrawer(rescanLocal = scanPathChanged)
+                    refreshDrawer(rescanLocal = scanConfigChanged)
                 }
             }
         }
@@ -201,6 +221,7 @@ class OverlayController(
         attachJob?.cancel()
         attachJob = null
         mainHandler.removeCallbacks(minimizeRunnable)
+        mainHandler.removeCallbacks(hideIndicatorRunnable)
         closeDrawerInternal()
         pillView?.detach(windowManager)
         pillView = null
@@ -226,6 +247,19 @@ class OverlayController(
                             Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                     )
                     putExtra(MainActivity.EXTRA_OPEN_BROWSER, true)
+                }
+                context.startActivity(intent)
+            },
+            onOpenLocalStorageSettings = {
+                hideAllImmediate()
+                val intent = Intent(context, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    )
+                    putExtra(MainActivity.EXTRA_OPEN_SETTINGS_STORAGE, true)
                 }
                 context.startActivity(intent)
             },
@@ -359,15 +393,17 @@ class OverlayController(
 
         val scanDir = CacheManager.resolveLocalScanDir(localScanPath)
         val scanPathDisplay = CacheManager.formatLocalScanPathDisplay(scanDir)
-        if (!rescanLocal && cachedScanDirPath == scanDir.absolutePath) {
+        val includeSubfolders = localScanIncludeSubfolders
+        if (!rescanLocal && cachedScanDirPath == scanDir.absolutePath && cachedScanIncludeSubfolders == includeSubfolders) {
             drawer.render(active, lastTracked, lastLogs, lastAccounts, cachedLocalUnlinkedFiles, cachedLocalHasMore, scanPathDisplay)
             return
         }
         scanJob?.cancel()
         scanJob = scope.launch(Dispatchers.IO) {
-            val result = scanRecentLocalDocs(scanDir)
+            val result = CacheManager.scanLocalDocuments(scanDir, includeSubfolders, MAX_LOCAL_RESULTS)
             withContext(Dispatchers.Main) {
                 cachedScanDirPath = scanDir.absolutePath
+                cachedScanIncludeSubfolders = includeSubfolders
                 cachedLocalUnlinkedFiles = result.files
                 cachedLocalHasMore = result.hasMore
                 if (drawerView === drawer) {
@@ -390,30 +426,6 @@ class OverlayController(
 
     private fun currentScanPathDisplay(): String =
         CacheManager.formatLocalScanPathDisplay(CacheManager.resolveLocalScanDir(localScanPath))
-
-    private data class LocalScanResult(
-        val files: List<File>,
-        val hasMore: Boolean
-    )
-
-    private fun scanRecentLocalDocs(dir: File): LocalScanResult {
-        if (!dir.exists() || !dir.isDirectory) return LocalScanResult(emptyList(), false)
-        val children = dir.listFiles() ?: return LocalScanResult(emptyList(), false)
-        val matched = children.asSequence()
-            .filter { file ->
-                file.isFile &&
-                    !file.name.startsWith(".") &&
-                    file.extension.lowercase() in CloudItem.SUPPORTED_OFFICE_EXTENSIONS
-            }
-            .sortedByDescending { it.lastModified() }
-            .take(MAX_LOCAL_RESULTS + 1)
-            .toList()
-        val hasMore = matched.size > MAX_LOCAL_RESULTS
-        return LocalScanResult(
-            files = if (hasMore) matched.take(MAX_LOCAL_RESULTS) else matched,
-            hasMore = hasMore
-        )
-    }
 
     private fun closeDrawer() {
         mainHandler.post {
@@ -465,6 +477,17 @@ class OverlayController(
             status == SyncStatus.SYNCED
         val peek = previous != null && previous != status && !keepTucked
         pill.updateState(status, active?.fileName, conflictCount + pendingCount + errorCount, peek)
+        if (status != SyncStatus.SYNCED) {
+            mainHandler.removeCallbacks(hideIndicatorRunnable)
+            pill.setIndicatorVisible(true)
+        } else if (previous != null && previous != SyncStatus.SYNCED) {
+            mainHandler.removeCallbacks(hideIndicatorRunnable)
+            pill.setIndicatorVisible(true)
+            mainHandler.postDelayed(hideIndicatorRunnable, SYNCED_DOT_HOLD_MS)
+        } else if (previous == null) {
+            mainHandler.removeCallbacks(hideIndicatorRunnable)
+            pill.setIndicatorVisible(false, animate = false)
+        }
         if (keepTucked) {
             mainHandler.removeCallbacks(minimizeRunnable)
             pill.setTucked(true)
@@ -510,13 +533,15 @@ class OverlayController(
         val accounts: List<AccountEntity>,
         val activeKey: String?,
         val localScanPath: String,
+        val localScanIncludeSubfolders: Boolean,
         val floatingPillEnabled: Boolean
     )
 
     companion object {
         private const val TAG = "WpsOverlay"
         private const val IDLE_MINIMIZE_DELAY_MS = 2500L
-        private const val MAX_LOCAL_RESULTS = 5
+        private const val SYNCED_DOT_HOLD_MS = 2000L
+        private const val MAX_LOCAL_RESULTS = 50
         const val PILL_WINDOW_TITLE = "WpsCloudSyncTab"
         const val DRAWER_WINDOW_TITLE = "WpsCloudSyncDrawer"
     }

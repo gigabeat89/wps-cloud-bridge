@@ -99,6 +99,11 @@ internal class FloatingPillWindow(
 
     fun setTucked(value: Boolean) = slide.setTucked(value)
 
+    fun setIndicatorVisible(visible: Boolean, animate: Boolean = true) {
+        tab.setIndicatorVisible(visible, animate)
+        slide.setIndicatorVisible(visible, animate)
+    }
+
     fun setDragging(dragging: Boolean) {
         isDragging = dragging
         tab.alpha = if (dragging && activeWindow === slide) 0f else 1f

@@ -96,34 +96,31 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         refreshCacheSize()
         viewModelScope.launch {
             container.settingsRepository.settingsFlow
-                .map { it.localScanPath }
+                .map { it.localScanPath to it.localScanIncludeSubfolders }
                 .distinctUntilChanged()
-                .collect { path ->
-                    refreshLocalScanFiles(path)
+                .collect { (path, includeSubfolders) ->
+                    refreshLocalScanFiles(path, includeSubfolders)
                 }
         }
     }
 
-    fun refreshLocalScanFiles(pathOverride: String? = null) {
+    fun refreshLocalScanFiles(pathOverride: String? = null, includeSubfoldersOverride: Boolean? = null) {
         localScanJob?.cancel()
         localScanJob = viewModelScope.launch {
-            val path = pathOverride ?: container.settingsRepository.settingsFlow.first().localScanPath
+            val settings = container.settingsRepository.settingsFlow.first()
+            val path = pathOverride ?: settings.localScanPath
+            val includeSubfolders = includeSubfoldersOverride ?: settings.localScanIncludeSubfolders
             val files = withContext(Dispatchers.IO) {
                 val dir = CacheManager.resolveLocalScanDir(path)
-                if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
-                dir.listFiles()
-                    .orEmpty()
-                    .asSequence()
-                    .filter { file ->
-                        file.isFile &&
-                            !file.name.startsWith(".") &&
-                            file.extension.lowercase() in CloudItem.SUPPORTED_OFFICE_EXTENSIONS
-                    }
-                    .sortedByDescending { it.lastModified() }
-                    .take(20)
-                    .toList()
+                CacheManager.scanLocalDocuments(dir, includeSubfolders, maxResults = 500).files
             }
             _localScanFiles.value = files
+        }
+    }
+
+    fun setLocalScanIncludeSubfolders(include: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setLocalScanIncludeSubfolders(include)
         }
     }
 

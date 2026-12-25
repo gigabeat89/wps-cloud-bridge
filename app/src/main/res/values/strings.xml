@@ -48,7 +48,9 @@
     <string name="no_local_files">No recent documents found in %1$s</string>
     <string name="destination">Destination: %1$s (%2$s)</string>
     <string name="link">Link</string>
-    <string name="recent">Recently opened</string>
+    <string name="recent">Recent files</string>
+    <string name="show_more">More</string>
+    <string name="open_in_settings">View all in Settings</string>
     <string name="no_recent">No files opened with WPS Cloud Bridge yet.</string>
     <string name="sync_history">Sync history</string>
     <string name="no_activity">No activity yet</string>
@@ -297,6 +299,7 @@
     <string name="filter_pdf">PDF</string>
     <string name="filter_docs">Google Docs</string>
     <string name="last_opened">Last opened</string>
+    <string name="last_activity">Last activity</string>
     <string name="pill_pending">Pending</string>
     <string name="move">Move</string>
     <string name="copy">Copy</string>
@@ -640,6 +643,8 @@
     <string name="remote_locked_overwrite_hint">This file is still open on another device. Close it there first, or choose Keep both versions.</string>
     <string name="local_scan_folder">Local scan folder</string>
     <string name="local_scan_folder_hint">Used when scanning local files from the floating sync menu.</string>
+    <string name="local_scan_include_subfolders">Include subfolders</string>
+    <string name="local_scan_include_subfolders_hint">Also scan documents inside subfolders under this path.</string>
     <string name="choose_folder">Choose folder</string>
     <string name="edit_path">Edit path</string>
     <string name="reset_default">Reset</string>
@@ -678,4 +683,7 @@
     <string name="reorder_account">Hold and drag to reorder</string>
     <string name="floating_pill_setting_title">Floating sync pill</string>
     <string name="floating_pill_setting_desc">Show the floating sync status pill on screen while using WPS Office PC.</string>
+    <string name="floating_pill_tile_label">WPS Cloud Pill</string>
+    <string name="tile_on">On</string>
+    <string name="tile_off">Off</string>
 </resources>

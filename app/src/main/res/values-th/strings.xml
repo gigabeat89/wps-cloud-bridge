@@ -48,7 +48,9 @@
     <string name="no_local_files">ไม่พบไฟล์เอกสารล่าสุดใน %1$s</string>
     <string name="destination">ปลายทาง: %1$s (%2$s)</string>
     <string name="link">เชื่อม</string>
-    <string name="recent">เปิดล่าสุด</string>
+    <string name="recent">ไฟล์ล่าสุด</string>
+    <string name="show_more">เพิ่มเติม</string>
+    <string name="open_in_settings">ดูทั้งหมดในตั้งค่า</string>
     <string name="no_recent">ยังไม่มีประวัติไฟล์ที่เปิดผ่าน WPS Cloud Bridge</string>
     <string name="sync_history">ประวัติการซิงก์</string>
     <string name="no_activity">ยังไม่มีกิจกรรม</string>
@@ -297,6 +299,7 @@
     <string name="filter_pdf">PDF</string>
     <string name="filter_docs">Google Docs</string>
     <string name="last_opened">เปิดล่าสุด</string>
+    <string name="last_activity">ใช้งานล่าสุด</string>
     <string name="pill_pending">รอซิงก์</string>
     <string name="move">ย้าย</string>
     <string name="copy">คัดลอก</string>
@@ -640,6 +643,8 @@
     <string name="remote_locked_overwrite_hint">ไฟล์นี้ยังถูกเปิดค้างอยู่บนอุปกรณ์อื่น กรุณาปิดไฟล์นั้นก่อน หรือเลือกเก็บทั้งสองเวอร์ชัน</string>
     <string name="local_scan_folder">โฟลเดอร์สแกนไฟล์ในเครื่อง</string>
     <string name="local_scan_folder_hint">ใช้เมื่อกดสแกนไฟล์ในเครื่องจากเมนูซิงก์ด้านข้าง</string>
+    <string name="local_scan_include_subfolders">สแกนโฟลเดอร์ย่อยด้วย</string>
+    <string name="local_scan_include_subfolders_hint">สแกนหาไฟล์เอกสารในโฟลเดอร์ย่อยใต้ตำแหน่งนี้ด้วย</string>
     <string name="choose_folder">เลือกโฟลเดอร์</string>
     <string name="edit_path">แก้ไข path</string>
     <string name="reset_default">ค่าเริ่มต้น</string>
@@ -678,4 +683,7 @@
     <string name="reorder_account">กดค้างแล้วลากเพื่อเรียงลำดับ</string>
     <string name="floating_pill_setting_title">ปุ่มลอยสถานะซิงก์ (Floating pill)</string>
     <string name="floating_pill_setting_desc">แสดงปุ่มลอยสถานะซิงก์ด้านข้างหน้าจอขณะใช้งาน WPS Office PC</string>
+    <string name="floating_pill_tile_label">WPS Cloud Pill</string>
+    <string name="tile_on">เปิด</string>
+    <string name="tile_off">ปิด</string>
 </resources>

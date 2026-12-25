@@ -40,7 +40,8 @@ data class AppSettings(
     val pinnedFolders: List<PinnedFolder> = emptyList(),
     val shortcutsExpanded: Boolean = true,
     val pinnedFoldersExpanded: Boolean = true,
-    val localScanPath: String = ""
+    val localScanPath: String = "",
+    val localScanIncludeSubfolders: Boolean = false
 )
 
 class SettingsRepository(private val context: Context) {
@@ -57,6 +58,7 @@ class SettingsRepository(private val context: Context) {
     private val shortcutsExpandedKey = booleanPreferencesKey("sidebar_shortcuts_expanded")
     private val pinnedFoldersExpandedKey = booleanPreferencesKey("sidebar_pinned_expanded")
     private val localScanPathKey = stringPreferencesKey("local_scan_path")
+    private val localScanIncludeSubfoldersKey = booleanPreferencesKey("local_scan_include_subfolders")
 
     private val groupFoldersKey = booleanPreferencesKey("group_folders")
     private val fileSort = SortKeys("file")
@@ -91,7 +93,8 @@ class SettingsRepository(private val context: Context) {
             pinnedFolders = decodePinnedFolders(prefs[pinnedFoldersKey].orEmpty()),
             shortcutsExpanded = prefs[shortcutsExpandedKey] ?: true,
             pinnedFoldersExpanded = prefs[pinnedFoldersExpandedKey] ?: true,
-            localScanPath = prefs[localScanPathKey].orEmpty()
+            localScanPath = prefs[localScanPathKey].orEmpty(),
+            localScanIncludeSubfolders = prefs[localScanIncludeSubfoldersKey] ?: false
         )
     }
 
@@ -116,6 +119,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setFloatingPillEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[floatingPillEnabledKey] = enabled }
+        th.gigabeat.wpscloudbridge.overlay.FloatingPillTileService.requestUpdate(context)
     }
 
     suspend fun setOnboardingCompleted(done: Boolean) {
@@ -157,6 +161,10 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit {
             if (trimmed.isEmpty()) it.remove(localScanPathKey) else it[localScanPathKey] = trimmed
         }
+    }
+
+    suspend fun setLocalScanIncludeSubfolders(include: Boolean) {
+        context.settingsDataStore.edit { it[localScanIncludeSubfoldersKey] = include }
     }
 
     suspend fun togglePinnedFolder(folder: PinnedFolder): Boolean {

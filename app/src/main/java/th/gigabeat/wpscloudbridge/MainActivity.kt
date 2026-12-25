@@ -87,9 +87,12 @@ class MainActivity : ComponentActivity() {
     val pendingShareIntent: StateFlow<Intent?> = _pendingShareIntent.asStateFlow()
     private val _openBrowserSignal = MutableStateFlow(0)
     val openBrowserSignal: StateFlow<Int> = _openBrowserSignal.asStateFlow()
+    private val _openSettingsStorageSignal = MutableStateFlow(0)
+    val openSettingsStorageSignal: StateFlow<Int> = _openSettingsStorageSignal.asStateFlow()
 
     companion object {
         const val EXTRA_OPEN_BROWSER = "th.gigabeat.wpscloudbridge.extra.OPEN_BROWSER"
+        const val EXTRA_OPEN_SETTINGS_STORAGE = "th.gigabeat.wpscloudbridge.extra.OPEN_SETTINGS_STORAGE"
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -176,6 +179,9 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_OPEN_BROWSER, false)) {
             _openBrowserSignal.value++
         }
+        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS_STORAGE, false)) {
+            _openSettingsStorageSignal.value++
+        }
         captureIncomingShareIfPresent(intent)
     }
 
@@ -198,6 +204,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS_STORAGE, false) == true) {
+            _openSettingsStorageSignal.value++
+        }
         captureIncomingShareIfPresent(intent)
         val container = (application as WpsCloudBridgeApplication).container
 
@@ -343,6 +352,7 @@ private fun WpsCloudBridgeRoot(
     val startDestination = if (currentSettings.onboardingCompleted) "browser" else "onboarding"
     val pendingShare by activity.pendingShareIntent.collectAsState()
     val openBrowserSignal by activity.openBrowserSignal.collectAsState()
+    val openSettingsStorageSignal by activity.openSettingsStorageSignal.collectAsState()
 
     fun navigateSafelyToBrowser() {
         val currentRoute = navController.currentBackStackEntry?.destination?.route
@@ -359,6 +369,16 @@ private fun WpsCloudBridgeRoot(
     LaunchedEffect(openBrowserSignal, currentSettings.onboardingCompleted) {
         if (openBrowserSignal > 0 && currentSettings.onboardingCompleted) {
             navigateSafelyToBrowser()
+        }
+    }
+
+    LaunchedEffect(openSettingsStorageSignal, currentSettings.onboardingCompleted) {
+        if (openSettingsStorageSignal > 0 && currentSettings.onboardingCompleted) {
+            if (navController.currentBackStackEntry?.destination?.route != "settings") {
+                navController.navigate("settings") {
+                    launchSingleTop = true
+                }
+            }
         }
     }
 
@@ -511,6 +531,7 @@ private fun WpsCloudBridgeRoot(
             }
             SettingsAndLogsScreen(
                 state = settingsState,
+                openStorageSignal = openSettingsStorageSignal,
                 options = access,
                 battery = { openAppDetailsSettings(activity) },
                 language = activity.appLanguage(),
@@ -529,6 +550,7 @@ private fun WpsCloudBridgeRoot(
                 onCacheMaxAgeDaysChange = settingsViewModel::setCacheMaxAgeDays,
                 onCacheMaxSizeMbChange = settingsViewModel::setCacheMaxSizeMb,
                 onLocalScanPathChange = settingsViewModel::setLocalScanPath,
+                onLocalScanIncludeSubfoldersChange = settingsViewModel::setLocalScanIncludeSubfolders,
                 onResetLocalScanPath = settingsViewModel::resetLocalScanPath,
                 onRefreshLocalScanFiles = { settingsViewModel.refreshLocalScanFiles() },
                 onListCloudFolders = settingsViewModel::listCloudFolders,

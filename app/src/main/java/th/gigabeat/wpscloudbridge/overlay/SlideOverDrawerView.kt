@@ -48,7 +48,9 @@ import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
 import th.gigabeat.wpscloudbridge.sync.CacheManager
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkDuplicateResolution
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator.LinkLocalOutcome
+import th.gigabeat.wpscloudbridge.util.DefaultOpenBehavior
 import th.gigabeat.wpscloudbridge.util.FileUtils
+import th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
 import th.gigabeat.wpscloudbridge.util.SourcePathFormatter
 import java.io.File
 import java.text.SimpleDateFormat
@@ -67,6 +69,7 @@ class SlideOverDrawerView(
     private val dockOnRight: Boolean = true,
     private val onClose: () -> Unit,
     private val onOpenApp: () -> Unit,
+    private val onOpenLocalStorageSettings: () -> Unit = {},
     private val onForceSync: (TrackedFileEntity) -> Unit,
     private val onResolveConflict: (TrackedFileEntity, ConflictResolutionChoice) -> Unit,
     private val onOpenTrackedFile: (TrackedFileEntity) -> Unit,
@@ -84,6 +87,12 @@ class SlideOverDrawerView(
     private var conflictExpanded = drawerPrefs.getBoolean(PREF_CONFLICT_EXPANDED, true)
     private var linkLocalExpanded = drawerPrefs.getBoolean(PREF_LINK_LOCAL_EXPANDED, true)
     private var recentExpanded = drawerPrefs.getBoolean(PREF_RECENT_EXPANDED, true)
+    private var localVisibleLimit = PAGE_SIZE
+    private var localScrollY = 0
+    private var pendingScrollMoreLocal = false
+    private var recentVisibleLimit = PAGE_SIZE
+    private var recentScrollY = 0
+    private var pendingScrollMoreRecent = false
     private var syncHistoryExpanded = drawerPrefs.getBoolean(PREF_SYNC_HISTORY_EXPANDED, true)
     private var latestLocalUnlinkedFiles: List<File> = emptyList()
     private var latestLocalHasMore: Boolean = false
@@ -338,7 +347,9 @@ class SlideOverDrawerView(
         val localScanPathDisplay: String,
         val conflictExpanded: Boolean,
         val linkLocalExpanded: Boolean,
+        val localVisibleLimit: Int,
         val recentExpanded: Boolean,
+        val recentVisibleLimit: Int,
         val syncHistoryExpanded: Boolean
     )
 
@@ -356,6 +367,12 @@ class SlideOverDrawerView(
         latestScanPathDisplay = localScanPathDisplay
         latestAccounts = accounts
         latestAccountLabels = AccountLabels.resolveAll(accounts)
+        val sortedRecentFiles = recentFiles
+            .filter { item ->
+                item.isActiveSyncState ||
+                    QuickPreviewHelper.defaultOpenBehavior(item.fileName, item.mimeType) == DefaultOpenBehavior.WPS_PC
+            }
+            .sortedWith(TrackedFileEntity.RECENT_ACTIVITY_COMPARATOR)
         val visibleLocalFiles = if (linkLocalExpanded) latestLocalUnlinkedFiles else emptyList()
         val key = RenderKey(
             activeFile,
@@ -368,7 +385,9 @@ class SlideOverDrawerView(
             localScanPathDisplay,
             conflictExpanded,
             linkLocalExpanded,
+            localVisibleLimit,
             recentExpanded,
+            recentVisibleLimit,
             syncHistoryExpanded
         )
         if (key == lastRenderedKey) return
@@ -464,7 +483,12 @@ class SlideOverDrawerView(
                     minHeight = dp(34)
                     background = rippleRounded(Color.TRANSPARENT, dp(17).toFloat())
                     makeInteractive(this)
-                    setOnClickListener { onRescanLocal() }
+                    setOnClickListener {
+                        localVisibleLimit = PAGE_SIZE
+                        localScrollY = 0
+                        pendingScrollMoreLocal = false
+                        onRescanLocal()
+                    }
                 }
             )
             linkCard.addView(folderBar)
@@ -474,22 +498,83 @@ class SlideOverDrawerView(
             } else if (localUnlinkedFiles.isEmpty()) {
                 linkCard.addView(textLine(context.getString(R.string.no_local_files, localScanPathDisplay), 12f, false, palette.secondary))
             } else {
-                localUnlinkedFiles.take(5).forEach { file ->
+                val cappedLocalFiles = localUnlinkedFiles.take(MAX_LOCAL_VISIBLE)
+                val visibleLocal = cappedLocalFiles.take(localVisibleLimit)
+                val canLoadMoreLocal = cappedLocalFiles.size > visibleLocal.size
+                val showOpenInSettings = !canLoadMoreLocal &&
+                    (localHasMore || localUnlinkedFiles.size > MAX_LOCAL_VISIBLE)
+                val isScrollableLocal = visibleLocal.size > PAGE_SIZE
+                val localList = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                }
+                val scanPrefix = localScanPathDisplay.trimEnd('/')
+
+                visibleLocal.forEachIndexed { index, file ->
+                    val isLastItem = index == visibleLocal.lastIndex && !canLoadMoreLocal && !showOpenInSettings
                     val row = LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(8), dp(8), dp(8), dp(8))
                         background = rippleRounded(palette.surface, dp(12).toFloat())
                         makeInteractive(this)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = if (isLastItem) 0 else dp(6) }
                         setOnClickListener { openLinkOrShowOpenError(file, accounts) }
                     }
                     val info = LinearLayout(context).apply {
                         orientation = LinearLayout.VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            rightMargin = dp(8)
+                        }
                     }
-                    info.addView(textLine(file.name, 12f, true, palette.text))
+                    info.addView(textLine(file.name, 12.5f, true, palette.text).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    val parentDir = file.parentFile
+                    val fullFolderPath = if (parentDir != null) {
+                        CacheManager.formatLocalScanPathDisplay(parentDir)
+                    } else {
+                        localScanPathDisplay
+                    }
+                    val displaySubPath = when {
+                        fullFolderPath == localScanPathDisplay -> localScanPathDisplay
+                        scanPrefix.isNotEmpty() && fullFolderPath.startsWith("$scanPrefix/") ->
+                            fullFolderPath.removePrefix("$scanPrefix/")
+                        else -> fullFolderPath
+                    }
+                    val subPathView = textLine(displaySubPath, 10.5f, false, palette.secondary).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(2), 0, dp(2))
+                    }
+                    info.addView(subPathView)
                     info.addView(textLine(FileUtils.formatBytes(file.length()), 11f, false, palette.secondary))
                     row.addView(info)
+
+                    row.setOnHoverListener { anchor, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_HOVER_ENTER -> {
+                                if (isEllipsized(subPathView)) {
+                                    showPathTooltip(anchor, fullFolderPath)
+                                }
+                            }
+                            MotionEvent.ACTION_HOVER_EXIT -> hidePathTooltip()
+                        }
+                        false
+                    }
+                    row.setOnLongClickListener { anchor ->
+                        if (isEllipsized(subPathView)) {
+                            showPathTooltip(anchor, fullFolderPath, autoHideMs = 3500L)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+
                     val linkPill = TextView(context).apply {
                         text = context.getString(R.string.link)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -505,13 +590,48 @@ class SlideOverDrawerView(
                         isDuplicateParentStateEnabled = true
                     }
                     row.addView(linkPill)
-                    linkCard.addView(row)
+                    localList.addView(row)
+                }
+
+                if (canLoadMoreLocal) {
+                    localList.addView(
+                        buildLoadMoreButton(context.getString(R.string.show_more)) {
+                            hidePathTooltip(immediate = true)
+                            localVisibleLimit = (localVisibleLimit + PAGE_SIZE).coerceAtMost(MAX_LOCAL_VISIBLE)
+                            pendingScrollMoreLocal = true
+                            render(activeFile, recentFiles, recentLogs, accounts, latestLocalUnlinkedFiles, latestLocalHasMore, latestScanPathDisplay)
+                        }
+                    )
+                } else if (showOpenInSettings) {
+                    localList.addView(
+                        buildLoadMoreButton(context.getString(R.string.open_in_settings)) {
+                            hidePathTooltip(immediate = true)
+                            onOpenLocalStorageSettings()
+                        }
+                    )
+                }
+
+                if (isScrollableLocal) {
+                    val savedScrollY = localScrollY
+                    val shouldNudge = pendingScrollMoreLocal
+                    pendingScrollMoreLocal = false
+                    val localScroll = buildNestedScrollBox(
+                        savedScrollY = savedScrollY,
+                        shouldNudge = shouldNudge,
+                        onScrollYChanged = { localScrollY = it },
+                        content = localList
+                    )
+                    linkCard.addView(localScroll)
+                } else {
+                    localScrollY = 0
+                    pendingScrollMoreLocal = false
+                    linkCard.addView(localList)
                 }
             }
             contentContainer.addView(linkCard)
         }
 
-        // Quick switch recent files (max 5)
+        // Quick switch recent files (starts at 5, expandable by +5 with More)
         collapsibleSectionHeader(
             text = context.getString(R.string.recent),
             expanded = recentExpanded
@@ -523,10 +643,19 @@ class SlideOverDrawerView(
         }
         if (recentExpanded) {
             val recentCard = cardLayout()
-            if (recentFiles.isEmpty()) {
+            if (sortedRecentFiles.isEmpty()) {
                 recentCard.addView(textLine(context.getString(R.string.no_recent), 12f, false, palette.secondary))
             } else {
-                recentFiles.take(5).forEach { item ->
+                val visibleRecentFiles = sortedRecentFiles.take(recentVisibleLimit)
+                val hasMoreRecent = sortedRecentFiles.size > visibleRecentFiles.size
+                val isScrollableRecent = visibleRecentFiles.size > PAGE_SIZE
+                val recentList = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                }
+
+                visibleRecentFiles.forEachIndexed { index, item ->
+                    val isLastItem = index == visibleRecentFiles.lastIndex && !hasMoreRecent
                     val row = LinearLayout(context).apply {
                         orientation = LinearLayout.VERTICAL
                         setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -538,7 +667,7 @@ class SlideOverDrawerView(
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = dp(6) }
+                        ).apply { bottomMargin = if (isLastItem) 0 else dp(6) }
                         setOnClickListener {
                             onClose()
                             onOpenTrackedFile(item)
@@ -579,7 +708,35 @@ class SlideOverDrawerView(
                             palette.color(item.syncStatus)
                         )
                     )
-                    recentCard.addView(row)
+                    recentList.addView(row)
+                }
+
+                if (hasMoreRecent) {
+                    recentList.addView(
+                        buildLoadMoreButton(context.getString(R.string.show_more)) {
+                            hidePathTooltip(immediate = true)
+                            recentVisibleLimit += PAGE_SIZE
+                            pendingScrollMoreRecent = true
+                            render(activeFile, recentFiles, recentLogs, accounts, latestLocalUnlinkedFiles, latestLocalHasMore, latestScanPathDisplay)
+                        }
+                    )
+                }
+
+                if (isScrollableRecent) {
+                    val savedScrollY = recentScrollY
+                    val shouldNudge = pendingScrollMoreRecent
+                    pendingScrollMoreRecent = false
+                    val recentScroll = buildNestedScrollBox(
+                        savedScrollY = savedScrollY,
+                        shouldNudge = shouldNudge,
+                        onScrollYChanged = { recentScrollY = it },
+                        content = recentList
+                    )
+                    recentCard.addView(recentScroll)
+                } else {
+                    recentScrollY = 0
+                    pendingScrollMoreRecent = false
+                    recentCard.addView(recentList)
                 }
             }
             contentContainer.addView(recentCard)
@@ -597,21 +754,12 @@ class SlideOverDrawerView(
         }
         if (syncHistoryExpanded) {
             val logCard = cardLayout()
-            val logScroll = ScrollView(context).apply {
+            val logScroll = NestedFriendlyScrollView(context).apply {
                 isVerticalScrollBarEnabled = true
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     dp(400)
                 )
-                setOnTouchListener { v, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-                            v.parent?.requestDisallowInterceptTouchEvent(true)
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                            v.parent?.requestDisallowInterceptTouchEvent(false)
-                    }
-                    false
-                }
             }
             val logList = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -636,6 +784,64 @@ class SlideOverDrawerView(
             logCard.addView(logScroll)
             contentContainer.addView(logCard)
         }
+    }
+
+    private fun buildLoadMoreButton(label: String, onClick: () -> Unit): TextView =
+        TextView(context).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(palette.blue)
+            gravity = Gravity.CENTER
+            minHeight = dp(38)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = rippleRounded(palette.tint, dp(12).toFloat())
+            makeInteractive(this)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
+            setOnClickListener { onClick() }
+        }
+
+    private class NestedFriendlyScrollView(context: Context) : ScrollView(context) {
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+    }
+
+    private fun buildNestedScrollBox(
+        savedScrollY: Int,
+        shouldNudge: Boolean,
+        onScrollYChanged: (Int) -> Unit,
+        content: View
+    ): ScrollView {
+        val scroll = NestedFriendlyScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(400)
+            )
+            setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                onScrollYChanged(scrollY)
+            }
+        }
+        scroll.addView(content)
+        scroll.post {
+            if (shouldNudge) {
+                scroll.scrollTo(0, savedScrollY)
+                scroll.smoothScrollBy(0, dp(72))
+            } else if (savedScrollY > 0) {
+                scroll.scrollTo(0, savedScrollY)
+            }
+        }
+        return scroll
     }
 
     private fun accountLabelFor(accountId: String, provider: CloudProviderType): String =
@@ -1644,6 +1850,8 @@ class SlideOverDrawerView(
     }
 
     companion object {
+        private const val PAGE_SIZE = 5
+        private const val MAX_LOCAL_VISIBLE = 50
         private const val PREF_CONFLICT_EXPANDED = "conflict_expanded"
         private const val PREF_LINK_LOCAL_EXPANDED = "link_local_expanded"
         private const val PREF_RECENT_EXPANDED = "recent_expanded"

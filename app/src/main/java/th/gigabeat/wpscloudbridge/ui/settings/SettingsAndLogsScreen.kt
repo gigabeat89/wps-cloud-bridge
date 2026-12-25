@@ -65,6 +65,7 @@ private enum class SettingsSection(val title: Int, val icon: ImageVector) {
 @Composable
 fun SettingsAndLogsScreen(
     state: SettingsUiState,
+    openStorageSignal: Int = 0,
     options: List<AccessOption>,
     battery: () -> Unit,
     onTheme: (Boolean?) -> Unit,
@@ -80,6 +81,7 @@ fun SettingsAndLogsScreen(
     onCacheMaxAgeDaysChange: (Int) -> Unit,
     onCacheMaxSizeMbChange: (Int) -> Unit,
     onLocalScanPathChange: (String) -> Unit = {},
+    onLocalScanIncludeSubfoldersChange: (Boolean) -> Unit = {},
     onResetLocalScanPath: () -> Unit = {},
     onRefreshLocalScanFiles: () -> Unit = {},
     onListCloudFolders: (AccountEntity, String?, (Result<List<CloudItem>>) -> Unit) -> Unit = { _, _, cb -> cb(Result.success(emptyList())) },
@@ -139,6 +141,16 @@ fun SettingsAndLogsScreen(
     }
     val logs = state.logs
     var section by rememberSaveable { mutableStateOf(SettingsSection.GENERAL) }
+    var lastHandledStorageSignal by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(openStorageSignal) {
+        if (openStorageSignal > lastHandledStorageSignal) {
+            lastHandledStorageSignal = openStorageSignal
+            section = SettingsSection.STORAGE
+        }
+    }
+    var localFilesPage by rememberSaveable(prefs.localScanPath, prefs.localScanIncludeSubfolders) {
+        mutableStateOf(0)
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -367,6 +379,27 @@ fun SettingsAndLogsScreen(
                                         Text(stringResource(R.string.choose_folder))
                                     }
                                 }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            stringResource(R.string.local_scan_include_subfolders),
+                                            style = t.bodyMedium
+                                        )
+                                        Text(
+                                            stringResource(R.string.local_scan_include_subfolders_hint),
+                                            color = c.onSurfaceVariant,
+                                            style = t.bodySmall
+                                        )
+                                    }
+                                    Switch(
+                                        checked = prefs.localScanIncludeSubfolders,
+                                        onCheckedChange = onLocalScanIncludeSubfoldersChange
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(14.dp))
@@ -387,7 +420,10 @@ fun SettingsAndLogsScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(
-                                    onClick = onRefreshLocalScanFiles,
+                                    onClick = {
+                                        localFilesPage = 0
+                                        onRefreshLocalScanFiles()
+                                    },
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
@@ -415,8 +451,16 @@ fun SettingsAndLogsScreen(
                                     )
                                 }
                                 else -> {
+                                    val pageSize = 10
+                                    val totalCount = state.localScanFiles.size
+                                    val maxPage = ((totalCount - 1).coerceAtLeast(0)) / pageSize
+                                    val clampedPage = localFilesPage.coerceIn(0, maxPage)
+                                    val pageStart = clampedPage * pageSize
+                                    val pageFiles = state.localScanFiles.drop(pageStart).take(pageSize)
+                                    val scanPrefix = scanPathDisplay.trimEnd('/')
+
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        state.localScanFiles.forEach { file ->
+                                        pageFiles.forEach { file ->
                                             fun handleLinkClick() {
                                                 if (!file.exists() || !file.isFile) {
                                                     Toast.makeText(context, R.string.transfer_missing_file, Toast.LENGTH_SHORT).show()
@@ -426,6 +470,23 @@ fun SettingsAndLogsScreen(
                                                 } else {
                                                     linkTargetFile = file
                                                 }
+                                            }
+                                            val parentDir = file.parentFile
+                                            val fullFolderPath = if (parentDir != null) {
+                                                CacheManager.formatLocalScanPathDisplay(parentDir)
+                                            } else {
+                                                scanPathDisplay
+                                            }
+                                            val relativeSubPath = when {
+                                                fullFolderPath == scanPathDisplay -> ""
+                                                scanPrefix.isNotEmpty() && fullFolderPath.startsWith("$scanPrefix/") ->
+                                                    fullFolderPath.removePrefix("$scanPrefix/")
+                                                else -> fullFolderPath
+                                            }
+                                            val subtitle = if (relativeSubPath.isNotEmpty()) {
+                                                "$relativeSubPath • ${FileUtils.formatBytes(file.length())}"
+                                            } else {
+                                                FileUtils.formatBytes(file.length())
                                             }
                                             Row(
                                                 modifier = Modifier
@@ -444,9 +505,11 @@ fun SettingsAndLogsScreen(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        FileUtils.formatBytes(file.length()),
+                                                        subtitle,
                                                         style = t.bodySmall,
-                                                        color = c.onSurfaceVariant
+                                                        color = c.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                                 FilledTonalButton(
@@ -454,6 +517,35 @@ fun SettingsAndLogsScreen(
                                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                                                 ) {
                                                     Text(stringResource(R.string.link))
+                                                }
+                                            }
+                                        }
+                                        if (totalCount > pageSize) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                FilledTonalButton(
+                                                    onClick = { localFilesPage = (clampedPage - 1).coerceAtLeast(0) },
+                                                    enabled = clampedPage > 0,
+                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text("‹")
+                                                }
+                                                Text(
+                                                    "${pageStart + 1}–${pageStart + pageFiles.size} / $totalCount",
+                                                    style = t.labelLarge,
+                                                    color = c.onSurfaceVariant
+                                                )
+                                                FilledTonalButton(
+                                                    onClick = { localFilesPage = (clampedPage + 1).coerceAtMost(maxPage) },
+                                                    enabled = clampedPage < maxPage,
+                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text("›")
                                                 }
                                             }
                                         }

@@ -149,7 +149,7 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
                     mimeType = it.mimeType,
                     isFolder = false,
                     sizeBytes = it.fileSizeBytes,
-                    modifiedTimeMillis = it.lastOpenedAt,
+                    modifiedTimeMillis = if (sidebarFilter == SidebarFilter.RECENT_OPENED) it.recentActivityAt else it.lastOpenedAt,
                     parentId = it.parentRemoteId,
                     pathDisplay = it.remotePathDisplay
                 ),
@@ -174,7 +174,8 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
         .let { list ->
             if (sidebarFilter == SidebarFilter.RECENT_OPENED) {
                 list.sortedWith(
-                    compareByDescending<BrowserEntry> { it.tracked?.lastOpenedAt ?: it.item.modifiedTimeMillis }
+                    compareByDescending<BrowserEntry> { it.tracked?.isActiveSyncState == true }
+                        .thenByDescending { it.tracked?.recentActivityAt ?: it.item.modifiedTimeMillis }
                         .thenBy { it.item.name.lowercase() }
                 )
             } else {

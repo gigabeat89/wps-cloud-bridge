@@ -46,6 +46,7 @@ internal class FloatingPillView(
 
     private val compactWidth = dp(31)
     private val compactHeight = dp(48)
+    private val tallCompactHeight = dp(58)
     private val iconSize = dp(19)
     private val indicatorSize = dp(14)
     private val inset = dp(7)
@@ -90,6 +91,11 @@ internal class FloatingPillView(
     private var currentStatus = SyncStatus.SYNCED
     private var visualWidth = compactWidth.toFloat()
     private var expanded = false
+    private var indicatorVisible = false
+    private var indicatorProgress = 0f
+    private var spinnerPresence = 0f
+    private var indicatorAnimator: ValueAnimator? = null
+    private val indicatorInterpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private var drawerHidden = false
     private var emergeProgress = 1f
     private var emergeAnimator: ValueAnimator? = null
@@ -140,9 +146,8 @@ internal class FloatingPillView(
             label.alpha = 1f
             previousLabel.alpha = 0f
             marker.color = color
-            spinner.alpha = if (uploading) 1f else 0f
-            spinner.visibility = if (uploading) VISIBLE else INVISIBLE
-            invalidate()
+            spinnerPresence = if (uploading) 1f else 0f
+            positionContents()
             return
         }
 
@@ -155,16 +160,15 @@ internal class FloatingPillView(
         label.text = text
         val fromAlpha = label.alpha
         val fromColor = marker.color or Color.BLACK
-        val fromSpinner = spinner.alpha
+        val fromSpinner = spinnerPresence
         if (uploading) spinner.visibility = VISIBLE
         statusFade.addUpdateListener {
             val t = it.animatedFraction
             label.alpha = fromAlpha + (1f - fromAlpha) * t
             previousLabel.alpha = 1f - label.alpha
             marker.color = ColorUtils.blendARGB(fromColor, color, t)
-            spinner.alpha = fromSpinner + ((if (uploading) 1f else 0f) - fromSpinner) * t
-            if (!uploading && t == 1f) spinner.visibility = INVISIBLE
-            invalidate()
+            spinnerPresence = fromSpinner + ((if (uploading) 1f else 0f) - fromSpinner) * t
+            positionContents()
         }
         statusFade.start()
     }
@@ -193,6 +197,38 @@ internal class FloatingPillView(
     fun setTucked(value: Boolean) {
         tucked = value
         resizeIfNeeded()
+    }
+
+    fun setIndicatorVisible(visible: Boolean, animate: Boolean = true) {
+        val target = if (visible) 1f else 0f
+        if (indicatorVisible == visible && indicatorAnimator == null && abs(indicatorProgress - target) < 0.001f) {
+            return
+        }
+        indicatorVisible = visible
+        indicatorAnimator?.cancel()
+        indicatorAnimator = null
+        if (!animate || !isAttachedToWindow || !isLaidOut || !ValueAnimator.areAnimatorsEnabled()) {
+            indicatorProgress = target
+            positionContents()
+            return
+        }
+        val start = indicatorProgress
+        indicatorAnimator = ValueAnimator.ofFloat(start, target).apply {
+            duration = 260L
+            interpolator = indicatorInterpolator
+            addUpdateListener {
+                indicatorProgress = it.animatedValue as Float
+                positionContents()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (indicatorAnimator === animation) {
+                        indicatorAnimator = null
+                    }
+                }
+            })
+            start()
+        }
     }
 
     fun setDrawerHidden(hidden: Boolean) {
@@ -308,7 +344,7 @@ internal class FloatingPillView(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         setMeasuredDimension(
             resolveSize(windowWidth, widthMeasureSpec),
-            resolveSize(maxOf(compactHeight, labels.measuredHeight + dp(8)), heightMeasureSpec)
+            resolveSize(maxOf(tallCompactHeight, labels.measuredHeight + dp(8)), heightMeasureSpec)
         )
     }
 
@@ -319,26 +355,40 @@ internal class FloatingPillView(
 
     private val pillLeft get() = if (dockedOnRight) width - visualWidth else 0f
     private val openFraction get() = (visualWidth - compactWidth) / (expandedWidth - compactWidth)
+    private val visualHeight: Float
+        get() = compactHeight + (tallCompactHeight - compactHeight) * indicatorProgress * (1f - openFraction)
 
     private fun positionContents() {
         val open = openFraction
         val remaining = 1f - open
         val lift = remaining * remaining * remaining
-        val center = height / 2f
+        val compactCenterY = compactHeight / 2f
         val start = pillLeft
-        val iconOffset = (compactWidth - iconSize) / 2f
-        val markerOffset = (compactWidth - indicatorSize) / 2f
+        val edgeBias = when {
+            isDragging -> 0f
+            dockedOnRight -> dpf(2f)
+            else -> -dpf(2f)
+        }
+        val iconOffset = (compactWidth - iconSize) / 2f + edgeBias
+        val markerOffset = (compactWidth - indicatorSize) / 2f - edgeBias
+        val effectiveIndicator = maxOf(indicatorProgress, open)
+        val indicatorScale = 0.55f + 0.45f * effectiveIndicator
+
         icon.x = start + inset + (iconOffset - inset) * lift
-        icon.y = center - iconSize / 2f - dp(6) * lift
+        icon.y = compactCenterY - iconSize / 2f - dpf(4.5f) * indicatorProgress * lift
         spinner.x = start + visualWidth - indicatorSize - inset + (inset - markerOffset) * lift
-        spinner.y = center - indicatorSize / 2f + dp(13) * lift
+        spinner.y = compactCenterY - indicatorSize / 2f + dpf(18f) * indicatorProgress * lift
+        spinner.scaleX = indicatorScale
+        spinner.scaleY = indicatorScale
+        spinner.alpha = spinnerPresence * effectiveIndicator
+        spinner.visibility = if (spinner.alpha > 0.01f) VISIBLE else INVISIBLE
 
         // Reveal the whole line as space opens between the icons. The text follows
         // the same progress in both directions, without clipping through letters.
         val available = (spinner.x - icon.x - iconSize - 2 * gap).coerceAtLeast(0f)
         val scale = (available / labelWidth).coerceAtMost(1f)
         labels.x = (icon.x + iconSize + spinner.x - labelWidth) / 2f
-        labels.y = center - labels.measuredHeight / 2f
+        labels.y = compactCenterY - labels.measuredHeight / 2f
         labels.scaleX = scale
         labels.scaleY = scale
         labels.alpha = ((scale - 0.45f) / 0.55f).coerceIn(0f, 1f)
@@ -355,16 +405,17 @@ internal class FloatingPillView(
         val rawTx = if (dockedOnRight) travel * (1f - t) else -travel * (1f - t)
         val scale = 0.84f + 0.16f * t
         val pivotX = if (dockedOnRight) width.toFloat() else 0f
-        val pivotY = height / 2f
+        val currentH = visualHeight
+        val pivotY = currentH / 2f
         val save = canvas.save()
         canvas.translate(rawTx, 0f)
         canvas.scale(scale, scale, pivotX, pivotY)
         if (!isDragging && t > 1f) {
             val overlap = abs(rawTx) + dpf(4f)
             if (dockedOnRight) {
-                canvas.drawRect(width - dpf(2f), 0f, width + overlap, height.toFloat(), chrome)
+                canvas.drawRect(width - dpf(2f), 0f, width + overlap, currentH, chrome)
             } else {
-                canvas.drawRect(-overlap, 0f, dpf(2f), height.toFloat(), chrome)
+                canvas.drawRect(-overlap, 0f, dpf(2f), currentH, chrome)
             }
         }
         super.draw(canvas)
@@ -374,24 +425,31 @@ internal class FloatingPillView(
     override fun onDraw(canvas: Canvas) {
         val left = pillLeft
         val right = left + visualWidth
-        val radius = dp(18) + dp(6) * openFraction
-        canvas.drawRoundRect(left, 0f, right, height.toFloat(), radius, radius, chrome)
+        val bottom = visualHeight
+        val open = openFraction
+        val radius = dp(16) + dp(8) * open
+        canvas.drawRoundRect(left, 0f, right, bottom, radius, radius, chrome)
         if (!isDragging) {
             val mid = (left + right) / 2f
-            if (dockedOnRight) canvas.drawRect(mid, 0f, right, height.toFloat(), chrome)
-            else canvas.drawRect(left, 0f, mid, height.toFloat(), chrome)
+            if (dockedOnRight) canvas.drawRect(mid, 0f, right, bottom, chrome)
+            else canvas.drawRect(left, 0f, mid, bottom, chrome)
         }
-        if (spinner.alpha < 1f) {
-            marker.alpha = (255 * (1f - spinner.alpha)).roundToInt()
+        val effectiveIndicator = maxOf(indicatorProgress, open)
+        val dotAlpha = effectiveIndicator * (1f - spinnerPresence)
+        if (dotAlpha > 0.01f) {
+            marker.alpha = (255 * dotAlpha).roundToInt()
+            val dotScale = 0.55f + 0.45f * effectiveIndicator
             canvas.drawCircle(
                 spinner.x + indicatorSize / 2f, spinner.y + indicatorSize / 2f,
-                dp(4) + dp(1) * openFraction, marker
+                (dp(4) + dp(1) * open) * dotScale, marker
             )
         }
     }
 
     override fun onDetachedFromWindow() {
         cancelEmerge()
+        indicatorAnimator?.cancel()
+        indicatorAnimator = null
         resize.cancel()
         statusFade.cancel()
         super.onDetachedFromWindow()
@@ -428,7 +486,8 @@ internal class FloatingPillView(
                     // Ignore the transparent margin of the moving pill.
                     getLocationOnScreen(origin)
                     val x = event.rawX - origin[0]
-                    tracking = x >= pillLeft && x <= pillLeft + visualWidth
+                    val y = event.rawY - origin[1]
+                    tracking = x >= pillLeft && x <= pillLeft + visualWidth && y >= 0f && y <= visualHeight
                     if (!tracking) return@setOnTouchListener false
                     onTouchHeld(true)
                     downX = event.rawX

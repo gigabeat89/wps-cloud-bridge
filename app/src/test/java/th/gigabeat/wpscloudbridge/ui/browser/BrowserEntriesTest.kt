@@ -62,9 +62,30 @@ class BrowserEntriesTest {
     @Test fun shortcutsKeepAccountsDistinctEvenWithIdenticalRemoteIds() {
         val recent = state.copy(sidebarFilter = SidebarFilter.RECENT_OPENED)
         assertEquals(listOf("accountB_1", "accountA_1"), recent.browserEntries().map { it.key })
-        // Recently opened is fixed to lastOpenedAt descending regardless of FileOrder.
+        // Recent files is fixed to active sync state first, then latest activity descending.
         val alphabetical = recent.copy(order = FileOrder(FileSortField.NAME))
         assertEquals(listOf("accountB_1", "accountA_1"), alphabetical.browserEntries().map { it.key })
+    }
+
+    @Test fun recentFilesPrioritizeActiveSyncAndLatestSyncedActivity() {
+        val openedFirstSavedLatest = pinned.copy(
+            localKey = "a_1", fileName = "First.docx",
+            lastOpenedAt = 100, lastSyncedAt = 500, syncStatus = SyncStatus.SYNCED
+        )
+        val openedLatestSyncedEarlier = pinned.copy(
+            localKey = "a_2", fileName = "Second.docx",
+            lastOpenedAt = 400, lastSyncedAt = 400, syncStatus = SyncStatus.SYNCED
+        )
+        val uploadingOlder = pinned.copy(
+            localKey = "a_3", fileName = "Uploading.xlsx",
+            lastOpenedAt = 50, lastSyncedAt = 50, syncStatus = SyncStatus.UPLOADING
+        )
+        val files = listOf(openedLatestSyncedEarlier, openedFirstSavedLatest, uploadingOlder)
+        val expectedOrder = listOf("a_3", "a_1", "a_2")
+
+        val recent = state.copy(sidebarFilter = SidebarFilter.RECENT_OPENED, trackedFiles = files)
+        assertEquals(expectedOrder, recent.browserEntries().map { it.key })
+        assertEquals(expectedOrder, files.sortedWith(TrackedFileEntity.RECENT_ACTIVITY_COMPARATOR).map { it.localKey })
     }
 
     @Test fun pinnedAndPendingActionsTargetOriginalTrackedFiles() {

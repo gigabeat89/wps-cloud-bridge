@@ -4,6 +4,7 @@ import android.os.Environment
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileDao
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
+import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.util.FileUtils
 import java.io.File
 
@@ -264,6 +265,56 @@ class CacheManager(
             return normalized
         }
 
+        data class LocalScanResult(
+            val files: List<File>,
+            val hasMore: Boolean
+        )
+
+        fun scanLocalDocuments(
+            dir: File,
+            includeSubfolders: Boolean,
+            maxResults: Int,
+            externalRoot: File = Environment.getExternalStorageDirectory()
+        ): LocalScanResult {
+            if (!dir.exists() || !dir.isDirectory || isBlockedCacheScanPath(dir, externalRoot)) {
+                return LocalScanResult(emptyList(), false)
+            }
+            val candidates: Sequence<File> = if (includeSubfolders) {
+                dir.walkTopDown()
+                    .maxDepth(MAX_LOCAL_SCAN_DEPTH)
+                    .onEnter { sub ->
+                        sub == dir || (
+                            !sub.name.startsWith(".") &&
+                                sub.name.lowercase() !in SKIPPED_SUBFOLDER_NAMES &&
+                                !isBlockedCacheScanPath(sub, externalRoot)
+                            )
+                    }
+                    .filter { it.isFile }
+                    .take(MAX_SUBFOLDER_SCAN_FILES)
+            } else {
+                dir.listFiles().orEmpty().asSequence().filter { it.isFile }
+            }
+            val matched = candidates
+                .filter { file ->
+                    !file.name.startsWith(".") &&
+                        file.extension.lowercase() in CloudItem.SUPPORTED_OFFICE_EXTENSIONS
+                }
+                .sortedByDescending { it.lastModified() }
+                .take(maxResults + 1)
+                .toList()
+            val hasMore = matched.size > maxResults
+            return LocalScanResult(
+                files = if (hasMore) matched.take(maxResults) else matched,
+                hasMore = hasMore
+            )
+        }
+
+        private val SKIPPED_SUBFOLDER_NAMES = setOf(
+            "android", "dcim", "pictures", "movies", "music",
+            "ringtones", "notifications", "alarms", "podcasts", "audiobooks"
+        )
+        private const val MAX_LOCAL_SCAN_DEPTH = 8
+        private const val MAX_SUBFOLDER_SCAN_FILES = 5000
         const val DEFAULT_LOCAL_SCAN_RELATIVE_PATH = "PCEngine/Documents"
     }
 }

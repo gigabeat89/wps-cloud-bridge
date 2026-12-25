@@ -48,8 +48,19 @@ data class TrackedFileEntity(
     val lastOpenedAt: Long = System.currentTimeMillis(),
     val lastSyncedAt: Long = System.currentTimeMillis()
 ) {
+    val isActiveSyncState: Boolean
+        get() = syncStatus != SyncStatus.SYNCED
+
+    val recentActivityAt: Long
+        get() = maxOf(lastOpenedAt, lastSyncedAt)
+
     companion object {
         fun keyOf(accountId: String, remoteFileId: String): String = "${accountId}_${remoteFileId}"
+
+        val RECENT_ACTIVITY_COMPARATOR: Comparator<TrackedFileEntity> =
+            compareByDescending<TrackedFileEntity> { it.isActiveSyncState }
+                .thenByDescending { it.recentActivityAt }
+                .thenBy { it.fileName.lowercase() }
     }
 }
 
