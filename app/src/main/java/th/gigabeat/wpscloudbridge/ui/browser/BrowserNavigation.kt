@@ -123,6 +123,9 @@ internal fun BrowserSidebar(
             }
             if (state.pinnedFolders.isNotEmpty()) {
                 val accountsById = state.accounts.associateBy { it.id }
+                val pinnedResolvedLabels = remember(state.accounts) {
+                    AccountLabels.resolveAll(state.accounts)
+                }
                 CollapsibleSectionHeader(
                     title = stringResource(R.string.pinned_folders),
                     expanded = state.pinnedFoldersExpanded,
@@ -140,7 +143,12 @@ internal fun BrowserSidebar(
                                     state.currentFolderId == folder.folderId
                                 val account = accountsById[folder.accountId]
                                 val parentNames = folder.breadcrumbs.drop(1).dropLast(1).map { it.name }.filter { it.isNotBlank() }
-                                val accountLabel = account?.provider?.localizedDisplayName()
+                                val accountLabel = when {
+                                    account == null -> null
+                                    account.provider.isCloud -> pinnedResolvedLabels[account.id]
+                                        ?: AccountLabels.resolveFor(account, state.accounts)
+                                    else -> account.provider.localizedDisplayName()
+                                }
                                 val subtitle = buildList {
                                     accountLabel?.let(::add)
                                     if (parentNames.isNotEmpty()) add(parentNames.joinToString(" / "))
@@ -334,9 +342,19 @@ internal fun BrowserSidebar(
                     val storageLabel = if (account.provider == CloudProviderType.LOCAL_STORAGE) {
                         account.provider.localizedDisplayName()
                     } else {
-                        stringResource(R.string.provider_storage, account.provider.localizedDisplayName())
+                        stringResource(
+                            R.string.provider_storage,
+                            AccountLabels.resolveFor(account, state.accounts)
+                        )
                     }
-                    Text(storageLabel, Modifier.weight(1f), style = t.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        storageLabel,
+                        Modifier.weight(1f),
+                        style = t.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text("${(fraction * 100).toInt()}%", color = c.onSurfaceVariant, style = t.labelSmall)
                 }
                 Box(Modifier.fillMaxWidth().height(6.dp).background(c.outline.copy(.18f), CircleShape)) {
@@ -845,7 +863,14 @@ internal fun BrowserHeader(
                             index != 0 -> crumb.name
                             crumb.id == SHARED_ROOT_BREADCRUMB_ID -> stringResource(R.string.shared_with_me)
                             crumb.id == TRASH_ROOT_BREADCRUMB_ID -> stringResource(R.string.trash_bin)
-                            else -> state.selectedAccount?.provider?.localizedDisplayName() ?: stringResource(R.string.home)
+                            else -> {
+                                val selected = state.selectedAccount
+                                when {
+                                    selected == null -> stringResource(R.string.home)
+                                    selected.provider.isCloud -> AccountLabels.resolveFor(selected, state.accounts)
+                                    else -> selected.provider.localizedDisplayName()
+                                }
+                            }
                         }
                         val isParentCrumb = accountId != null &&
                             index < state.breadcrumbs.lastIndex &&

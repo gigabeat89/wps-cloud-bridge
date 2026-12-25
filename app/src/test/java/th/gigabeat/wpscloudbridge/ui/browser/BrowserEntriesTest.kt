@@ -62,8 +62,9 @@ class BrowserEntriesTest {
     @Test fun shortcutsKeepAccountsDistinctEvenWithIdenticalRemoteIds() {
         val recent = state.copy(sidebarFilter = SidebarFilter.RECENT_OPENED)
         assertEquals(listOf("accountB_1", "accountA_1"), recent.browserEntries().map { it.key })
+        // Recently opened is fixed to lastOpenedAt descending regardless of FileOrder.
         val alphabetical = recent.copy(order = FileOrder(FileSortField.NAME))
-        assertEquals("accountA_1", alphabetical.browserEntries().first().key)
+        assertEquals(listOf("accountB_1", "accountA_1"), alphabetical.browserEntries().map { it.key })
     }
 
     @Test fun pinnedAndPendingActionsTargetOriginalTrackedFiles() {

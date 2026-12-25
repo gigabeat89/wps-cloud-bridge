@@ -138,6 +138,7 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
         else -> trackedFiles
     }
     val accountsById = accounts.associateBy { it.id }
+    val resolvedAccountLabels = AccountLabels.resolveAll(accounts)
     val query = searchQuery.trim()
     return files
         .map {
@@ -163,12 +164,23 @@ internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
             val tracked = entry.tracked ?: return@filter false
             val folderPath = SourcePathFormatter.normalizeFolderPath(tracked.remotePathDisplay, tracked.fileName)
             val accountEmail = accountsById[tracked.accountId]?.email.orEmpty()
+            val customLabel = resolvedAccountLabels[tracked.accountId].orEmpty()
             tracked.fileName.contains(query, ignoreCase = true) ||
                 folderPath.contains(query, ignoreCase = true) ||
+                customLabel.contains(query, ignoreCase = true) ||
                 tracked.provider.displayName.contains(query, ignoreCase = true) ||
                 accountEmail.contains(query, ignoreCase = true)
         }
-        .sortedWith(compareBy(order.comparator()) { it.item })
+        .let { list ->
+            if (sidebarFilter == SidebarFilter.RECENT_OPENED) {
+                list.sortedWith(
+                    compareByDescending<BrowserEntry> { it.tracked?.lastOpenedAt ?: it.item.modifiedTimeMillis }
+                        .thenBy { it.item.name.lowercase() }
+                )
+            } else {
+                list.sortedWith(compareBy(order.comparator()) { it.item })
+            }
+        }
 }
 
 @Composable
@@ -187,13 +199,14 @@ internal fun BrowserFiles(
 ) {
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES
     val offlineFolder = state.sidebarFilter == SidebarFilter.PINNED_OFFLINE
+    val isRecentOpened = state.sidebarFilter == SidebarFilter.RECENT_OPENED
     val isLocalBrowse = cloud && state.isLocalStorage
     val isSharedRoot = state.isAtSharedRoot
     val isTrash = state.isTrashScope
     val mixed = cloud && !state.groupFolders
     val selectionMode = state.isSelectionMode
     val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
-    val providerCounts = remember(state.accounts) { state.providerAccountCounts }
+    val resolvedAccountLabels = remember(state.accounts) { AccountLabels.resolveAll(state.accounts) }
     val cutIds = remember(state.clipboard, state.selectedAccountId) {
         val clip = state.clipboard
         if (clip != null && clip.mode == ClipboardMode.MOVE && clip.sourceAccountId == state.selectedAccountId) {
@@ -510,7 +523,7 @@ internal fun BrowserFiles(
                 }
                 SectionTitle(section, entries.size) {
                     if (cloud || offlineFolder) TypeMenu(state.typeFilter, filter, width < 580.dp, showGoogleDocs = cloud && !isLocalBrowse)
-                    OrderButton(state, folders = false, compact = width < 740.dp, setOrder)
+                    if (!isRecentOpened) OrderButton(state, folders = false, compact = width < 740.dp, setOrder)
                     if (cloud && folders.isEmpty()) GroupSelector(state.groupFolders, group, width)
                 }
             }
@@ -666,7 +679,7 @@ internal fun BrowserFiles(
                             val entryAccountId = entry.tracked?.accountId ?: state.selectedAccountId
                             val entryProvider = entry.tracked?.provider ?: state.selectedAccount?.provider
                             val sourceLocation = if (entry.shortcut && entry.tracked != null) {
-                                formatTrackedSourceLocation(entry.tracked, accountsById, providerCounts)
+                                formatTrackedSourceLocation(entry.tracked, accountsById, resolvedAccountLabels)
                             } else if (state.searchResults) entry.item.searchParent() else null
                             if (mode.isGrid) {
                                 GridFile(
@@ -819,7 +832,14 @@ private fun TypeMenu(
 
 @Composable
 private fun SortHeader(field: FileSortField, state: BrowserUiState, sort: (FileSortField) -> Unit, modifier: Modifier) {
-    Row(modifier.heightIn(min = 48.dp).clickable { sort(field) }, verticalAlignment = Alignment.CenterVertically) {
+    val isRecentOpened = state.sidebarFilter == SidebarFilter.RECENT_OPENED
+    val displayOrder = if (isRecentOpened) FileOrder(FileSortField.MODIFIED, ascending = false) else state.order
+    Row(
+        modifier
+            .heightIn(min = 48.dp)
+            .then(if (isRecentOpened) Modifier else Modifier.clickable { sort(field) }),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(
             field.heading(state),
             style = MaterialTheme.typography.bodySmall,
@@ -828,7 +848,7 @@ private fun SortHeader(field: FileSortField, state: BrowserUiState, sort: (FileS
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
         )
-        OrderIndicator(state.order, field)
+        OrderIndicator(displayOrder, field)
     }
 }
 
@@ -851,15 +871,23 @@ private val BrowserEntry.sizeLabel: String @Composable get() = when {
 private fun formatTrackedSourceLocation(
     tracked: TrackedFileEntity,
     accountsById: Map<String, AccountEntity>,
-    providerCounts: Map<CloudProviderType, Int>
-): String = SourcePathFormatter.formatSourceLocation(
-    providerLabel = tracked.provider.localizedDisplayName(),
-    accountEmail = accountsById[tracked.accountId]?.email,
-    includeAccountEmail = (providerCounts[tracked.provider] ?: 0) > 1,
-    rawPathDisplay = tracked.remotePathDisplay,
-    fileName = tracked.fileName,
-    rootLabel = stringResource(R.string.my_files)
-)
+    resolvedAccountLabels: Map<String, String>
+): String {
+    val account = accountsById[tracked.accountId]
+    val providerLabel = when {
+        account != null && account.provider.isCloud ->
+            resolvedAccountLabels[account.id] ?: tracked.provider.localizedDisplayName()
+        else -> tracked.provider.localizedDisplayName()
+    }
+    return SourcePathFormatter.formatSourceLocation(
+        providerLabel = providerLabel,
+        accountEmail = account?.email,
+        includeAccountEmail = false,
+        rawPathDisplay = tracked.remotePathDisplay,
+        fileName = tracked.fileName,
+        rootLabel = stringResource(R.string.my_files)
+    )
+}
 
 @Composable
 private fun FolderCard(
