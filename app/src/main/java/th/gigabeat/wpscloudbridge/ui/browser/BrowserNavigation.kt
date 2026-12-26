@@ -330,12 +330,16 @@ internal fun BrowserSidebar(
                                 IconButton({ options = true }) {
                                     Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.manage_account), tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
                                 }
+                                val showReauthenticate = state.refreshTokenExpiresAt.containsKey(account.id) ||
+                                    account.id in state.expiredAccountIds
                                 DropdownMenu(options, { options = false }) {
-                                    DropdownMenuItem(
-                                        { Text(stringResource(R.string.reauthenticate)) },
-                                        { options = false; reauthenticate(account) },
-                                        leadingIcon = { Icon(Icons.Outlined.Refresh, null) }
-                                    )
+                                    if (showReauthenticate) {
+                                        DropdownMenuItem(
+                                            { Text(stringResource(R.string.reauthenticate)) },
+                                            { options = false; reauthenticate(account) },
+                                            leadingIcon = { Icon(Icons.Outlined.Refresh, null) }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         { Text(stringResource(R.string.rename)) },
                                         { options = false; rename(account) },

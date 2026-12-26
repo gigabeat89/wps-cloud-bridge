@@ -721,15 +721,19 @@ fun SettingsAndLogsScreen(
                                                         modifier = Modifier.size(20.dp)
                                                     )
                                                 }
+                                                val showReauthenticate = state.refreshTokenExpiresAt.containsKey(account.id) ||
+                                                    account.id in state.expiredAccountIds
                                                 DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
-                                                    DropdownMenuItem(
-                                                        text = { Text(stringResource(R.string.reauthenticate)) },
-                                                        onClick = {
-                                                            options = false
-                                                            onReauthenticateAccount(account)
-                                                        },
-                                                        leadingIcon = { Icon(Icons.Outlined.Refresh, null) }
-                                                    )
+                                                    if (showReauthenticate) {
+                                                        DropdownMenuItem(
+                                                            text = { Text(stringResource(R.string.reauthenticate)) },
+                                                            onClick = {
+                                                                options = false
+                                                                onReauthenticateAccount(account)
+                                                            },
+                                                            leadingIcon = { Icon(Icons.Outlined.Refresh, null) }
+                                                        )
+                                                    }
                                                     DropdownMenuItem(
                                                         text = { Text(stringResource(R.string.rename)) },
                                                         onClick = {
