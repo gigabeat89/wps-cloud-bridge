@@ -139,14 +139,16 @@ internal class FloatingPillView(
         statusFade.cancel()
         statusFade.removeAllUpdateListeners()
         val color = brightStatusColor(status)
-        val uploading = status == SyncStatus.UPLOADING
-        val animate = isLaidOut && ValueAnimator.areAnimatorsEnabled()
+        val showSpinner = status == SyncStatus.UPLOADING || status == SyncStatus.PENDING_UPLOAD
+        val indicatorHidden = !indicatorVisible && indicatorProgress < 0.05f && openFraction < 0.05f
+        val animate = isLaidOut && ValueAnimator.areAnimatorsEnabled() && !indicatorHidden
         if (!animate) {
             label.text = text
             label.alpha = 1f
             previousLabel.alpha = 0f
             marker.color = color
-            spinnerPresence = if (uploading) 1f else 0f
+            spinnerPresence = if (showSpinner) 1f else 0f
+            spinner.visibility = if (showSpinner && maxOf(indicatorProgress, openFraction) > 0.01f) VISIBLE else INVISIBLE
             positionContents()
             return
         }
@@ -161,13 +163,13 @@ internal class FloatingPillView(
         val fromAlpha = label.alpha
         val fromColor = marker.color or Color.BLACK
         val fromSpinner = spinnerPresence
-        if (uploading) spinner.visibility = VISIBLE
+        if (showSpinner) spinner.visibility = VISIBLE
         statusFade.addUpdateListener {
             val t = it.animatedFraction
             label.alpha = fromAlpha + (1f - fromAlpha) * t
             previousLabel.alpha = 1f - label.alpha
             marker.color = ColorUtils.blendARGB(fromColor, color, t)
-            spinnerPresence = fromSpinner + ((if (uploading) 1f else 0f) - fromSpinner) * t
+            spinnerPresence = fromSpinner + ((if (showSpinner) 1f else 0f) - fromSpinner) * t
             positionContents()
         }
         statusFade.start()

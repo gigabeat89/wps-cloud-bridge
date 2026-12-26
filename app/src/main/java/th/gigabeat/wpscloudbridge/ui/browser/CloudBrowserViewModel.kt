@@ -321,6 +321,7 @@ sealed class BrowserEvent {
     data class CopyShareLink(val url: String) : BrowserEvent()
     data class ShareLocalFile(val filePath: String, val mimeType: String) : BrowserEvent()
     data class LaunchAuthIntent(val intent: Intent) : BrowserEvent()
+    data class InvalidClientId(val provider: CloudProviderType, val message: String) : BrowserEvent()
     data class OpenExternalUrl(val url: String) : BrowserEvent()
 }
 
@@ -794,6 +795,13 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             try {
                 val intent = container.oauthManager.buildAuthIntent(provider)
                 _events.emit(BrowserEvent.LaunchAuthIntent(intent))
+            } catch (e: th.gigabeat.wpscloudbridge.data.auth.InvalidOAuthClientIdException) {
+                _events.emit(
+                    BrowserEvent.InvalidClientId(
+                        provider = provider,
+                        message = e.message ?: container.appString(R.string.invalid_google_client_id)
+                    )
+                )
             } catch (e: Exception) {
                 _events.emit(BrowserEvent.Toast(e.message ?: container.appString(R.string.start_sign_in_error)))
             }

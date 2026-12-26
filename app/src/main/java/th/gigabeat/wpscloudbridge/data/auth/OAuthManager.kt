@@ -23,6 +23,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+class InvalidOAuthClientIdException(message: String) : IllegalStateException(message)
+
 class OAuthManager(
     context: Context,
     private val configRepository: OAuthConfigRepository,
@@ -36,11 +38,18 @@ class OAuthManager(
     private var pendingProvider: CloudProviderType? = null
 
     suspend fun buildAuthIntent(provider: CloudProviderType): Intent {
-        val clientId = configRepository.getClientId(provider)
+        val clientId = configRepository.getClientId(provider).trim()
         if (clientId.isBlank()) {
             val name = provider.displayName
-            throw IllegalStateException(
+            throw InvalidOAuthClientIdException(
                 appContext.appString(R.string.missing_client_id, name)
+            )
+        }
+        if (provider == CloudProviderType.GOOGLE_DRIVE &&
+            !OAuthConfigRepository.isValidGoogleClientId(clientId)
+        ) {
+            throw InvalidOAuthClientIdException(
+                appContext.appString(R.string.invalid_google_client_id)
             )
         }
         val serviceConfig = serviceConfigurationFor(provider)

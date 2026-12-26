@@ -762,19 +762,13 @@ fun SettingsAndLogsScreen(
                                 ) {
                                     Icon(Icons.Outlined.Key, null, tint = c.primary)
                                     Text(stringResource(R.string.advanced_oauth), Modifier.weight(1f), style = t.titleMedium)
-                                    Text(
-                                        if (state.oauthConfig?.isGoogleCustom == true || state.oauthConfig?.isOneDriveCustom == true)
-                                            stringResource(R.string.custom) else stringResource(R.string.default_value),
-                                        style = t.bodySmall,
-                                        color = c.onSurfaceVariant
-                                    )
                                     Icon(
                                         if (advanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                                         stringResource(if (advanced) R.string.collapse_section else R.string.expand_section)
                                     )
                                 }
                                 if (advanced) state.oauthConfig?.let {
-                                    OAuthOptions(it, onSaveCustomOAuthClientIds, onResetCustomOAuthClientIds, onCopyText)
+                                    OAuthOptions(it, onSaveCustomOAuthClientIds, onCopyText)
                                 }
                             }
                         }
@@ -1189,24 +1183,22 @@ private fun formatCacheSizeOption(mb: Int): String = when {
 }
 
 @Composable
-private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit, reset: () -> Unit, copy: (String, String) -> Unit) {
+private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit, copy: (String, String) -> Unit) {
     var google by rememberSaveable(cfg.googleClientId) { mutableStateOf(if (cfg.isGoogleCustom) cfg.googleClientId else "") }
     var drive by rememberSaveable(cfg.oneDriveClientId) { mutableStateOf(if (cfg.isOneDriveCustom) cfg.oneDriveClientId else "") }
-    var confirm by remember { mutableStateOf(false) }
     val hideOneDrive = cfg.isOneDriveBuiltIn
     Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            stringResource(if (hideOneDrive) R.string.oauth_hint_google_only else R.string.oauth_hint),
-            style = MaterialTheme.typography.bodySmall
-        )
+        if (!hideOneDrive) {
+            Text(
+                stringResource(R.string.oauth_hint),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
         OutlinedTextField(google, { google = it }, Modifier.fillMaxWidth(), label = { Text("Google Client ID") }, singleLine = true)
         if (!hideOneDrive) {
             OutlinedTextField(drive, { drive = it }, Modifier.fillMaxWidth(), label = { Text("OneDrive Client ID") }, singleLine = true)
         }
-        Row {
-            Button({ save(google, if (hideOneDrive) "" else drive) }) { Text(stringResource(R.string.save)) }
-            TextButton({ confirm = true }) { Text(stringResource(R.string.restore_defaults)) }
-        }
+        Button({ save(google, if (hideOneDrive) "" else drive) }) { Text(stringResource(R.string.save)) }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text(
             stringResource(if (hideOneDrive) R.string.registration_details_google_only else R.string.registration_details),
@@ -1215,7 +1207,6 @@ private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit,
         val details = buildList {
             add(stringResource(R.string.package_name_label) to cfg.packageName)
             add(stringResource(R.string.signing_label) to cfg.signingSha1)
-            add("Google Redirect URI" to cfg.googleRedirectUri)
             if (!hideOneDrive) add("OneDrive Redirect URI" to cfg.oneDriveRedirectUri)
         }
         details.forEach { (title, value) ->
@@ -1228,15 +1219,4 @@ private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit,
             }
         }
     }
-    if (confirm) AlertDialog(
-        { confirm = false },
-        title = { Text(stringResource(R.string.reset_clients)) },
-        text = { Text(stringResource(if (hideOneDrive) R.string.reset_message_google_only else R.string.reset_message)) },
-        confirmButton = {
-            TextButton({ confirm = false; google = ""; drive = ""; reset() }) {
-                Text(stringResource(R.string.restore_defaults))
-            }
-        },
-        dismissButton = { TextButton({ confirm = false }) { Text(stringResource(R.string.cancel)) } }
-    )
 }

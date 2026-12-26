@@ -133,5 +133,12 @@ class OAuthConfigRepository(private val context: Context) {
         const val REDIRECT_SCHEME = "th.gigabeat.wpscloudbridge"
         const val GOOGLE_REDIRECT_URI = "$REDIRECT_SCHEME:/oauth2redirect/google"
         const val ONEDRIVE_REDIRECT_URI = "$REDIRECT_SCHEME://oauth2redirect/onedrive"
+        private val GOOGLE_CLIENT_ID_REGEX =
+            Regex("^[0-9]+-[A-Za-z0-9_\\-]+\\.apps\\.googleusercontent\\.com$")
+
+        fun isValidGoogleClientId(clientId: String?): Boolean {
+            val trimmed = clientId?.trim().orEmpty()
+            return trimmed.isNotEmpty() && GOOGLE_CLIENT_ID_REGEX.matches(trimmed)
+        }
     }
 }

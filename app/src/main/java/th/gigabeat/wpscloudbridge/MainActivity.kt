@@ -32,7 +32,10 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -321,6 +324,8 @@ private fun WpsCloudBridgeRoot(
         }
     }
 
+    var invalidClientIdAlert by remember { mutableStateOf<BrowserEvent.InvalidClientId?>(null) }
+
     LaunchedEffect(browserViewModel) {
         browserViewModel.events.collect { event ->
             when (event) {
@@ -330,7 +335,19 @@ private fun WpsCloudBridgeRoot(
                     Toast.makeText(activity, activity.getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
                 }
                 is BrowserEvent.ShareLocalFile -> shareLocalFile(activity, event.filePath, event.mimeType)
-                is BrowserEvent.LaunchAuthIntent -> authLauncher.launch(event.intent)
+                is BrowserEvent.LaunchAuthIntent -> {
+                    if (navController.currentBackStackEntry?.destination?.route == "settings") {
+                        val popped = navController.popBackStack("browser", inclusive = false)
+                        if (!popped) {
+                            navController.navigate("browser") {
+                                launchSingleTop = true
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    }
+                    authLauncher.launch(event.intent)
+                }
+                is BrowserEvent.InvalidClientId -> invalidClientIdAlert = event
                 is BrowserEvent.OpenExternalUrl -> {
                     runCatching {
                         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(event.url)))
@@ -540,7 +557,6 @@ private fun WpsCloudBridgeRoot(
                 onFloatingPillEnabledChange = settingsViewModel::setFloatingPillEnabled,
                 onBack = { navigateSafelyToBrowser() },
                 onAddAccount = { provider ->
-                    navigateSafelyToBrowser()
                     browserViewModel.startAddAccount(provider)
                 },
                 onRenameAccount = settingsViewModel::renameAccount,
@@ -571,6 +587,38 @@ private fun WpsCloudBridgeRoot(
                 }
             )
         }
+    }
+
+    invalidClientIdAlert?.let { alert ->
+        val isOnSettings = navController.currentBackStackEntry?.destination?.route == "settings"
+        AlertDialog(
+            onDismissRequest = { invalidClientIdAlert = null },
+            title = { Text(stringResource(R.string.invalid_google_client_id_title)) },
+            text = { Text(alert.message) },
+            confirmButton = {
+                if (!isOnSettings) {
+                    TextButton(
+                        onClick = {
+                            invalidClientIdAlert = null
+                            navController.navigate("settings") { launchSingleTop = true }
+                        }
+                    ) {
+                        Text(stringResource(R.string.open_settings))
+                    }
+                } else {
+                    TextButton(onClick = { invalidClientIdAlert = null }) {
+                        Text(stringResource(R.string.close))
+                    }
+                }
+            },
+            dismissButton = if (!isOnSettings) {
+                {
+                    TextButton(onClick = { invalidClientIdAlert = null }) {
+                        Text(stringResource(R.string.close))
+                    }
+                }
+            } else null
+        )
     }
 }
 

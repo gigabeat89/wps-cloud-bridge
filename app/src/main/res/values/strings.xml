@@ -10,6 +10,9 @@
     <string name="notifications_description">Get upload results and alerts when file versions conflict.</string>
     <string name="copied">Copied %1$s</string>
     <string name="missing_client_id">Enter your %1$s Client ID in Settings before connecting this account.</string>
+    <string name="invalid_google_client_id_title">Invalid Google Client ID</string>
+    <string name="invalid_google_client_id">The Google Client ID format is invalid. Please enter a valid Client ID ending in .apps.googleusercontent.com in Settings.</string>
+    <string name="open_settings">Open Settings</string>
     <string name="missing_login">No sign-in is in progress.</string>
     <string name="login_cancelled">Sign-in canceled</string>
     <string name="login_error">Could not sign in to %1$s. %2$s</string>
@@ -244,7 +247,7 @@
     <string name="resolve_hint">Choose a version in Pending sync</string>
     <string name="waiting_upload">Waiting to upload</string>
     <string name="go_back">Back</string>
-    <string name="advanced_oauth">Advanced · OAuth client IDs</string>
+    <string name="advanced_oauth">Advanced · Google Drive OAuth Client ID</string>
     <string name="custom">Custom</string>
     <string name="default_value">Default</string>
     <string name="empty_history">No sync history yet</string>

@@ -10,6 +10,9 @@
     <string name="notifications_description">รับผลการอัปโหลดและการแจ้งเตือนเมื่อไฟล์มีหลายเวอร์ชัน</string>
     <string name="copied">คัดลอก %1$s แล้ว</string>
     <string name="missing_client_id">ระบุ Client ID ของ %1$s ในหน้าตั้งค่าก่อนเชื่อมต่อบัญชี</string>
+    <string name="invalid_google_client_id_title">Google Client ID ไม่ถูกต้อง</string>
+    <string name="invalid_google_client_id">รูปแบบ Google Client ID ไม่ถูกต้อง กรุณากรอก Client ID ที่ลงท้ายด้วย .apps.googleusercontent.com ในหน้าตั้งค่า</string>
+    <string name="open_settings">ไปที่ตั้งค่า</string>
     <string name="missing_login">ไม่พบสถานะการเข้าสู่ระบบที่กำลังดำเนินการ</string>
     <string name="login_cancelled">ยกเลิกการเข้าสู่ระบบ</string>
     <string name="login_error">เข้าสู่ระบบ %1$s ไม่สำเร็จ: %2$s</string>
@@ -244,7 +247,7 @@
     <string name="resolve_hint">เลือกเวอร์ชันได้ในเมนูรอซิงก์</string>
     <string name="waiting_upload">รออัปโหลด</string>
     <string name="go_back">กลับ</string>
-    <string name="advanced_oauth">ขั้นสูง · OAuth Client ID</string>
+    <string name="advanced_oauth">ขั้นสูง · Google Drive OAuth Client ID</string>
     <string name="custom">กำหนดเอง</string>
     <string name="default_value">ค่าเริ่มต้น</string>
     <string name="empty_history">ยังไม่มีประวัติการซิงก์</string>
