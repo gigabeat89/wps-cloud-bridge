@@ -325,6 +325,8 @@ private fun WpsCloudBridgeRoot(
     }
 
     var invalidClientIdAlert by remember { mutableStateOf<BrowserEvent.InvalidClientId?>(null) }
+    var sessionExpiredAlert by remember { mutableStateOf<BrowserEvent.SessionExpired?>(null) }
+    var missingScopeAlert by remember { mutableStateOf<BrowserEvent.MissingScope?>(null) }
 
     LaunchedEffect(browserViewModel) {
         browserViewModel.events.collect { event ->
@@ -336,7 +338,9 @@ private fun WpsCloudBridgeRoot(
                 }
                 is BrowserEvent.ShareLocalFile -> shareLocalFile(activity, event.filePath, event.mimeType)
                 is BrowserEvent.LaunchAuthIntent -> {
-                    if (navController.currentBackStackEntry?.destination?.route == "settings") {
+                    if (!event.stayOnCurrentScreen &&
+                        navController.currentBackStackEntry?.destination?.route == "settings"
+                    ) {
                         val popped = navController.popBackStack("browser", inclusive = false)
                         if (!popped) {
                             navController.navigate("browser") {
@@ -348,6 +352,12 @@ private fun WpsCloudBridgeRoot(
                     authLauncher.launch(event.intent)
                 }
                 is BrowserEvent.InvalidClientId -> invalidClientIdAlert = event
+                is BrowserEvent.SessionExpired -> {
+                    if (sessionExpiredAlert?.accountId != event.accountId) {
+                        sessionExpiredAlert = event
+                    }
+                }
+                is BrowserEvent.MissingScope -> missingScopeAlert = event
                 is BrowserEvent.OpenExternalUrl -> {
                     runCatching {
                         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(event.url)))
@@ -461,6 +471,9 @@ private fun WpsCloudBridgeRoot(
                 onDeletePermanentlyItems = browserViewModel::deletePermanentlyFromTrash,
                 onOpenExternalUrl = browserViewModel::openExternalUrl,
                 onAddAccount = browserViewModel::startAddAccount,
+                onReauthenticateAccount = { account ->
+                    browserViewModel.reauthenticateAccount(account, stayOnCurrentScreen = false)
+                },
                 onRenameAccount = browserViewModel::renameAccount,
                 onRemoveAccount = browserViewModel::removeAccount,
                 onSelectSidebarFilter = browserViewModel::selectSidebarFilter,
@@ -559,6 +572,9 @@ private fun WpsCloudBridgeRoot(
                 onAddAccount = { provider ->
                     browserViewModel.startAddAccount(provider)
                 },
+                onReauthenticateAccount = { account ->
+                    browserViewModel.reauthenticateAccount(account, stayOnCurrentScreen = true)
+                },
                 onRenameAccount = settingsViewModel::renameAccount,
                 onRemoveAccount = browserViewModel::removeAccount,
                 onReorderAccounts = settingsViewModel::reorderAccounts,
@@ -618,6 +634,60 @@ private fun WpsCloudBridgeRoot(
                     }
                 }
             } else null
+        )
+    }
+
+    sessionExpiredAlert?.let { alert ->
+        AlertDialog(
+            onDismissRequest = { sessionExpiredAlert = null },
+            title = { Text(stringResource(R.string.session_expired_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.session_expired_message,
+                        alert.accountLabel,
+                        alert.email
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        sessionExpiredAlert = null
+                        browserViewModel.startAddAccount(alert.provider, loginHint = alert.email)
+                    }
+                ) {
+                    Text(stringResource(R.string.sign_in_again))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { sessionExpiredAlert = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
+    missingScopeAlert?.let { alert ->
+        AlertDialog(
+            onDismissRequest = { missingScopeAlert = null },
+            title = { Text(stringResource(R.string.missing_google_drive_scope_title)) },
+            text = { Text(alert.message) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        missingScopeAlert = null
+                        browserViewModel.startAddAccount(alert.provider)
+                    }
+                ) {
+                    Text(stringResource(R.string.sign_in_again))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { missingScopeAlert = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
         )
     }
 }

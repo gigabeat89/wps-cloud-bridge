@@ -44,6 +44,8 @@ data class SettingsUiState(
     val logs: List<SyncLogEntity> = emptyList(),
     val pendingQueue: List<TrackedFileEntity> = emptyList(),
     val accounts: List<AccountEntity> = emptyList(),
+    val refreshTokenExpiresAt: Map<String, Long> = emptyMap(),
+    val expiredAccountIds: Set<String> = emptySet(),
     val accountProviders: List<CloudProviderType> = emptyList(),
     val allTrackedFiles: List<TrackedFileEntity> = emptyList(),
     val localScanFiles: List<File> = emptyList()
@@ -86,6 +88,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             allTrackedFiles = allTracked,
             localScanFiles = localFiles
         )
+    }.combine(container.oauthManager.refreshTokenExpiresAt) { state, expiries ->
+        state.copy(refreshTokenExpiresAt = expiries)
+    }.combine(container.oauthManager.expiredAccountIds) { state, expired ->
+        state.copy(expiredAccountIds = expired)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),

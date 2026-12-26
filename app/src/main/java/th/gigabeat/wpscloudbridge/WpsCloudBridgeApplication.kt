@@ -50,13 +50,15 @@ class AppContainer(private val application: Application) {
         httpClient = okHttpClient,
         accessTokenProvider = { accountId -> oauthManager.getValidAccessToken(accountId) },
         json = json,
-        trashStore = oneDriveTrashStore
+        trashStore = oneDriveTrashStore,
+        onUnauthorized = { accountId -> oauthManager.handleUnauthorized(accountId) }
     )
 
     val googleDriveProvider = GoogleDriveProvider(
         httpClient = okHttpClient,
         accessTokenProvider = { accountId -> oauthManager.getValidAccessToken(accountId) },
-        json = json
+        json = json,
+        onUnauthorized = { accountId -> oauthManager.handleUnauthorized(accountId) }
     )
 
     val localStorageProvider = LocalStorageProvider(application)

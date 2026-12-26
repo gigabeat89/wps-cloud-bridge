@@ -74,6 +74,7 @@ fun SettingsAndLogsScreen(
     onFloatingPillEnabledChange: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onAddAccount: (CloudProviderType) -> Unit,
+    onReauthenticateAccount: (AccountEntity) -> Unit = {},
     onRenameAccount: (AccountEntity, String) -> Unit = { _, _ -> },
     onRemoveAccount: (AccountEntity) -> Unit = {},
     onReorderAccounts: (List<String>) -> Unit = {},
@@ -692,7 +693,23 @@ fun SettingsAndLogsScreen(
                                             }
                                             ProviderIcon(account.provider)
                                             Column(Modifier.weight(1f)) {
-                                                Text(accountLabel, style = t.titleSmall)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        accountLabel,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                        style = t.titleSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    GoogleTokenExpiryBadge(
+                                                        provider = account.provider,
+                                                        expiresAtMillis = state.refreshTokenExpiresAt[account.id],
+                                                        isMarkedExpired = account.id in state.expiredAccountIds
+                                                    )
+                                                }
                                                 Text(account.email, color = c.onSurfaceVariant, style = t.bodySmall)
                                             }
                                             Box {
@@ -705,6 +722,14 @@ fun SettingsAndLogsScreen(
                                                     )
                                                 }
                                                 DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.reauthenticate)) },
+                                                        onClick = {
+                                                            options = false
+                                                            onReauthenticateAccount(account)
+                                                        },
+                                                        leadingIcon = { Icon(Icons.Outlined.Refresh, null) }
+                                                    )
                                                     DropdownMenuItem(
                                                         text = { Text(stringResource(R.string.rename)) },
                                                         onClick = {

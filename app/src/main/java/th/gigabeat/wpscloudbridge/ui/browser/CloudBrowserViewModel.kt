@@ -151,6 +151,8 @@ private data class ModalStates(
 
 data class BrowserUiState(
     val accounts: List<AccountEntity> = emptyList(),
+    val refreshTokenExpiresAt: Map<String, Long> = emptyMap(),
+    val expiredAccountIds: Set<String> = emptySet(),
     val selectedAccountId: String? = null,
     val sidebarFilter: SidebarFilter = SidebarFilter.CLOUD_FILES,
     val browseScope: CloudBrowseScope = CloudBrowseScope.MY_FILES,
@@ -320,8 +322,21 @@ sealed class BrowserEvent {
     data class Toast(val message: String) : BrowserEvent()
     data class CopyShareLink(val url: String) : BrowserEvent()
     data class ShareLocalFile(val filePath: String, val mimeType: String) : BrowserEvent()
-    data class LaunchAuthIntent(val intent: Intent) : BrowserEvent()
+    data class LaunchAuthIntent(
+        val intent: Intent,
+        val stayOnCurrentScreen: Boolean = false
+    ) : BrowserEvent()
     data class InvalidClientId(val provider: CloudProviderType, val message: String) : BrowserEvent()
+    data class SessionExpired(
+        val accountId: String,
+        val provider: CloudProviderType,
+        val accountLabel: String,
+        val email: String
+    ) : BrowserEvent()
+    data class MissingScope(
+        val provider: CloudProviderType,
+        val message: String
+    ) : BrowserEvent()
     data class OpenExternalUrl(val url: String) : BrowserEvent()
 }
 
@@ -497,7 +512,13 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             incomingShare = incomingShare,
             transferState = transferState
         )
-    }.combine(_searchQuery) { state, query -> state.copy(searchQuery = query) }.stateIn(
+    }.combine(_searchQuery) { state, query -> state.copy(searchQuery = query) }
+        .combine(container.oauthManager.refreshTokenExpiresAt) { state, expiries ->
+            state.copy(refreshTokenExpiresAt = expiries)
+        }
+        .combine(container.oauthManager.expiredAccountIds) { state, expired ->
+            state.copy(expiredAccountIds = expired)
+        }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = BrowserUiState()
@@ -512,6 +533,24 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                     _selectedAccountId.value = initial.id
                     loadFolder(initial, null, resetCrumbs = true)
                 }
+            }
+        }
+        viewModelScope.launch {
+            container.oauthManager.reauthRequests.collect { accountId ->
+                val accounts = container.database.accountDao().getAll()
+                val account = accounts.firstOrNull { it.id == accountId } ?: return@collect
+                if (!account.provider.isCloud) return@collect
+                val label = th.gigabeat.wpscloudbridge.data.local.db.AccountLabels
+                    .resolveAll(accounts)[account.id]
+                    ?: account.provider.displayName
+                _events.emit(
+                    BrowserEvent.SessionExpired(
+                        accountId = account.id,
+                        provider = account.provider,
+                        accountLabel = label,
+                        email = account.email
+                    )
+                )
             }
         }
         viewModelScope.launch {
@@ -790,12 +829,40 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun startAddAccount(provider: CloudProviderType) {
+    @Volatile
+    private var pendingReauthAccountId: String? = null
+    @Volatile
+    private var pendingReauthEmail: String? = null
+
+    fun startAddAccount(
+        provider: CloudProviderType,
+        loginHint: String? = null,
+        stayOnCurrentScreen: Boolean = false
+    ) {
+        pendingReauthAccountId = null
+        pendingReauthEmail = null
+        launchAuthFlow(provider, loginHint, stayOnCurrentScreen)
+    }
+
+    fun reauthenticateAccount(account: AccountEntity, stayOnCurrentScreen: Boolean = false) {
+        if (!account.provider.isCloud) return
+        pendingReauthAccountId = account.id
+        pendingReauthEmail = account.email
+        launchAuthFlow(account.provider, loginHint = account.email, stayOnCurrentScreen = stayOnCurrentScreen)
+    }
+
+    private fun launchAuthFlow(
+        provider: CloudProviderType,
+        loginHint: String? = null,
+        stayOnCurrentScreen: Boolean = false
+    ) {
         viewModelScope.launch {
             try {
-                val intent = container.oauthManager.buildAuthIntent(provider)
-                _events.emit(BrowserEvent.LaunchAuthIntent(intent))
+                val intent = container.oauthManager.buildAuthIntent(provider, loginHint = loginHint)
+                _events.emit(BrowserEvent.LaunchAuthIntent(intent, stayOnCurrentScreen = stayOnCurrentScreen))
             } catch (e: th.gigabeat.wpscloudbridge.data.auth.InvalidOAuthClientIdException) {
+                pendingReauthAccountId = null
+                pendingReauthEmail = null
                 _events.emit(
                     BrowserEvent.InvalidClientId(
                         provider = provider,
@@ -803,12 +870,18 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 )
             } catch (e: Exception) {
+                pendingReauthAccountId = null
+                pendingReauthEmail = null
                 _events.emit(BrowserEvent.Toast(e.message ?: container.appString(R.string.start_sign_in_error)))
             }
         }
     }
 
     fun handleAuthActivityResult(data: Intent?) {
+        val expectedAccountId = pendingReauthAccountId
+        val expectedEmail = pendingReauthEmail
+        pendingReauthAccountId = null
+        pendingReauthEmail = null
         viewModelScope.launch {
             _isWorking.value = true
             _workingMessage.value = container.appString(R.string.connecting)
@@ -816,6 +889,18 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 val (providerType, tempKey) = container.oauthManager.handleAuthResult(data)
                 val profile = container.providerFor(providerType).getAccountProfile(tempKey)
                 val finalAccountId = "${providerType.name.lowercase()}_${profile.remoteAccountId}"
+                if (expectedAccountId != null && finalAccountId != expectedAccountId) {
+                    container.oauthManager.discardTempToken(tempKey)
+                    _events.emit(
+                        BrowserEvent.Toast(
+                            container.appString(
+                                R.string.reauth_account_mismatch,
+                                expectedEmail ?: profile.email
+                            )
+                        )
+                    )
+                    return@launch
+                }
                 container.oauthManager.promoteAccountToken(tempKey, finalAccountId)
                 val existingAccounts = container.database.accountDao().getAll()
                 val existingAccount = existingAccounts.firstOrNull { it.id == finalAccountId }
@@ -842,8 +927,22 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                     addedAt = existingAccount?.addedAt ?: System.currentTimeMillis()
                 )
                 container.database.accountDao().upsert(entity)
-                selectAccount(entity)
-                _events.emit(BrowserEvent.Toast(container.appString(R.string.account_connected, providerType.displayName, profile.email)))
+                if (expectedAccountId == null) {
+                    selectAccount(entity)
+                    _events.emit(BrowserEvent.Toast(container.appString(R.string.account_connected, providerType.displayName, profile.email)))
+                } else {
+                    if (_selectedAccountId.value == entity.id) {
+                        refresh()
+                    }
+                    _events.emit(BrowserEvent.Toast(container.appString(R.string.account_reauthenticated, assignedLabel)))
+                }
+            } catch (e: th.gigabeat.wpscloudbridge.data.auth.MissingOAuthScopeException) {
+                _events.emit(
+                    BrowserEvent.MissingScope(
+                        provider = e.provider,
+                        message = e.message ?: container.appString(R.string.missing_google_drive_scope)
+                    )
+                )
             } catch (e: Exception) {
                 _events.emit(BrowserEvent.Toast(e.message ?: container.appString(R.string.sign_in_failed)))
             } finally {

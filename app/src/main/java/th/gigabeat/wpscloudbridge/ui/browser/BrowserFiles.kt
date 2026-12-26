@@ -218,7 +218,7 @@ internal fun BrowserFiles(
         state.items, state.trackedFiles, state.accounts, state.selectedAccountId, state.sidebarFilter,
         state.searchQuery, state.typeFilter, state.order, state.folderOrder, state.pinnedFolders, mixed
     ) {
-        val sorted = state.browserEntries()
+        val sorted = state.browserEntries().distinctBy { it.key }
         if (mixed) emptyList<BrowserEntry>() to sorted else sorted.partition { it.item.isFolder }
     }
     var expanded by rememberSaveable(state.selectedAccountId, state.currentFolderId, state.sidebarFilter, state.browseScope) { mutableStateOf(false) }

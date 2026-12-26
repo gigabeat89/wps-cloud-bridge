@@ -35,7 +35,8 @@ class OneDriveProvider(
     private val accessTokenProvider: suspend (accountId: String) -> String,
     private val baseUrl: String = "https://graph.microsoft.com/v1.0",
     private val json: Json = Json { ignoreUnknownKeys = true },
-    private val trashStore: OneDriveTrashStore? = null
+    private val trashStore: OneDriveTrashStore? = null,
+    private val onUnauthorized: (suspend (accountId: String) -> Unit)? = null
 ) : CloudProvider {
 
     override val type: CloudProviderType = CloudProviderType.ONEDRIVE
@@ -50,8 +51,8 @@ class OneDriveProvider(
     override suspend fun getAccountProfile(accountId: String): CloudAccountProfile =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
-            val user = executeJsonGet<GraphUserDto>("$normalizedBaseUrl/me", token)
-            val drive = executeJsonGet<GraphDriveDto>("$normalizedBaseUrl/me/drive", token)
+            val user = executeJsonGet<GraphUserDto>("$normalizedBaseUrl/me", token, accountId)
+            val drive = executeJsonGet<GraphDriveDto>("$normalizedBaseUrl/me/drive", token, accountId)
 
             val email = user.mail?.takeIf { it.isNotBlank() } ?: user.userPrincipalName.orEmpty()
             val displayName = user.displayName?.takeIf { it.isNotBlank() } ?: email
@@ -75,13 +76,13 @@ class OneDriveProvider(
             } else {
                 "${itemBaseUrl(ref)}/children?$THUMBNAILS_EXPAND_QUERY"
             }
-            fetchPagedItems(initialUrl, token, forcedRemoteDriveId = ref?.driveId)
+            fetchPagedItems(initialUrl, token, accountId = accountId, forcedRemoteDriveId = ref?.driveId)
         }
 
     override suspend fun listSharedWithMe(accountId: String): List<CloudItem> =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
-            fetchPagedItems("$normalizedBaseUrl/me/drive/sharedWithMe", token, sharedWithMe = true)
+            fetchPagedItems("$normalizedBaseUrl/me/drive/sharedWithMe", token, accountId = accountId, sharedWithMe = true)
         }
 
     override suspend fun searchFiles(accountId: String, query: String): List<CloudItem> =
@@ -90,14 +91,14 @@ class OneDriveProvider(
             val escaped = query.replace("'", "''")
             val encoded = encodePathSegment(escaped)
             val initialUrl = "$normalizedBaseUrl/me/drive/root/search(q='$encoded')"
-            fetchPagedItems(initialUrl, token)
+            fetchPagedItems(initialUrl, token, accountId = accountId)
         }
 
     override suspend fun getMetadata(accountId: String, fileId: String): CloudItem =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
             val ref = parseItemRef(fileId)
-            val dto = executeJsonGet<GraphDriveItemDto>(itemBaseUrl(ref), token)
+            val dto = executeJsonGet<GraphDriveItemDto>(itemBaseUrl(ref), token, accountId)
             dto.toCloudItem(forcedRemoteDriveId = ref.driveId)
         }
 
@@ -153,7 +154,7 @@ class OneDriveProvider(
             throw e
         }
 
-        val dto = executeJsonGet<GraphDriveItemDto>(itemUrl, token)
+        val dto = executeJsonGet<GraphDriveItemDto>(itemUrl, token, accountId)
         dto.toCloudItem(forcedRemoteDriveId = ref.driveId)
     }
 
@@ -215,7 +216,7 @@ class OneDriveProvider(
         val ref = parseItemRef(fileId)
         val itemUrl = itemBaseUrl(ref)
         val directUrl = runCatching {
-            executeJsonGet<GraphDriveItemDto>(itemUrl, token).downloadUrl
+            executeJsonGet<GraphDriveItemDto>(itemUrl, token, accountId).downloadUrl
         }.getOrNull()?.takeIf { it.isNotBlank() }
         if (directUrl != null) {
             CloudStreamSpec(url = directUrl)
@@ -572,10 +573,10 @@ class OneDriveProvider(
         throw IOException("OneDrive copy timed out waiting for completion")
     }
 
-    private fun resolveTargetParentId(accountId: String, targetParentId: String?, token: String): String {
+    private suspend fun resolveTargetParentId(accountId: String, targetParentId: String?, token: String): String {
         if (!targetParentId.isNullOrBlank()) return targetParentId
         rootFolderIdCache[accountId]?.let { return it }
-        val root = executeJsonGet<GraphDriveItemDto>("$normalizedBaseUrl/me/drive/root", token)
+        val root = executeJsonGet<GraphDriveItemDto>("$normalizedBaseUrl/me/drive/root", token, accountId)
         val rootId = root.id.takeIf { it.isNotBlank() }
             ?: throw IOException("OneDrive root folder ID missing")
         rootFolderIdCache[accountId] = rootId
@@ -675,7 +676,7 @@ class OneDriveProvider(
             }
         }
 
-    private fun uploadViaSession(
+    private suspend fun uploadViaSession(
         createSessionUrl: String,
         token: String,
         sourceFile: File,
@@ -684,7 +685,7 @@ class OneDriveProvider(
         conflictMetadataUrl: String? = null,
         fallbackConflictItem: CloudItem? = null
     ): UploadResult {
-        fun resolveConflictResult(isLocked: Boolean): UploadResult.Conflict {
+        suspend fun resolveConflictResult(isLocked: Boolean): UploadResult.Conflict {
             val remote = if (conflictMetadataUrl != null) {
                 runCatching {
                     executeJsonGet<GraphDriveItemDto>(conflictMetadataUrl, token)
@@ -802,9 +803,10 @@ class OneDriveProvider(
         return totalRead
     }
 
-    private fun fetchPagedItems(
+    private suspend fun fetchPagedItems(
         initialUrl: String,
         token: String,
+        accountId: String? = null,
         forcedRemoteDriveId: String? = null,
         sharedWithMe: Boolean = false
     ): List<CloudItem> {
@@ -813,7 +815,7 @@ class OneDriveProvider(
         var nextUrl: String? = initialUrl
 
         while (!nextUrl.isNullOrBlank() && visited.add(nextUrl)) {
-            val page = executeJsonGet<GraphDriveItemListDto>(nextUrl, token)
+            val page = executeJsonGet<GraphDriveItemListDto>(nextUrl, token, accountId)
             for (dto in page.value) {
                 if (sharedWithMe) {
                     // A partial remote reference must never be treated as a My files ID.
@@ -831,7 +833,11 @@ class OneDriveProvider(
         )
     }
 
-    private inline fun <reified T> executeJsonGet(url: String, token: String): T {
+    private suspend inline fun <reified T> executeJsonGet(
+        url: String,
+        token: String,
+        accountId: String? = null
+    ): T {
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
@@ -841,6 +847,9 @@ class OneDriveProvider(
         httpClient.newCall(request).execute().use { response ->
             val bodyText = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                if (response.code == 401 && accountId != null) {
+                    onUnauthorized?.invoke(accountId)
+                }
                 throw IOException("OneDrive GET failed (HTTP ${response.code}): $bodyText")
             }
             return json.decodeFromString<T>(bodyText)

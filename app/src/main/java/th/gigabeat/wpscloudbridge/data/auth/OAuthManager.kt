@@ -3,6 +3,11 @@ package th.gigabeat.wpscloudbridge.data.auth
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,11 +38,18 @@ class OAuthManager(
     private val appContext = context.applicationContext
     private val authService = AuthorizationService(appContext)
     private val refreshMutexes = ConcurrentHashMap<String, Mutex>()
+    private val expiryTracker = OAuthTokenExpiryTracker()
+
+    val expiredAccountIds: StateFlow<Set<String>> = expiryTracker.expiredAccountIds
+    val reauthRequests: SharedFlow<String> = expiryTracker.reauthRequests
+
+    private val _refreshTokenExpiresAt = MutableStateFlow(tokenStore.readAllRefreshTokenExpiries())
+    val refreshTokenExpiresAt: StateFlow<Map<String, Long>> = _refreshTokenExpiresAt.asStateFlow()
 
     @Volatile
     private var pendingProvider: CloudProviderType? = null
 
-    suspend fun buildAuthIntent(provider: CloudProviderType): Intent {
+    suspend fun buildAuthIntent(provider: CloudProviderType, loginHint: String? = null): Intent {
         val clientId = configRepository.getClientId(provider).trim()
         if (clientId.isBlank()) {
             val name = provider.displayName
@@ -79,14 +91,21 @@ class OAuthManager(
         )
             .setScopes(scopes)
 
+        val sanitizedHint = loginHint?.trim()?.takeIf { it.isNotEmpty() }
         when (provider) {
             CloudProviderType.GOOGLE_DRIVE -> {
                 requestBuilder
                     .setPromptValues("select_account", "consent")
                     .setAdditionalParameters(mapOf("access_type" to "offline"))
+                if (sanitizedHint != null) {
+                    requestBuilder.setLoginHint(sanitizedHint)
+                }
             }
             CloudProviderType.ONEDRIVE -> {
                 requestBuilder.setPromptValues("select_account")
+                if (sanitizedHint != null) {
+                    requestBuilder.setLoginHint(sanitizedHint)
+                }
             }
             CloudProviderType.LOCAL_STORAGE -> {
                 throw UnsupportedOperationException("OAuth is not used for local storage")
@@ -119,29 +138,62 @@ class OAuthManager(
 
         val authState = AuthState(response, null)
         val tokenResponse = requestToken(response.createTokenExchangeRequest(), R.string.exchange_token_error)
+        val grantedScopes = tokenResponse.scopeSet ?: response.scopeSet
+        if (provider == CloudProviderType.GOOGLE_DRIVE &&
+            !OAuthScopeValidator.hasRequiredDriveScope(grantedScopes)
+        ) {
+            throw MissingOAuthScopeException(
+                provider = provider,
+                message = appContext.appString(R.string.missing_google_drive_scope)
+            )
+        }
         authState.update(tokenResponse, null)
 
         val tempAccountKey = "pending_${provider.name}_${System.currentTimeMillis()}"
         tokenStore.saveAuthStateJson(tempAccountKey, authState.jsonSerializeString())
+        val refreshExpiresInSec = if (provider == CloudProviderType.GOOGLE_DRIVE) {
+            tokenResponse.additionalParameters["refresh_token_expires_in"]?.toLongOrNull()
+                ?.takeIf { it > 0L }
+        } else {
+            null
+        }
+        val refreshExpiresAt = refreshExpiresInSec?.let { System.currentTimeMillis() + it * 1000L }
+        tokenStore.saveRefreshTokenExpiry(tempAccountKey, refreshExpiresAt)
         return provider to tempAccountKey
     }
 
     fun promoteAccountToken(tempAccountKey: String, finalAccountId: String) {
         val json = tokenStore.readAuthStateJson(tempAccountKey) ?: return
+        val pendingExpiry = tokenStore.readRefreshTokenExpiry(tempAccountKey)
         tokenStore.saveAuthStateJson(finalAccountId, json)
+        tokenStore.saveRefreshTokenExpiry(finalAccountId, pendingExpiry)
+        tokenStore.deleteAuthState(tempAccountKey)
+        _refreshTokenExpiresAt.update { current ->
+            if (pendingExpiry != null) current + (finalAccountId to pendingExpiry)
+            else current - finalAccountId
+        }
+        expiryTracker.markValid(finalAccountId)
+    }
+
+    fun discardTempToken(tempAccountKey: String) {
         tokenStore.deleteAuthState(tempAccountKey)
     }
 
     fun removeAccountToken(accountId: String) {
         tokenStore.deleteAuthState(accountId)
         refreshMutexes.remove(accountId)
+        _refreshTokenExpiresAt.update { it - accountId }
+        expiryTracker.removeAccount(accountId)
     }
 
     suspend fun getValidAccessToken(accountId: String): String {
         val mutex = refreshMutexes.getOrPut(accountId) { Mutex() }
         return mutex.withLock {
             val raw = tokenStore.readAuthStateJson(accountId)
-                ?: throw IOException(appContext.appString(R.string.missing_token))
+            if (raw == null) {
+                expiryTracker.markExpired(accountId)
+                throw TokenExpiredException(accountId, appContext.appString(R.string.missing_token))
+            }
             val authState = AuthState.jsonDeserialize(raw)
             val login = authState.lastAuthorizationResponse?.request
             if (login != null && login.configuration.tokenEndpoint.host == "login.microsoftonline.com") {
@@ -151,27 +203,34 @@ class OAuthManager(
                     tokenRequest = authState.lastTokenResponse?.request?.scopeSet
                 )
                 if (refreshRequired) {
-                    val refresh = authState.refreshToken ?: throw IOException(appContext.appString(R.string.missing_token))
+                    val refresh = authState.refreshToken
+                    if (refresh == null) {
+                        expiryTracker.markExpired(accountId)
+                        throw TokenExpiredException(accountId, appContext.appString(R.string.missing_token))
+                    }
                     val request = TokenRequest.Builder(login.configuration, login.clientId)
                         .setRefreshToken(refresh)
                         .setScopes(OneDriveScopes.requested)
                         .build()
-                    val response = requestToken(request, R.string.refresh_token_error)
+                    val response = requestToken(request, R.string.refresh_token_error, accountId)
                     authState.update(response, null)
                     tokenStore.saveAuthStateJson(accountId, authState.jsonSerializeString())
                 }
-                return@withLock authState.accessToken?.takeIf { it.isNotBlank() }
+                val validAccessToken = authState.accessToken?.takeIf { it.isNotBlank() }
                     ?: throw IOException(appContext.appString(R.string.no_access_token))
+                expiryTracker.markValid(accountId)
+                return@withLock validAccessToken
             }
             val token = suspendCancellableCoroutine<String> { cont ->
                 authState.performActionWithFreshTokens(authService) { accessToken, _, ex ->
                     if (!cont.isActive) return@performActionWithFreshTokens
                     if (ex != null) {
-                        cont.resumeWithException(IOException(appContext.appString(R.string.refresh_token_error, (ex.errorDescription ?: ex.message).orEmpty()), ex))
+                        cont.resumeWithException(mapTokenRefreshError(accountId, R.string.refresh_token_error, ex))
                     } else if (accessToken.isNullOrBlank()) {
                         cont.resumeWithException(IOException(appContext.appString(R.string.no_access_token)))
                     } else {
                         tokenStore.saveAuthStateJson(accountId, authState.jsonSerializeString())
+                        expiryTracker.markValid(accountId)
                         cont.resume(accessToken)
                     }
                 }
@@ -180,12 +239,58 @@ class OAuthManager(
         }
     }
 
-    private suspend fun requestToken(request: TokenRequest, errorId: Int): TokenResponse =
+    /**
+     * Called when a cloud API returns HTTP 401 Unauthorized even though the cached access token
+     * has not yet passed its local expiration timestamp (for example, right after the user revokes
+     * app access in Google Account settings). Forces a refresh-token exchange to either recover a
+     * fresh access token or immediately detect a revoked/expired session and trigger re-sign-in.
+     */
+    suspend fun handleUnauthorized(accountId: String) {
+        val mutex = refreshMutexes.getOrPut(accountId) { Mutex() }
+        mutex.withLock {
+            val raw = tokenStore.readAuthStateJson(accountId)
+            if (raw == null) {
+                expiryTracker.markExpired(accountId)
+                throw TokenExpiredException(accountId, appContext.appString(R.string.missing_token))
+            }
+            val authState = AuthState.jsonDeserialize(raw)
+            val refresh = authState.refreshToken
+            if (refresh.isNullOrBlank()) {
+                expiryTracker.markExpired(accountId)
+                throw TokenExpiredException(accountId, appContext.appString(R.string.missing_token))
+            }
+            val login = authState.lastAuthorizationResponse?.request
+            val request = if (login != null && login.configuration.tokenEndpoint.host == "login.microsoftonline.com") {
+                TokenRequest.Builder(login.configuration, login.clientId)
+                    .setRefreshToken(refresh)
+                    .setScopes(OneDriveScopes.requested)
+                    .build()
+            } else {
+                authState.createTokenRefreshRequest()
+            }
+            val response = requestToken(request, R.string.refresh_token_error, accountId)
+            authState.update(response, null)
+            tokenStore.saveAuthStateJson(accountId, authState.jsonSerializeString())
+            expiryTracker.markValid(accountId)
+        }
+    }
+
+    private suspend fun requestToken(
+        request: TokenRequest,
+        errorId: Int,
+        accountId: String? = null
+    ): TokenResponse =
         suspendCancellableCoroutine { cont ->
             authService.performTokenRequest(request) { tokenResp, ex ->
                 if (!cont.isActive) return@performTokenRequest
                 if (ex != null) {
-                    cont.resumeWithException(IOException(appContext.appString(errorId, (ex.errorDescription ?: ex.message).orEmpty()), ex))
+                    cont.resumeWithException(
+                        if (accountId != null) {
+                            mapTokenRefreshError(accountId, errorId, ex)
+                        } else {
+                            IOException(appContext.appString(errorId, (ex.errorDescription ?: ex.message).orEmpty()), ex)
+                        }
+                    )
                 } else if (tokenResp == null) {
                     cont.resumeWithException(IOException(appContext.appString(R.string.empty_token)))
                 } else {
@@ -193,6 +298,27 @@ class OAuthManager(
                 }
             }
         }
+
+    private fun mapTokenRefreshError(
+        accountId: String,
+        errorId: Int,
+        ex: AuthorizationException
+    ): IOException {
+        val detail = (ex.errorDescription ?: ex.message).orEmpty()
+        val formatted = appContext.appString(errorId, detail)
+        val isExpired = ex == AuthorizationException.TokenRequestErrors.INVALID_GRANT ||
+            OAuthTokenErrorClassifier.isRefreshTokenExpired(
+                error = ex.error,
+                errorDescription = ex.errorDescription,
+                message = ex.message
+            )
+        return if (isExpired) {
+            expiryTracker.markExpired(accountId)
+            TokenExpiredException(accountId, formatted, ex)
+        } else {
+            IOException(formatted, ex)
+        }
+    }
 
     private fun serviceConfigurationFor(provider: CloudProviderType): AuthorizationServiceConfiguration {
         return when (provider) {

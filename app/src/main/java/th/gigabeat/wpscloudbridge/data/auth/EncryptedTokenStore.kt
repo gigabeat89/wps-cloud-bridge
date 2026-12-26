@@ -33,10 +33,43 @@ class EncryptedTokenStore(context: Context) {
     }
 
     fun deleteAuthState(accountId: String) {
-        prefs.edit().remove(keyFor(accountId)).apply()
+        prefs.edit()
+            .remove(keyFor(accountId))
+            .remove(expiryKeyFor(accountId))
+            .apply()
+    }
+
+    fun saveRefreshTokenExpiry(accountId: String, expiresAtMillis: Long?) {
+        val editor = prefs.edit()
+        if (expiresAtMillis != null && expiresAtMillis > 0L) {
+            editor.putLong(expiryKeyFor(accountId), expiresAtMillis)
+        } else {
+            editor.remove(expiryKeyFor(accountId))
+        }
+        editor.apply()
+    }
+
+    fun readRefreshTokenExpiry(accountId: String): Long? {
+        val key = expiryKeyFor(accountId)
+        if (!prefs.contains(key)) return null
+        return prefs.getLong(key, 0L).takeIf { it > 0L }
+    }
+
+    fun readAllRefreshTokenExpiries(): Map<String, Long> {
+        val result = mutableMapOf<String, Long>()
+        for ((key, value) in prefs.all) {
+            if (key.startsWith(EXPIRY_KEY_PREFIX) && value is Long && value > 0L) {
+                val accountId = key.removePrefix(EXPIRY_KEY_PREFIX)
+                if (accountId.isNotBlank() && !accountId.startsWith("pending_")) {
+                    result[accountId] = value
+                }
+            }
+        }
+        return result
     }
 
     private fun keyFor(accountId: String): String = "auth_state_$accountId"
+    private fun expiryKeyFor(accountId: String): String = "$EXPIRY_KEY_PREFIX$accountId"
 
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -80,6 +113,7 @@ class EncryptedTokenStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "wps_cloud_bridge_secure_tokens"
+        private const val EXPIRY_KEY_PREFIX = "refresh_token_expires_at_"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "wps_cloud_bridge_token_key_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

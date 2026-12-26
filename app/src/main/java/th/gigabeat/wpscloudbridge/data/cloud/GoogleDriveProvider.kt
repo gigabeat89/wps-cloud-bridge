@@ -41,7 +41,8 @@ class GoogleDriveProvider(
     private val accessTokenProvider: suspend (accountId: String) -> String,
     private val baseUrl: String = "https://www.googleapis.com/drive/v3",
     private val uploadBaseUrl: String = "https://www.googleapis.com/upload/drive/v3",
-    private val json: Json = Json { ignoreUnknownKeys = true }
+    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val onUnauthorized: (suspend (accountId: String) -> Unit)? = null
 ) : CloudProvider {
 
     override val type: CloudProviderType = CloudProviderType.GOOGLE_DRIVE
@@ -58,7 +59,7 @@ class GoogleDriveProvider(
                 .build()
 
             val request = newAuthorizedRequest(token, url).get().build()
-            val body = executeForBodyString(request)
+            val body = executeForBodyString(request, accountId)
             val response = json.decodeFromString<DriveAboutResponse>(body)
             val user = response.user
             val quota = response.storageQuota
@@ -102,7 +103,7 @@ class GoogleDriveProvider(
                 .build()
 
             val request = newAuthorizedRequest(token, url).get().build()
-            val body = executeForBodyString(request)
+            val body = executeForBodyString(request, accountId)
             json.decodeFromString<DriveFileDto>(body).toCloudItem()
         }
 
@@ -165,7 +166,7 @@ class GoogleDriveProvider(
 
         val request = newAuthorizedRequest(token, url).get().build()
         httpClient.newCall(request).execute().use { response ->
-            ensureSuccessful(response)
+            ensureSuccessful(response, accountId)
             streamResponseToFile(response, destFile, onProgress)
         }
         getMetadata(accountId, fileId)
@@ -218,7 +219,7 @@ class GoogleDriveProvider(
                 .build()
 
             val uploadLocation = httpClient.newCall(initRequest).execute().use { response ->
-                ensureSuccessful(response)
+                ensureSuccessful(response, accountId)
                 response.header("Location")
                     ?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Missing Location header for Google Drive resumable upload")
@@ -229,7 +230,7 @@ class GoogleDriveProvider(
                 .put(sourceFile.asRequestBody(fileMediaType))
                 .build()
 
-            val updatedBody = executeForBodyString(putRequest)
+            val updatedBody = executeForBodyString(putRequest, accountId)
             val updated = json.decodeFromString<DriveFileDto>(updatedBody).toCloudItem()
             UploadResult.Success(updated)
         } catch (e: GoogleDriveApiException) {
@@ -279,7 +280,7 @@ class GoogleDriveProvider(
             .build()
 
         val uploadLocation = httpClient.newCall(initRequest).execute().use { response ->
-            ensureSuccessful(response)
+            ensureSuccessful(response, accountId)
             response.header("Location")
                 ?.takeIf { it.isNotBlank() }
                 ?: throw IOException("Missing Location header for Google Drive resumable upload")
@@ -290,7 +291,7 @@ class GoogleDriveProvider(
             .put(sourceFile.asProgressRequestBody(fileMediaType, onProgress))
             .build()
 
-        val body = executeForBodyString(putRequest)
+        val body = executeForBodyString(putRequest, accountId)
         json.decodeFromString<DriveFileDto>(body).toCloudItem()
     }
 
@@ -317,7 +318,7 @@ class GoogleDriveProvider(
             .build()
 
         val uploadLocation = httpClient.newCall(initRequest).execute().use { response ->
-            ensureSuccessful(response)
+            ensureSuccessful(response, accountId)
             response.header("Location")
                 ?.takeIf { it.isNotBlank() }
                 ?: throw IOException("Missing Location header for Google Drive resumable upload")
@@ -328,7 +329,7 @@ class GoogleDriveProvider(
             .put(sourceFile.asProgressRequestBody(fileMediaType, onProgress))
             .build()
 
-        val body = executeForBodyString(putRequest)
+        val body = executeForBodyString(putRequest, accountId)
         json.decodeFromString<DriveFileDto>(body).toCloudItem()
     }
 
@@ -354,7 +355,7 @@ class GoogleDriveProvider(
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        val body = executeForBodyString(request)
+        val body = executeForBodyString(request, accountId)
         json.decodeFromString<DriveFileDto>(body).toCloudItem()
     }
 
@@ -375,7 +376,7 @@ class GoogleDriveProvider(
             .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        val body = executeForBodyString(request)
+        val body = executeForBodyString(request, accountId)
         json.decodeFromString<DriveFileDto>(body).toCloudItem()
     }
 
@@ -408,7 +409,7 @@ class GoogleDriveProvider(
             .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        val body = executeForBodyString(request)
+        val body = executeForBodyString(request, accountId)
         json.decodeFromString<DriveFileDto>(body).toCloudItem()
     }
 
@@ -436,7 +437,7 @@ class GoogleDriveProvider(
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        val body = executeForBodyString(request)
+        val body = executeForBodyString(request, accountId)
         json.decodeFromString<DriveFileDto>(body).toCloudItem()
     }
 
@@ -454,7 +455,7 @@ class GoogleDriveProvider(
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
-                ensureSuccessful(response)
+                ensureSuccessful(response, accountId)
             }
         }
 
@@ -477,7 +478,7 @@ class GoogleDriveProvider(
                 .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
-            val body = executeForBodyString(request)
+            val body = executeForBodyString(request, accountId)
             json.decodeFromString<DriveFileDto>(body).toCloudItem()
         }
 
@@ -495,7 +496,7 @@ class GoogleDriveProvider(
 
             httpClient.newCall(request).execute().use { response ->
                 if (response.code != 404) {
-                    ensureSuccessful(response)
+                    ensureSuccessful(response, accountId)
                 }
             }
         }
@@ -517,7 +518,7 @@ class GoogleDriveProvider(
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
-                ensureSuccessful(response)
+                ensureSuccessful(response, accountId)
             }
 
             val metadata = getMetadata(accountId, fileId)
@@ -541,7 +542,7 @@ class GoogleDriveProvider(
 
         val request = newAuthorizedRequest(token, url).get().build()
         httpClient.newCall(request).execute().use { response ->
-            ensureSuccessful(response)
+            ensureSuccessful(response, accountId)
             streamResponseToFile(response, destFile, onProgress)
         }
     }
@@ -567,13 +568,18 @@ class GoogleDriveProvider(
             }
 
             val request = newAuthorizedRequest(token, urlBuilder.build()).get().build()
-            val body = executeForBodyString(request)
+            val body = executeForBodyString(request, accountId)
             val page = json.decodeFromString<DriveFileListResponse>(body)
             items.addAll(page.files.map { it.toCloudItem(sharedWithMe = sharedWithMe) })
             pageToken = page.nextPageToken
         } while (!pageToken.isNullOrBlank())
 
-        return items.sortedWith(
+        val deduped = LinkedHashMap<String, CloudItem>(items.size)
+        for (item in items) {
+            deduped.putIfAbsent(item.id, item)
+        }
+
+        return deduped.values.sortedWith(
             compareBy<CloudItem> { !it.isFolder }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         )
@@ -607,16 +613,19 @@ class GoogleDriveProvider(
             .url(url)
             .header("Authorization", "Bearer $token")
 
-    private fun executeForBodyString(request: Request): String =
+    private suspend fun executeForBodyString(request: Request, accountId: String): String =
         httpClient.newCall(request).execute().use { response ->
-            ensureSuccessful(response)
+            ensureSuccessful(response, accountId)
             response.body?.string().orEmpty()
         }
 
-    private fun ensureSuccessful(response: Response) {
+    private suspend fun ensureSuccessful(response: Response, accountId: String) {
         if (!response.isSuccessful) {
             val errorBody = response.body?.string().orEmpty()
             val detail = errorBody.ifBlank { response.message }
+            if (response.code == 401) {
+                onUnauthorized?.invoke(accountId)
+            }
             throw GoogleDriveApiException(response.code, detail)
         }
     }

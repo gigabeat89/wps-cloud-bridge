@@ -58,6 +58,7 @@ internal fun BrowserSidebar(
     hasAllFilesAccess: Boolean = true,
     select: (AccountEntity) -> Unit,
     add: () -> Unit,
+    reauthenticate: (AccountEntity) -> Unit = {},
     rename: (AccountEntity) -> Unit = {},
     remove: (AccountEntity) -> Unit,
     navigate: (SidebarFilter) -> Unit,
@@ -295,8 +296,25 @@ internal fun BrowserSidebar(
                     ) {
                         ProviderIcon(account.provider)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text(accountLabel, color = if (active || isDropHovered) c.onPrimaryContainer else c.onSurface,
-                                style = t.bodyLarge, fontWeight = if (isDropHovered) FontWeight.SemiBold else FontWeight.Medium)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    accountLabel,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    color = if (active || isDropHovered) c.onPrimaryContainer else c.onSurface,
+                                    style = t.bodyLarge,
+                                    fontWeight = if (isDropHovered) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                GoogleTokenExpiryBadge(
+                                    provider = account.provider,
+                                    expiresAtMillis = state.refreshTokenExpiresAt[account.id],
+                                    isMarkedExpired = account.id in state.expiredAccountIds
+                                )
+                            }
                             Text(account.email, style = t.labelSmall, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (isDropHovered) {
@@ -313,6 +331,11 @@ internal fun BrowserSidebar(
                                     Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.manage_account), tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
                                 }
                                 DropdownMenu(options, { options = false }) {
+                                    DropdownMenuItem(
+                                        { Text(stringResource(R.string.reauthenticate)) },
+                                        { options = false; reauthenticate(account) },
+                                        leadingIcon = { Icon(Icons.Outlined.Refresh, null) }
+                                    )
                                     DropdownMenuItem(
                                         { Text(stringResource(R.string.rename)) },
                                         { options = false; rename(account) },
