@@ -23,8 +23,13 @@ This guide walks you through creating a free **Google OAuth Client ID (Android)*
 
 1. Open **Google Auth Platform** from the navigation menu (or search for `Google Auth Platform` in the top search bar).
    - If you haven't set it up yet, click **Get Started** → enter an app name (e.g. `WPS Cloud Bridge`) and contact email → choose **External** → finish setup.
-2. In the left sidebar, select **Audience** and verify that **User type** is **External** *(3)*.
-3. Under **Publishing status**, click the blue **PUBLISH APP** button → click **CONFIRM** *(4)*.
+2. In the left sidebar, select **Branding** and fill in the required domain fields so **PUBLISH APP** becomes enabled:
+   - **Application home page**: `https://github.com`
+   - **Application privacy policy link**: `https://github.com`
+   - **Authorized domains**: Click **+ Add domain** → enter `github.com`
+   - Click **Save** at the bottom.
+3. In the left sidebar, select **Audience** and verify that **User type** is **External** *(3)*.
+4. Under **Publishing status**, click the blue **PUBLISH APP** button → click **CONFIRM** *(4)*.
 
 ---
 
