@@ -99,6 +99,10 @@ interface CloudProvider {
 
     suspend fun moveToTrash(accountId: String, fileId: String)
 
+    suspend fun moveToTrashIfUnchanged(accountId: String, fileId: String, expectedETag: String?) {
+        moveToTrash(accountId, fileId)
+    }
+
     suspend fun listTrash(accountId: String): List<CloudItem> = emptyList()
 
     suspend fun restoreFromTrash(accountId: String, fileId: String): CloudItem {

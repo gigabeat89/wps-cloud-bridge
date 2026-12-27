@@ -83,8 +83,8 @@ fun CloudBrowserScreen(
     onClearClipboard: () -> Unit,
     onPasteClipboard: () -> Unit,
     onDropItemsToDestination: (FileDragPayload, FileDropTarget) -> Unit = { _, _ -> },
-    onUploadIncomingShare: (Boolean) -> Unit,
-    onCancelIncomingShare: () -> Unit,
+    onUploadIncomingShare: (String, Boolean) -> Unit,
+    onCancelIncomingShare: (String) -> Unit,
     onRegisterKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit = {},
     onRequestKeyFocus: () -> Unit = {},
     onResolveGoogleNativeChoice: (GoogleNativeCrossCloudChoice?) -> Unit,
@@ -817,9 +817,9 @@ fun CloudBrowserScreen(
                             canUpload = state.canWriteInCurrentFolder && (!state.isLocalStorage || hasAllFilesAccess),
                             isLocal = state.isLocalStorage,
                             isBusy = state.transferState.isRunning || state.isWorking,
-                            onUpload = { onUploadIncomingShare(false) },
-                            onUploadAndOpen = { onUploadIncomingShare(true) },
-                            onCancel = onCancelIncomingShare,
+                            onUpload = { onUploadIncomingShare(incomingShare.sessionId, false) },
+                            onUploadAndOpen = { onUploadIncomingShare(incomingShare.sessionId, true) },
+                            onCancel = { onCancelIncomingShare(incomingShare.sessionId) },
                             modifier = Modifier.align(Alignment.BottomCenter)
                         )
                     } else {

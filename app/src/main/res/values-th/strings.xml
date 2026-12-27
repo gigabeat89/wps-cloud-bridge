@@ -225,8 +225,6 @@
     <string name="renamed">เปลี่ยนชื่อสำเร็จ</string>
     <string name="rename_failed">เปลี่ยนชื่อไม่สำเร็จ: %1$s</string>
     <string name="trashing">กำลังย้ายลงถังขยะ…</string>
-    <string name="trashed">ย้าย \"%1$s\" ลงถังขยะแล้ว</string>
-    <string name="delete_error">ลบไฟล์ไม่สำเร็จ: %1$s</string>
     <string name="creating_link">กำลังสร้างลิงก์แชร์…</string>
     <string name="share_failed">สร้างลิงก์ไม่สำเร็จ: %1$s</string>
     <string name="open_before_pin">กรุณาเปิดไฟล์นี้หนึ่งครั้งก่อนเก็บไว้ออฟไลน์</string>
@@ -379,7 +377,6 @@
     <string name="delete_local_confirmation">ต้องการลบ “%1$s” ออกจากเครื่องอย่างถาวรหรือไม่? ไม่สามารถกู้คืนได้</string>
     <string name="delete_local_multi_confirmation">ต้องการลบ %1$d รายการที่เลือกออกจากเครื่องอย่างถาวรหรือไม่? ไม่สามารถกู้คืนได้</string>
     <string name="deleting_local">กำลังลบ…</string>
-    <string name="deleted_local">ลบ “%1$s” แล้ว</string>
     <string name="transfer_done_deleted_local">ลบถาวร %1$d รายการ</string>
     <string name="transfer_saving_local">กำลังบันทึกลงเครื่อง…</string>
     <string name="transfer_local_cloud_badge">โอนย้ายระหว่างเครื่องและคลาวด์</string>
@@ -630,6 +627,7 @@
     <string name="transfer_skipped_only">ข้าม %1$d รายการ</string>
     <string name="transfer_missing_file">ไม่พบไฟล์ อาจถูกย้ายหรือเปลี่ยนชื่อแล้ว</string>
     <string name="transfer_remaining">ยังมีไฟล์ที่ไม่ได้ย้ายอยู่ในโฟลเดอร์ต้นทาง</string>
+    <string name="transfer_pending_sync">กรุณาซิงค์การแก้ไขในเครื่องก่อนย้าย ลบ หรือเขียนทับไฟล์นี้</string>
     <string name="transfer_changed">ไฟล์ต้นทางเปลี่ยนแปลงระหว่างโอน</string>
     <string name="transfer_other">ตรวจสอบไฟล์ต้นทาง สิทธิ์ และพื้นที่ว่าง</string>
     <string name="transfer_locked">ไฟล์นี้กำลังถูกเปิดใช้งานหรือล็อกอยู่บนอุปกรณ์อื่น</string>

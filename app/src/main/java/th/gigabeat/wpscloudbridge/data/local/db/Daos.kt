@@ -80,6 +80,12 @@ interface TrackedFileDao {
     @Query("DELETE FROM tracked_files WHERE localKey = :localKey")
     suspend fun deleteByKey(localKey: String)
 
+    @Query("DELETE FROM tracked_files WHERE localKey = :key AND syncStatus = 'SYNCED' AND lastSyncedSha256 = :hash")
+    suspend fun deleteIfSynced(key: String, hash: String)
+
+    @Query("UPDATE tracked_files SET fileName = :name, parentRemoteId = :parent, remotePathDisplay = :path WHERE localKey = :key")
+    suspend fun updateLocation(key: String, name: String, parent: String?, path: String)
+
     @Query("DELETE FROM tracked_files WHERE accountId = :accountId")
     suspend fun deleteByAccount(accountId: String)
 }

@@ -601,16 +601,21 @@ class OneDriveProvider(
         return rootId
     }
 
-    override suspend fun moveToTrash(accountId: String, fileId: String) {
+    override suspend fun moveToTrash(accountId: String, fileId: String) =
+        moveToTrashIfUnchanged(accountId, fileId, null)
+
+    override suspend fun moveToTrashIfUnchanged(accountId: String, fileId: String, expectedETag: String?) {
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
             val request = Request.Builder()
                 .url(itemBaseUrl(parseItemRef(fileId)))
                 .header("Authorization", "Bearer $token")
+                .apply { if (!expectedETag.isNullOrBlank()) header("If-Match", expectedETag) }
                 .delete()
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
+                if (response.code == 412) throw IOException("Source changed")
                 if (response.code != 204 && response.code != 200) {
                     val err = response.body?.string().orEmpty()
                     throw IOException("OneDrive moveToTrash failed (HTTP ${response.code}): $err")

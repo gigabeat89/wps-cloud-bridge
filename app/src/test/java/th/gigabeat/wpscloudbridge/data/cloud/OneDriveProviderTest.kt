@@ -16,6 +16,7 @@ import org.junit.rules.TemporaryFolder
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
+import th.gigabeat.wpscloudbridge.sync.trashUnchangedSource
 import java.io.File
 import java.time.Instant
 
@@ -480,6 +481,31 @@ class OneDriveProviderTest {
         assertEquals("PATCH", req.method)
         assertEquals("/v1.0/me/drive/items/item-9", req.path)
         assertTrue(req.body.readUtf8().contains("\"name\":\"Renamed.docx\""))
+    }
+
+    @Test
+    fun changedVersionStopsMoveBeforeDelete() = runTest {
+        server.enqueue(MockResponse().setBody("""{"id":"1","name":"a.docx","eTag":"v1"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"1","name":"a.docx","eTag":"v2"}"""))
+        server.enqueue(MockResponse().setResponseCode(204))
+        val before = provider.getMetadata("account", "1")
+        val result = runCatching { provider.trashUnchangedSource("account", before) }
+        assertTrue(result.exceptionOrNull()?.message?.startsWith("Source changed") == true)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun lateEditRejectsConditionalDeleteWithoutRetry() = runTest {
+        repeat(2) { server.enqueue(MockResponse().setBody("""{"id":"1","name":"a.docx","eTag":"v1"}""")) }
+        server.enqueue(MockResponse().setResponseCode(412))
+        val before = provider.getMetadata("account", "1")
+        val result = runCatching { provider.trashUnchangedSource("account", before) }
+        assertTrue(result.isFailure)
+        assertEquals(3, server.requestCount)
+        repeat(2) { assertEquals("GET", server.takeRequest().method) }
+        val delete = server.takeRequest()
+        assertEquals("DELETE", delete.method)
+        assertEquals("v1", delete.getHeader("If-Match"))
     }
 
     @Test

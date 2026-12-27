@@ -46,6 +46,12 @@ class FakeTrackedFileDao : TrackedFileDao {
         map[localKey]?.let { map[localKey] = it.copy(lastOpenedAt = timestamp) }; emit()
     }
     override suspend fun deleteByKey(localKey: String) { map.remove(localKey); emit() }
+    override suspend fun deleteIfSynced(key: String, hash: String) {
+        if (map[key]?.let { !it.isActiveSyncState && it.lastSyncedSha256 == hash } == true) deleteByKey(key)
+    }
+    override suspend fun updateLocation(key: String, name: String, parent: String?, path: String) {
+        map[key]?.let { update(it.copy(fileName = name, parentRemoteId = parent, remotePathDisplay = path)) }
+    }
     override suspend fun deleteByAccount(accountId: String) {
         map.entries.removeAll { it.value.accountId == accountId }; emit()
     }

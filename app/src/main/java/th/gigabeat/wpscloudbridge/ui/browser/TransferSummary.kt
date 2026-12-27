@@ -49,6 +49,7 @@ internal fun AppContainer.formatTransferSummary(summary: TransferSummary): Strin
             errorLower.contains("http 403") || errorLower.contains("accessdenied") -> R.string.transfer_permission_denied
             errorLower.contains("http 409") || errorLower.contains("namealreadyexists") -> R.string.transfer_already_exists
             error.startsWith("Folder not empty") -> R.string.transfer_remaining
+            error.startsWith("Pending sync") -> R.string.transfer_pending_sync
             error.startsWith("Source changed") -> R.string.transfer_changed
             else -> R.string.transfer_other
         }

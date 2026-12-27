@@ -1,6 +1,7 @@
 package th.gigabeat.wpscloudbridge.sync
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import java.io.File
 import java.util.Locale
@@ -9,8 +10,11 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -49,6 +53,7 @@ import th.gigabeat.wpscloudbridge.domain.model.isGoogleUnsupportedNative
 import th.gigabeat.wpscloudbridge.domain.model.isSelfOrDescendantDestination
 import th.gigabeat.wpscloudbridge.util.DiagLog
 import th.gigabeat.wpscloudbridge.util.FileUtils
+import th.gigabeat.wpscloudbridge.util.IncomingShareParser
 
 class CloudTransferManager(
     private val context: Context,
@@ -65,7 +70,25 @@ class CloudTransferManager(
     private val _events = MutableSharedFlow<TransferSummary>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
 
-    private var activeJob: Job? = null
+    private val slot = TransferSlot(scope)
+    val incomingShare = slot.incomingShare
+
+    private val stagingLock = Mutex()
+
+    // Acquire the FIFO lock in arrival order. The app owns the copy even if the browser closes.
+    suspend fun stageShare(intent: Intent): Boolean = scope.async(start = CoroutineStart.UNDISPATCHED) {
+        stagingLock.withLock {
+            val batch = IncomingShareParser.stageSharedIntent(context, intent) ?: return@withLock false
+            slot.enqueue(batch)
+            true
+        }
+    }.await()
+
+    fun dismissShare(sessionId: String) {
+        val removed = slot.dismiss(sessionId) ?: return
+        scope.launch { removed.sessionDir.deleteRecursively() }
+    }
+
     private var pendingGoogleNative: CompletableDeferred<GoogleNativeCrossCloudChoice?>? = null
     private var pendingDuplicate: CompletableDeferred<Pair<DuplicateResolution, Boolean>?>? = null
     private var lastNotificationUpdateMs: Long = 0L
@@ -77,12 +100,12 @@ class CloudTransferManager(
         destBreadcrumbs: List<Breadcrumb>,
         clearClipboardOnComplete: Boolean = true
     ): Boolean {
-        if (_state.value.isRunning || clipboard.items.isEmpty()) return false
+        if (clipboard.items.isEmpty()) return false
         val op = if (clipboard.mode == ClipboardMode.MOVE) TransferOperation.MOVE else TransferOperation.COPY
         val isCrossAccount = clipboard.sources.any { it.id != destAccount.id }
         val involvesLocal = clipboard.sources.any { !it.provider.isCloud } || !destAccount.provider.isCloud
 
-        activeJob = scope.launch {
+        return slot.start {
             val stats = MutableStats()
             var applyAllResolution: DuplicateResolution? = null
             val tempDir = File(context.cacheDir, "transfer_tmp/${UUID.randomUUID()}")
@@ -293,12 +316,11 @@ class CloudTransferManager(
                 TransferForegroundService.stop(context)
             }
         }
-        return true
     }
 
     fun startDelete(items: List<ClipboardItem>): Boolean {
-        if (_state.value.isRunning || items.isEmpty()) return false
-        activeJob = scope.launch {
+        if (items.isEmpty()) return false
+        return slot.start {
             val stats = MutableStats()
             val destinationId = items.first().source.id
             val total = items.size
@@ -330,6 +352,7 @@ class CloudTransferManager(
                         forceNotify = true
                     )
                     try {
+                        trackedFileDao.requireCleanTransfer(provider, account.id, item)
                         provider.moveToTrash(account.id, item.id)
                         if (account.provider == CloudProviderType.ONEDRIVE) {
                             oneDriveTrashStore?.recordTrashed(account.id, item)
@@ -376,7 +399,6 @@ class CloudTransferManager(
                 TransferForegroundService.stop(context)
             }
         }
-        return true
     }
 
     fun startIncomingUpload(
@@ -385,12 +407,11 @@ class CloudTransferManager(
         destFolderId: String?,
         openAfterUpload: Boolean = false
     ): Boolean {
-        if (_state.value.isRunning || batch.files.isEmpty()) return false
-        activeJob = scope.launch {
+        if (batch.files.isEmpty()) return false
+        return slot.start(batch) {
             val stats = MutableStats()
             val uploadedItems = mutableListOf<CloudItem>()
             var applyAllResolution: DuplicateResolution? = null
-            var clearIncoming = false
             val isLocalAccount = !destAccount.provider.isCloud
             val destProvider = providerByType(destAccount.provider)
             val total = batch.files.size
@@ -464,6 +485,7 @@ class CloudTransferManager(
                             }
                             DuplicateResolution.OVERWRITE -> {
                                 if (existing != null && !existing.isFolder) {
+                                    trackedFileDao.requireCleanTransfer(destProvider, destAccount.id, existing)
                                     destProvider.replaceFileContent(
                                         accountId = destAccount.id,
                                         fileId = existing.id,
@@ -520,8 +542,8 @@ class CloudTransferManager(
                     _state.update { it.copy(completedItems = index + 1, currentItemProgress = null) }
                 }
 
-                clearIncoming = stats.failed == 0
-                if (clearIncoming) {
+                if (stats.failed == 0) {
+                    slot.completeUpload(batch.sessionId)
                     batch.sessionDir.deleteRecursively()
                 }
                 _events.emit(
@@ -534,7 +556,6 @@ class CloudTransferManager(
                         firstError = stats.firstError,
                         destAccountId = destAccount.id,
                         destFolderId = destFolderId,
-                        clearIncomingShare = clearIncoming,
                         openAfterUpload = openAfterUpload,
                         uploadedItems = uploadedItems.toList(),
                         isLocalAccount = isLocalAccount
@@ -551,7 +572,6 @@ class CloudTransferManager(
                         firstError = stats.firstError,
                         destAccountId = destAccount.id,
                         destFolderId = destFolderId,
-                        clearIncomingShare = false,
                         isLocalAccount = isLocalAccount
                     )
                 )
@@ -568,7 +588,6 @@ class CloudTransferManager(
                         firstError = stats.firstError,
                         destAccountId = destAccount.id,
                         destFolderId = destFolderId,
-                        clearIncomingShare = false,
                         isLocalAccount = isLocalAccount
                     )
                 )
@@ -578,7 +597,6 @@ class CloudTransferManager(
                 TransferForegroundService.stop(context)
             }
         }
-        return true
     }
 
     fun resolveGoogleNativePrompt(choice: GoogleNativeCrossCloudChoice?) {
@@ -600,8 +618,7 @@ class CloudTransferManager(
     }
 
     fun cancel() {
-        clearPendingPrompts()
-        activeJob?.cancel()
+        slot.cancel()
     }
 
     private fun clearPendingPrompts() {
@@ -640,16 +657,14 @@ class CloudTransferManager(
         // OneDrive can update the destination in place. Keep both originals until the upload commits.
         val temp = File.createTempFile("bridge_replace_", ".part", context.cacheDir)
         try {
-            val meta = provider.downloadFile(accountId, source.id, temp)
+            val before = if (move) provider.getMetadata(accountId, source.id) else null
+            provider.downloadFile(accountId, source.id, temp)
             coroutineContext.ensureActive()
             val updated = provider.replaceFileContent(accountId, existing.id, source.mimeType, temp)
             if (move) {
                 coroutineContext.ensureActive()
-                val current = provider.getMetadata(accountId, source.id)
-                if (current.eTag != meta.eTag || current.modifiedTimeMillis != meta.modifiedTimeMillis) {
-                    throw java.io.IOException("Source changed: ${source.name}")
-                }
-                provider.moveToTrash(accountId, source.id)
+                trackedFileDao.requireCleanTransfer(provider, accountId, source)
+                provider.trashUnchangedSource(accountId, checkNotNull(before))
                 oneDriveTrashStore?.recordTrashed(accountId, source)
                 cleanupTrashedLocalState(accountId, source)
             }
@@ -671,6 +686,7 @@ class CloudTransferManager(
         stats: MutableStats,
         resolveDuplicate: suspend (String, Boolean, CloudItem, Int) -> DuplicateResolution
     ): Boolean {
+        trackedFileDao.requireCleanTransfer(provider, accountId, item)
         val existing = destChildren[item.name.lowercase(Locale.ROOT)]
         if (existing != null && existing.id != item.id) {
             when (resolveDuplicate(item.name, item.isFolder, existing, remaining)) {
@@ -717,6 +733,7 @@ class CloudTransferManager(
                         }
                         return allMoved
                     } else if (!item.isFolder && !existing.isFolder) {
+                        trackedFileDao.requireCleanTransfer(provider, accountId, existing)
                         val moved = if (provider.type == CloudProviderType.GOOGLE_DRIVE) {
                             val result = provider.moveItem(accountId, item.id, destFolderId, sourceParentId, null)
                             provider.moveToTrash(accountId, existing.id)
@@ -792,6 +809,7 @@ class CloudTransferManager(
                                 return
                             }
                             if (!existing.isFolder) {
+                                trackedFileDao.requireCleanTransfer(provider, accountId, existing)
                                 val copied = if (provider.type == CloudProviderType.GOOGLE_DRIVE) {
                                     val result = provider.copyFile(accountId, item.id, destFolderId, item.name)
                                     provider.moveToTrash(accountId, existing.id)
@@ -951,6 +969,13 @@ class CloudTransferManager(
             val isLocalDest = destProvider.type == CloudProviderType.LOCAL_STORAGE
             val tempFile = if (isDirectLocalSource) File(item.id) else File(tempDir, "${UUID.randomUUID()}.part")
             try {
+                if (mode == ClipboardMode.MOVE) {
+                    trackedFileDao.requireCleanTransfer(sourceProvider, sourceAccountId, item)
+                }
+                // downloadFile can return metadata fetched AFTER streaming the bytes.
+                val before = if (mode == ClipboardMode.MOVE && !isDirectLocalSource) {
+                    sourceProvider.getMetadata(sourceAccountId, item.id)
+                } else null
                 if (!isDirectLocalSource) {
                     updateProgress(
                         _state.value.copy(
@@ -1006,6 +1031,7 @@ class CloudTransferManager(
                 }
                 val localHash = if (isDirectLocalSource && mode == ClipboardMode.MOVE) FileUtils.sha256(tempFile) else ""
                 val uploaded = if (overwriteTargetId != null) {
+                    trackedFileDao.requireCleanTransfer(destProvider, destAccountId, checkNotNull(existing))
                     destProvider.replaceFileContent(
                         accountId = destAccountId,
                         fileId = overwriteTargetId,
@@ -1028,10 +1054,11 @@ class CloudTransferManager(
                 // Safe Cross-Cloud Move: trash source ONLY AFTER destination upload succeeds!
                 if (mode == ClipboardMode.MOVE) {
                     coroutineContext.ensureActive()
+                    trackedFileDao.requireCleanTransfer(sourceProvider, sourceAccountId, item)
                     if (sourceProvider is LocalStorageProvider) {
                         sourceProvider.finishFileMove(item, localHash)
                     } else {
-                        sourceProvider.moveToTrash(sourceAccountId, item.id)
+                        sourceProvider.trashUnchangedSource(sourceAccountId, checkNotNull(before))
                     }
                     if (sourceProvider.type == CloudProviderType.ONEDRIVE) {
                         oneDriveTrashStore?.recordTrashed(sourceAccountId, item)
@@ -1154,19 +1181,10 @@ class CloudTransferManager(
             settingsRepository.movePinnedFolder(accountId, original.id, moved.name, destBreadcrumbs, moved.id)
         } else {
             val key = TrackedFileEntity.keyOf(accountId, original.id)
-            val tracked = trackedFileDao.getByKey(key)
-            if (tracked != null) {
-                val pathDisplay = moved.pathDisplay.ifBlank {
-                    (destBreadcrumbs.drop(1).map { it.name } + moved.name).joinToString("/", prefix = "/")
-                }
-                trackedFileDao.update(
-                    tracked.copy(
-                        fileName = moved.name,
-                        parentRemoteId = moved.parentId ?: destBreadcrumbs.lastOrNull()?.id,
-                        remotePathDisplay = pathDisplay
-                    )
-                )
+            val pathDisplay = moved.pathDisplay.ifBlank {
+                (destBreadcrumbs.drop(1).map { it.name } + moved.name).joinToString("/", prefix = "/")
             }
+            trackedFileDao.updateLocation(key, moved.name, moved.parentId ?: destBreadcrumbs.lastOrNull()?.id, pathDisplay)
         }
     }
 
@@ -1174,7 +1192,9 @@ class CloudTransferManager(
         if (item.isFolder) {
             settingsRepository.unpinFolder(accountId, item.id)
         } else {
-            trackedFileDao.deleteByKey(TrackedFileEntity.keyOf(accountId, item.id))
+            val key = TrackedFileEntity.keyOf(accountId, item.id)
+            val tracked = trackedFileDao.getByKey(key) ?: return
+            if (!tracked.hasLocalEdits()) trackedFileDao.deleteIfSynced(key, tracked.lastSyncedSha256)
         }
     }
 

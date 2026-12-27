@@ -104,7 +104,6 @@ data class TransferSummary(
     val destAccountId: String? = null,
     val destFolderId: String? = null,
     val clearClipboard: Boolean = false,
-    val clearIncomingShare: Boolean = false,
     val openAfterUpload: Boolean = false,
     val uploadedItems: List<CloudItem> = emptyList(),
     val isLocalAccount: Boolean = false,

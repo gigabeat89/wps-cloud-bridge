@@ -1,6 +1,5 @@
 package th.gigabeat.wpscloudbridge.ui.browser
 
-import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -36,15 +35,14 @@ import th.gigabeat.wpscloudbridge.domain.model.DuplicateResolution
 import th.gigabeat.wpscloudbridge.domain.model.FileClipboard
 import th.gigabeat.wpscloudbridge.domain.model.FileOrder
 import th.gigabeat.wpscloudbridge.domain.model.GoogleNativeCrossCloudChoice
-import th.gigabeat.wpscloudbridge.domain.model.IncomingShareBatch
 import th.gigabeat.wpscloudbridge.domain.model.NewDocumentType
 import th.gigabeat.wpscloudbridge.domain.model.PinnedFolder
 import th.gigabeat.wpscloudbridge.domain.model.TransferOperation
 import th.gigabeat.wpscloudbridge.domain.model.isSelfOrDescendantDestination
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
+import th.gigabeat.wpscloudbridge.sync.requireCleanTransfer
 import th.gigabeat.wpscloudbridge.util.DefaultOpenBehavior
 import th.gigabeat.wpscloudbridge.util.FileUtils
-import th.gigabeat.wpscloudbridge.util.IncomingShareParser
 import th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
 import th.gigabeat.wpscloudbridge.util.SourcePathFormatter
 
@@ -90,7 +88,6 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private fun currentVisibleItems(): List<CloudItem> = uiState.value.filteredItems
 
     private val _clipboard = MutableStateFlow<FileClipboard?>(null)
-    private val _incomingShare = MutableStateFlow<IncomingShareBatch?>(null)
 
     private val _events = MutableSharedFlow<BrowserEvent>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
@@ -133,7 +130,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private val transferFlow = combine(
         selection.selectedIds,
         _clipboard,
-        _incomingShare,
+        container.transferManager.incomingShare,
         container.transferManager.state
     ) { selectedIds, clipboard, incomingShare, transferState ->
         Quad(selectedIds, clipboard, incomingShare, transferState)
@@ -142,7 +139,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private data class ContentSnapshot(
         val baseState: BrowserUiState,
         val validAccountIds: Set<String>,
-        val itemIdsInFolder: Set<String>
+        val visibleItemIds: Set<String>
     )
 
     // Heavy data & sorting live here so rapid selection toggles never re-sort items or rebuild maps.
@@ -181,7 +178,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             folderOrder = settings.folderOrder,
             pinnedIds = pinnedIdsForAccount + activePinnedFolders.map { "${it.accountId}|${it.folderId}" }
         )
-        val itemIdsInFolder = resolvedItems.mapTo(mutableSetOf()) { it.selectionKey }
+        val visibleItemIds = precomputedFiltered.mapTo(mutableSetOf()) { it.selectionKey }
 
         ContentSnapshot(
             baseState = BrowserUiState(
@@ -215,7 +212,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 precomputedFilteredItems = precomputedFiltered
             ),
             validAccountIds = validAccountIds,
-            itemIdsInFolder = itemIdsInFolder
+            visibleItemIds = visibleItemIds
         )
     }
 
@@ -225,7 +222,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         val (rawSelectedIds, clipboard, incomingShare, transferState) = transfer
         val validSelectedIds = if (content.baseState.sidebarFilter == SidebarFilter.CLOUD_FILES) {
             if (rawSelectedIds.isEmpty()) emptySet()
-            else rawSelectedIds.filterTo(mutableSetOf()) { it in content.itemIdsInFolder }
+            else rawSelectedIds.filterTo(mutableSetOf()) { it in content.visibleItemIds }
         } else emptySet()
         val activeClipboard = clipboard?.takeIf { clip -> clip.sources.all { it.id in content.validAccountIds } }
 
@@ -292,9 +289,6 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             container.transferManager.events.collect { summary ->
                 if (summary.clearClipboard) {
                     _clipboard.value = null
-                }
-                if (summary.clearIncomingShare) {
-                    _incomingShare.value = null
                 }
                 if (_sidebarFilter.value == SidebarFilter.CLOUD_FILES) {
                     refresh()
@@ -374,6 +368,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setTypeFilter(filter: FileTypeFilter) {
+        selection.retainVisible(uiState.value.items.filter { filter.matches(it) })
         _typeFilter.value = filter
     }
 
@@ -983,18 +978,15 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         )
     }
 
-    fun handleIncomingShareIntent(context: Context, intent: Intent) {
+    fun handleIncomingShareIntent(intent: Intent) {
         viewModelScope.launch {
             _isWorking.value = true
             _workingMessage.value = container.appString(R.string.share_preparing_files)
             try {
-                val batch = IncomingShareParser.stageSharedIntent(context, intent)
-                if (batch == null) {
+                if (!container.transferManager.stageShare(intent)) {
                     _events.emit(BrowserEvent.Toast(container.appString(R.string.share_no_files)))
                     return@launch
                 }
-                _incomingShare.value?.sessionDir?.deleteRecursively()
-                _incomingShare.value = batch
                 clearSelection()
                 if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) {
                     _sidebarFilter.value = SidebarFilter.CLOUD_FILES
@@ -1013,9 +1005,9 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun uploadIncomingShare(openAfterUpload: Boolean = false) {
+    fun uploadIncomingShare(sessionId: String, openAfterUpload: Boolean) {
         val state = uiState.value
-        val batch = state.incomingShare ?: return
+        val batch = state.incomingShare?.takeIf { it.sessionId == sessionId } ?: return
         val destAccount = state.selectedAccount ?: return
         if (!state.canWriteInCurrentFolder || state.transferState.isRunning) return
         container.transferManager.startIncomingUpload(
@@ -1026,11 +1018,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         )
     }
 
-    fun clearIncomingShare() {
-        val current = _incomingShare.value ?: return
-        _incomingShare.value = null
-        current.sessionDir.deleteRecursively()
-    }
+    fun clearIncomingShare(sessionId: String) = container.transferManager.dismissShare(sessionId)
 
     private fun sourcePathFor(item: CloudItem): String =
         if (item.accountId != null) SourcePathFormatter.normalizeFolderPath(item.pathDisplay, item.name)
@@ -1278,34 +1266,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun moveToTrash(item: CloudItem) {
-        val account = resolveAccountForItem(item) ?: return
-        val isLocal = !account.provider.isCloud
-        viewModelScope.launch {
-            _isWorking.value = true
-            _workingMessage.value = container.appString(if (isLocal) R.string.deleting_local else R.string.trashing)
-            try {
-                container.providerFor(account.provider).moveToTrash(account.id, item.id)
-                if (account.provider == CloudProviderType.ONEDRIVE) {
-                    container.oneDriveTrashStore.recordTrashed(account.id, item)
-                }
-                if (item.isFolder) {
-                    container.settingsRepository.unpinFolder(account.id, item.id)
-                }
-                refresh()
-                _events.emit(
-                    BrowserEvent.Toast(
-                        container.appString(if (isLocal) R.string.deleted_local else R.string.trashed, item.name)
-                    )
-                )
-            } catch (e: Exception) {
-                _events.emit(BrowserEvent.Toast(container.appString(R.string.delete_error, e.message.orEmpty())))
-            } finally {
-                _isWorking.value = false
-                _workingMessage.value = null
-            }
-        }
-    }
+    fun moveToTrash(item: CloudItem) = moveItemsToTrash(listOf(item))
 
     fun shareItemLink(item: CloudItem) {
         val account = resolveAccountForItem(item) ?: return
@@ -1724,11 +1685,18 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 items.forEachIndexed { idx, item ->
                     _workingMessage.value = container.appString(R.string.trash_deleting_perm, idx + 1, items.size, item.name)
                     try {
-                        provider.deletePermanently(account.id, item.id)
+                        withContext(Dispatchers.IO) {
+                            container.database.trackedFileDao().requireCleanTransfer(provider, account.id, item)
+                            provider.deletePermanently(account.id, item.id)
+                        }
                         deleted++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
                         failed++
-                        if (firstError == null) firstError = e.message
+                        if (firstError == null) firstError = if (e.message?.startsWith("Pending sync:") == true) {
+                            container.appString(R.string.transfer_pending_sync)
+                        } else e.message
                     }
                 }
                 refresh()
@@ -1901,11 +1869,6 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 _events.emit(BrowserEvent.Toast(outcome.message))
             }
         }
-    }
-
-    override fun onCleared() {
-        _incomingShare.value?.sessionDir?.deleteRecursively()
-        super.onCleared()
     }
 }
 

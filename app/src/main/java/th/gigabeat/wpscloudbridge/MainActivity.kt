@@ -86,8 +86,8 @@ class MainActivity : ComponentActivity() {
     private val consumedDownKeyCodes = mutableSetOf<Int>()
     private var keyInterceptContainer: KeyInterceptFrameLayout? = null
     val hardwareModifierState = HardwareModifierState()
-    private val _pendingShareIntent = MutableStateFlow<Intent?>(null)
-    val pendingShareIntent: StateFlow<Intent?> = _pendingShareIntent.asStateFlow()
+    private val pendingShares = MutableStateFlow<List<Intent>>(emptyList())
+    val pendingShareIntents = pendingShares.asStateFlow()
     private val _openBrowserSignal = MutableStateFlow(0)
     val openBrowserSignal: StateFlow<Int> = _openBrowserSignal.asStateFlow()
     private val _openSettingsStorageSignal = MutableStateFlow(0)
@@ -191,14 +191,14 @@ class MainActivity : ComponentActivity() {
 
     private fun captureIncomingShareIfPresent(intent: Intent?) {
         if (IncomingShareParser.isShareIntent(intent) && intent != null) {
-            _pendingShareIntent.value = Intent(intent)
+            pendingShares.value = pendingShares.value + Intent(intent)
             // Clear action on the activity's stored intent so config changes do not re-trigger it.
             setIntent(Intent(this, MainActivity::class.java))
         }
     }
 
     fun consumePendingShareIntent() {
-        _pendingShareIntent.value = null
+        pendingShares.value = pendingShares.value.drop(1)
     }
 
     fun setHardwareKeyHandler(handler: ((KeyEvent) -> Boolean)?) {
@@ -378,7 +378,8 @@ private fun WpsCloudBridgeRoot(
 
     val currentSettings = settings ?: return
     val startDestination = if (currentSettings.onboardingCompleted) "browser" else "onboarding"
-    val pendingShare by activity.pendingShareIntent.collectAsState()
+    val pendingShares by activity.pendingShareIntents.collectAsState()
+    val pendingShare = pendingShares.firstOrNull()
     val openBrowserSignal by activity.openBrowserSignal.collectAsState()
     val openSettingsStorageSignal by activity.openSettingsStorageSignal.collectAsState()
 
@@ -413,7 +414,7 @@ private fun WpsCloudBridgeRoot(
     LaunchedEffect(pendingShare, currentSettings.onboardingCompleted) {
         val shareIntent = pendingShare ?: return@LaunchedEffect
         activity.consumePendingShareIntent()
-        browserViewModel.handleIncomingShareIntent(activity, shareIntent)
+        browserViewModel.handleIncomingShareIntent(shareIntent)
         if (currentSettings.onboardingCompleted) {
             navigateSafelyToBrowser()
         }

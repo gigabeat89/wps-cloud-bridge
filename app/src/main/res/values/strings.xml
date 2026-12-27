@@ -225,8 +225,6 @@
     <string name="renamed">Renamed successfully</string>
     <string name="rename_failed">Could not rename the item. %1$s</string>
     <string name="trashing">Moving to trash…</string>
-    <string name="trashed">Moved “%1$s” to trash</string>
-    <string name="delete_error">Could not delete the item. %1$s</string>
     <string name="creating_link">Creating share link…</string>
     <string name="share_failed">Could not create the link. %1$s</string>
     <string name="open_before_pin">Open this file once before keeping it offline.</string>
@@ -379,7 +377,6 @@
     <string name="delete_local_confirmation">Permanently delete “%1$s” from this device? This cannot be undone.</string>
     <string name="delete_local_multi_confirmation">Permanently delete %1$d selected items from this device? This cannot be undone.</string>
     <string name="deleting_local">Deleting…</string>
-    <string name="deleted_local">Deleted “%1$s”</string>
     <string name="transfer_done_deleted_local">Deleted %1$d item(s)</string>
     <string name="transfer_saving_local">Saving to device…</string>
     <string name="transfer_local_cloud_badge">Device ↔ Cloud transfer</string>
@@ -630,6 +627,7 @@
     <string name="transfer_skipped_only">Skipped %1$d items</string>
     <string name="transfer_missing_file">File not found. It may have moved or been renamed.</string>
     <string name="transfer_remaining">Some files remain in the source folder.</string>
+    <string name="transfer_pending_sync">Sync local changes before moving, deleting or replacing this file.</string>
     <string name="transfer_changed">The source changed during transfer.</string>
     <string name="transfer_other">Check the source, permissions and free space.</string>
     <string name="transfer_locked">File is currently open or locked on another device.</string>

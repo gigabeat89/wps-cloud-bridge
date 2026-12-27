@@ -17,6 +17,10 @@ import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
 import th.gigabeat.wpscloudbridge.domain.model.CloudItem
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
+import th.gigabeat.wpscloudbridge.sync.trashUnchangedSource
+import th.gigabeat.wpscloudbridge.sync.FakeTrackedFileDao
+import th.gigabeat.wpscloudbridge.sync.requireCleanTransfer
+import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import java.io.File
 
 class GoogleDriveProviderTest {
@@ -39,6 +43,31 @@ class GoogleDriveProviderTest {
             baseUrl = base,
             uploadBaseUrl = uploadBase
         )
+    }
+
+    @Test fun revisionChangeBlocksTrashEvenWhenTimestampIsMissing() = runTest {
+        server.enqueue(MockResponse().setBody("""{"id":"1","name":"a.docx","mimeType":"application/octet-stream","headRevisionId":"a"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"1","name":"a.docx","mimeType":"application/octet-stream","headRevisionId":"b"}"""))
+        server.enqueue(MockResponse().setResponseCode(204))
+        val before = provider.getMetadata("account", "1")
+        assertEquals("a", before.headRevisionId)
+        val result = runCatching { provider.trashUnchangedSource("account", before) }
+        assertTrue(result.exceptionOrNull()?.message?.startsWith("Source changed") == true)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun pendingChildBlocksFileAndAncestorMutations() = runTest {
+        val dao = FakeTrackedFileDao()
+        val file = CloudItem("1", "a.docx", "", false)
+        dao.upsert(TrackedFileEntity("a_1", "a", CloudProviderType.GOOGLE_DRIVE, "1",
+            parentRemoteId = "sub", fileName = file.name, mimeType = "", localPath = "",
+            syncStatus = SyncStatus.PENDING_UPLOAD))
+        server.enqueue(MockResponse().setBody("""{"id":"sub","name":"sub","mimeType":"application/vnd.google-apps.folder","parents":["dir"]}"""))
+        for (item in listOf(file, CloudItem("dir", "folder", "", true))) {
+            val result = runCatching { dao.requireCleanTransfer(provider, "a", item) }
+            assertEquals("Pending sync: a.docx", result.exceptionOrNull()?.message)
+        }
+        assertEquals(1, server.requestCount)
     }
 
     @After

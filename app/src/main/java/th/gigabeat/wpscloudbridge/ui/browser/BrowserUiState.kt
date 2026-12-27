@@ -190,7 +190,7 @@ data class BrowserUiState(
         if (item.accountId == null) selectedAccount else accounts.firstOrNull { it.id == item.accountId }
 
     val selectedItems: List<CloudItem>
-        get() = items.filter { it.selectionKey in selectedItemIds }
+        get() = filteredItems.filter { it.selectionKey in selectedItemIds }
 
     val currentFolderId: String?
         get() = breadcrumbs.lastOrNull()?.id?.takeUnless { it == SHARED_ROOT_BREADCRUMB_ID || it == TRASH_ROOT_BREADCRUMB_ID }

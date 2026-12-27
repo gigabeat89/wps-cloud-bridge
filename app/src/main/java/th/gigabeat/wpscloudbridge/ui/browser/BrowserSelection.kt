@@ -16,6 +16,12 @@ internal class BrowserSelection(
         _selectedItemIds.value = emptySet()
     }
 
+    fun retainVisible(items: List<CloudItem>) {
+        val visible = items.mapTo(hashSetOf()) { it.selectionKey }
+        _selectedItemIds.value = _selectedItemIds.value.intersect(visible)
+        selectionAnchor = null
+    }
+
     fun clearSelection() {
         _selectedItemIds.value = emptySet()
         selectionAnchor = null

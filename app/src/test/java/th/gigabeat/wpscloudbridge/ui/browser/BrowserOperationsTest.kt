@@ -51,6 +51,20 @@ class BrowserOperationsTest {
         assertEquals(setOf(other.selectionKey), selection.selectedIds.value)
     }
 
+    @Test fun changingFilterDropsHiddenSelectionsEvenAfterReturningToAll() {
+        val sheet = file.copy(id = "2", name = "Budget.xlsx")
+        val items = listOf(file, sheet)
+        val selection = BrowserSelection({ true }, { items })
+        selection.toggleSelectAllVisible()
+        val original = selection.selectedIds.value
+        selection.retainVisible(items.filter { FileTypeFilter.EXCEL.matches(it) })
+        assertEquals(setOf(sheet.selectionKey), selection.selectedIds.value)
+        selection.retainVisible(items)
+        assertEquals(setOf(sheet.selectionKey), selection.selectedIds.value)
+        val stale = BrowserUiState(items = items, selectedItemIds = original, typeFilter = FileTypeFilter.EXCEL)
+        assertEquals(listOf(sheet), stale.selectedItems)
+    }
+
     @Test fun disabledSelectionIgnoresKeyboardAndPointerActions() {
         val selection = BrowserSelection({ false }, { error("Should not read items") })
         selection.toggleSelectItem(file)
