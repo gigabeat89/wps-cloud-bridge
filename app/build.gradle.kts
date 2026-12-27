@@ -66,8 +66,8 @@ android {
         applicationId = "th.gigabeat.wpscloudbridge"
         minSdk = 29
         targetSdk = 34
-        versionCode = 16
-        versionName = "1.4.1"
+        versionCode = 17
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appAuthRedirectScheme"] = "th.gigabeat.wpscloudbridge"

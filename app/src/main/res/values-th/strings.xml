@@ -587,7 +587,7 @@
     <string name="terms_use">การใช้งานแอพ</string>
     <string name="terms_use_detail">WPS Cloud Bridge ใช้เปิดและซิงก์ไฟล์จาก OneDrive, Google Drive และพื้นที่จัดเก็บในเครื่องร่วมกับ WPS Office PC คุณสามารถถอดบัญชีหรือถอนสิทธิ์ของแอพได้ทุกเมื่อในการตั้งค่าของแอพหรือระบบ</string>
     <string name="terms_license">ใบอนุญาต</string>
-    <string name="terms_license_detail">เผยแพร่ภายใต้แนวทาง Apache License 2.0 พร้อมข้อกำหนดห้ามจำหน่าย: ใช้ WPS Cloud Bridge และแจกจ่ายไฟล์ APK ต้นฉบับต่อได้ฟรี ห้ามนำไปขายหรือแจกแบบคิดเงินโดยไม่ได้รับอนุญาตเป็นลายลักษณ์อักษร</string>
+    <string name="terms_license_detail">ใช้งานและแจกจ่ายไฟล์ APK ต้นฉบับต่อได้ฟรี ห้ามขายหรือนำไปใช้แจกจ่ายเชิงพาณิชย์ (ทั้งตัวแอพและซอร์สโค้ด) โดยไม่ได้รับอนุญาตเป็นลายลักษณ์อักษร ส่วนไลบรารีโอเพนซอร์สภายนอกอยู่ใต้ใบอนุญาตของแต่ละโครงการ (รวมถึง Apache 2.0)</string>
     <string name="terms_compatibility">ความเข้ากันได้</string>
     <string name="terms_compatibility_detail">การซิงก์ พรีวิวไฟล์ และการทำงานร่วมกับ WPS Office PC ขึ้นอยู่กับรุ่นของ MatePad, เวอร์ชันระบบ HarmonyOS/Android, เวอร์ชันของ WPS PC Engine และความพร้อมใช้งานของบริการคลาวด์</string>
     <string name="terms_data">ข้อมูลและการติดต่อ</string>
