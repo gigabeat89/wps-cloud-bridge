@@ -82,5 +82,4 @@
 |---|---|---|
 | `Error 403: access_denied` หรือเซสชันหมดอายุทุก 7 วัน | ยังไม่ได้กด **PUBLISH APP** (สถานะยังเป็น Testing) | กลับไปที่ **Google Auth Platform → Audience** แล้วกดปุ่ม **PUBLISH APP → CONFIRM** จากนั้นล็อกอินใหม่อีกครั้ง |
 | `Error 400: invalid_request` / ล็อกอินแล้วไม่เด้งกลับแอพ | ลืมติ๊ก **Enable custom URI scheme** หรือกรอก Package name / SHA-1 ผิด | เปิดแก้ไข Android Client เดิม ตรวจสอบ `th.gigabeat.wpscloudbridge`, SHA-1 และติ๊ก **Enable custom URI scheme** ให้เรียบร้อย |
-| ล็อกอินแล้วขึ้นแจ้งว่ายังไม่ได้อนุญาตสิทธิ์ Google Drive | ลืมติ๊กช่องอนุญาตเข้าถึง Google Drive ในหน้าล็อกอินของ Google | กดเข้าสู่ระบบอีกครั้ง แล้วติ๊กถูกที่ช่อง **ดู แก้ไข สร้าง และลบไฟล์ Google ไดรฟ์ทั้งหมด** ก่อนกด **ดำเนินการต่อ** |
 | ล็อกอินผ่านแต่เปิดโฟลเดอร์ Google Drive ไม่ได้ (403) | ยังไม่ได้เปิด **Google Drive API** | กลับไปที่ **APIs & Services → Library** ค้นหา `Google Drive API` แล้วกด **ENABLE** |

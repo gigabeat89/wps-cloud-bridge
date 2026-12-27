@@ -82,5 +82,4 @@ This guide walks you through creating a free **Google OAuth Client ID (Android)*
 |---|---|---|
 | `Error 403: access_denied` or session expires after 7 days | App is still in **Testing** status instead of **In production** | Go to **Google Auth Platform → Audience**, click **PUBLISH APP → CONFIRM**, then sign in again |
 | `Error 400: invalid_request` / Browser does not return to the app | **Enable custom URI scheme** is unchecked, or Package name / SHA-1 does not match | Edit your Android Client ID, verify `th.gigabeat.wpscloudbridge`, SHA-1, and ensure **Enable custom URI scheme** is checked |
-| Prompt says Google Drive permission was not granted | The Google Drive access checkbox was left unchecked on the Google consent screen | Sign in again and check the box for **See, edit, create, and delete all of your Google Drive files** before tapping **Continue** |
 | Signed in, but Google Drive folders fail to load (403) | **Google Drive API** is not enabled | Go to **APIs & Services → Library**, search for `Google Drive API`, and click **ENABLE** |
