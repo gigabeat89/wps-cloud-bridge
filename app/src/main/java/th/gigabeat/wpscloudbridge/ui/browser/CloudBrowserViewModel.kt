@@ -952,11 +952,11 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         if (payload.items.isEmpty() || state.transferState.isRunning) return
         val destAccount = state.accounts.firstOrNull { it.id == target.accountId } ?: return
         if (!canDropOnTarget(payload, target)) {
-            val cycleItem = if (target.accountId == payload.sourceAccountId) {
-                payload.items.firstOrNull { item ->
-                    item.isFolder && isSelfOrDescendantDestination(item.id, target.folderId, target.breadcrumbs)
-                }
-            } else null
+            val cycleItem = payload.items.firstOrNull { item ->
+                (item.accountId ?: payload.sourceAccountId) == target.accountId &&
+                    item.isFolder &&
+                    isSelfOrDescendantDestination(item.id, target.folderId, target.breadcrumbs)
+            }
             viewModelScope.launch {
                 val msg = if (cycleItem != null) {
                     container.appString(R.string.transfer_into_self_error, cycleItem.name)

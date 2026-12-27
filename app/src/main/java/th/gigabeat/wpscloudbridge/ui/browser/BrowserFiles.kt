@@ -70,7 +70,7 @@ internal fun BrowserFiles(
     }
     val (folders, entries) = remember(
         state.items, state.trackedFiles, state.accounts, state.selectedAccountId, state.sidebarFilter,
-        state.searchQuery, state.resultsScope, state.typeFilter, state.order, state.folderOrder, state.pinnedFolders, mixed
+        state.searchQuery, state.searchResults, state.resultsScope, state.typeFilter, state.order, state.folderOrder, state.pinnedFolders, mixed
     ) {
         val sorted = state.browserEntries().distinctBy { it.key }
         if (mixed) emptyList<BrowserEntry>() to sorted else sorted.partition { it.item.isFolder }
@@ -102,7 +102,7 @@ internal fun BrowserFiles(
                     sourceAccountId = account.id,
                     sourceProvider = account.provider,
                     sourceFolderId = current.currentFolderId.takeUnless { current.searchResults },
-                    sourceIsDirectFolderListing = current.searchQuery.isBlank(),
+                    sourceIsDirectFolderListing = !current.searchResults,
                     items = itemsToDrag,
                     isMouseDrag = isMouseDrag
                 )
