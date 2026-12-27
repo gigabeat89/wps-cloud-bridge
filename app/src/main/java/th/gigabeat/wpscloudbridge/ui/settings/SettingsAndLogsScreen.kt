@@ -1,5 +1,7 @@
 package th.gigabeat.wpscloudbridge.ui.settings
 
+import th.gigabeat.wpscloudbridge.ui.theme.revealOnChange
+
 import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -220,7 +222,7 @@ fun SettingsAndLogsScreen(
                 }
                 LazyColumn(
                     state = key(wide, section) { androidx.compose.foundation.lazy.rememberLazyListState() },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().revealOnChange(section),
                     contentPadding = PaddingValues(bottom = 36.dp)
                 ) {
                     if (show(SettingsSection.GENERAL)) item(key = "appearance_language") {
@@ -244,7 +246,6 @@ fun SettingsAndLogsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.floating_pill_setting_title), style = t.titleSmall)
                                     Text(
                                         stringResource(R.string.floating_pill_setting_desc),
                                         style = t.bodySmall,
@@ -261,6 +262,7 @@ fun SettingsAndLogsScreen(
                     }
                     if (show(SettingsSection.STORAGE)) item(key = "local_storage") {
                         Group(stringResource(R.string.local_storage), Icons.Outlined.Storage) {
+                            Text(stringResource(R.string.cache_help), style = t.bodySmall, color = c.onSurfaceVariant)
                             val ageOptions = listOf(1, 3, 7, 14, 30, 60, 90)
                             val sizeOptions = listOf(100, 250, 500, 1024, 2048, 5000)
                             SettingDropdownRow(

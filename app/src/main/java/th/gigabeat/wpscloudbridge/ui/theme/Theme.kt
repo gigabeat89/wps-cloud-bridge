@@ -36,7 +36,7 @@ private val dark = darkColorScheme(
 val LocalDark = staticCompositionLocalOf { false }
 val warningColor: Color
     @Composable get() = if (LocalDark.current) Color(0xFFFFB967) else SyncConflictAmberDark
-val starColor: Color
+val cacheActionColor: Color
     @Composable get() = if (LocalDark.current) Color(0xFFFFCA3A) else Color(0xFFE09F00)
 
 @Composable

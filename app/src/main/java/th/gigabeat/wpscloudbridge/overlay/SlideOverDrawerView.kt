@@ -514,7 +514,7 @@ class SlideOverDrawerView(
                     }
                     row.addView(
                         textLine(
-                            "${item.provider.displayName} • ${context.getString(item.syncStatus.labelRes)}${if (item.isPinned) " • ${context.getString(R.string.pinned)}" else ""}",
+                            "${item.provider.displayName} • ${context.getString(item.syncStatus.labelRes)}${if (item.isPinned) " • ${context.getString(R.string.offline)}" else ""}",
                             11f,
                             false,
                             palette.color(item.syncStatus)

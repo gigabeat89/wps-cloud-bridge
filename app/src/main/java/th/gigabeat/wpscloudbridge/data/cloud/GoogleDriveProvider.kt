@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import th.gigabeat.wpscloudbridge.domain.cloud.SearchPage
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -88,23 +89,33 @@ class GoogleDriveProvider(
         }
 
     override suspend fun searchFiles(accountId: String, query: String, folderId: String?): List<CloudItem> =
+        searchWithStatus(accountId, query, folderId).items
+
+    override suspend fun searchWithStatus(accountId: String, query: String, folderId: String?): SearchPage =
         withContext(Dispatchers.IO) {
             val driveQuery = "name contains '${escapeDriveQuery(query)}' and trashed = false"
             val results = listFilesByQuery(accountId, driveQuery)
-            val scopedRoot = folderId?.takeIf { it.isNotBlank() } ?: return@withContext results
-            val allowedFolderIds = collectDescendantFolderIds(accountId, scopedRoot)
-            results.filter { it.parentId != null && it.parentId in allowedFolderIds }
+            val root = folderId?.takeIf { it.isNotBlank() } ?: return@withContext SearchPage(results)
+            val parents = results.mapNotNullTo(mutableSetOf()) { it.parentId }
+            val visited = mutableSetOf(root)
+            parents.remove(root)
+            val truncated = parents.isNotEmpty() && collectDescendantFolderIds(accountId, root, visited, parents)
+            SearchPage(results.filter { it.parentId in visited }, truncated)
         }
 
-    private suspend fun collectDescendantFolderIds(accountId: String, rootFolderId: String): Set<String> {
+    // Stop once every matching parent is accounted for, even in a deep tree.
+    private suspend fun collectDescendantFolderIds(
+        accountId: String,
+        rootFolderId: String,
+        visited: MutableSet<String>,
+        pendingParents: MutableSet<String>
+    ): Boolean {
         val token = accessTokenProvider(accountId)
-        val visited = LinkedHashSet<String>()
-        visited.add(rootFolderId)
         var frontier = listOf(rootFolderId)
         val maxFolders = 2000
         val batchSize = 20
 
-        while (frontier.isNotEmpty() && visited.size < maxFolders) {
+        while (frontier.isNotEmpty()) {
             coroutineContext.ensureActive()
             val nextFrontier = mutableListOf<String>()
             for (batch in frontier.chunked(batchSize)) {
@@ -124,20 +135,21 @@ class GoogleDriveProvider(
                     }
                     val request = newAuthorizedRequest(token, urlBuilder.build()).get().build()
                     val body = executeForBodyString(request, accountId)
-                    val page = json.decodeFromString<DriveFileListResponse>(body)
+                    val page = json.decodeFromString<DriveFolderIds>(body)
                     for (folder in page.files) {
                         if (folder.id.isNotBlank() && visited.add(folder.id)) {
                             nextFrontier.add(folder.id)
-                            if (visited.size >= maxFolders) break
+                            pendingParents.remove(folder.id)
+                            if (pendingParents.isEmpty()) return false
+                            if (visited.size >= maxFolders) return true
                         }
                     }
                     pageToken = page.nextPageToken
-                } while (!pageToken.isNullOrBlank() && visited.size < maxFolders)
-                if (visited.size >= maxFolders) break
+                } while (!pageToken.isNullOrBlank())
             }
             frontier = nextFrontier
         }
-        return visited
+        return false
     }
 
     override suspend fun getMetadata(accountId: String, fileId: String): CloudItem =

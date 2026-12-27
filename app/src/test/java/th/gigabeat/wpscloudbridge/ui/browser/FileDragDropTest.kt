@@ -32,6 +32,21 @@ class FileDragDropTest {
     )
 
     @Test
+    fun mixedAccountDragChecksCyclesOnlyAgainstTheTargetAccount() {
+        val folder = folder("same", "Work")
+        val payload = FileDragPayload(
+            sourceAccountId = "a",
+            sourceProvider = CloudProviderType.GOOGLE_DRIVE,
+            sourceFolderId = null,
+            sourceIsDirectFolderListing = false,
+            items = listOf(file("a1", "a.pdf").copy(accountId = "a"), folder.copy(accountId = "b"))
+        )
+        val target = FileDropTarget.FolderItem(folder, "b", listOf(Breadcrumb("same", "Work")))
+        assertFalse(canDropOnTarget(payload, target))
+        assertTrue(canDropOnTarget(payload, target.copy(accountId = "a")))
+    }
+
+    @Test
     fun allowsDroppingFileIntoSubfolder() {
         val f = file("f1", "report.docx", parentId = "root-sub")
         val targetFolder = folder("sub-2", "Archive", parentId = "root-sub")

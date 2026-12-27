@@ -8,9 +8,11 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.data.local.LocalStorageProvider
@@ -39,12 +42,8 @@ import th.gigabeat.wpscloudbridge.domain.model.NewDocumentType
 import th.gigabeat.wpscloudbridge.domain.model.UploadResult
 import th.gigabeat.wpscloudbridge.domain.model.generateUniqueName
 import th.gigabeat.wpscloudbridge.util.FileUtils
-import th.gigabeat.wpscloudbridge.util.SourcePathFormatter
 import th.gigabeat.wpscloudbridge.wps.TemplateProvider
 import th.gigabeat.wpscloudbridge.wps.WpsLauncher
-import java.io.File
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 class SyncCoordinator(
     private val context: Context,
@@ -80,7 +79,13 @@ class SyncCoordinator(
     }
 
     sealed class LinkLocalOutcome {
-        data class Success(val openOutcome: OpenOutcome) : LinkLocalOutcome()
+        data class Success(val openOutcome: OpenOutcome, val deletedLocal: Boolean) : LinkLocalOutcome() {
+            fun messageResource(requestedDelete: Boolean): Int = when {
+                deletedLocal -> R.string.linked_file_deleted
+                requestedDelete -> R.string.linked_original_kept
+                else -> R.string.linked_file
+            }
+        }
         data class DuplicateFound(
             val existingItem: CloudItem,
             val suggestedUniqueName: String
@@ -710,119 +715,135 @@ class SyncCoordinator(
         val provider = providerByType(account.provider)
         val mimeType = FileUtils.mimeTypeForFileName(localSourceFile.name)
 
-        return try {
-            val existingChildren = provider.listChildren(accountId, parentFolderId)
-            val existingFileNamesLower = existingChildren
-                .filter { !it.isFolder }
-                .map { it.name.lowercase() }
-                .toSet()
-            val duplicate = existingChildren.firstOrNull {
-                !it.isFolder && it.name.equals(localSourceFile.name, ignoreCase = true)
-            }
+        return fileUploadMutex.withLock {
+            var staged: File? = null
+            try {
+                val existingChildren = provider.listChildren(accountId, parentFolderId)
+                val existingFileNamesLower = existingChildren
+                    .filter { !it.isFolder }
+                    .map { it.name.lowercase() }
+                    .toSet()
+                val duplicate = existingChildren.firstOrNull {
+                    !it.isFolder && it.name.equals(localSourceFile.name, ignoreCase = true)
+                }
 
-            val created = when {
-                duplicate != null && duplicateResolution == LinkDuplicateResolution.ASK -> {
-                    val suggested = generateUniqueName(
-                        baseName = localSourceFile.name,
-                        isFolder = false,
-                        existingLowerNames = existingFileNamesLower
-                    )
+                if (duplicate != null && duplicateResolution == LinkDuplicateResolution.ASK) {
+                    val suggested = generateUniqueName(localSourceFile.name, false, existingFileNamesLower)
                     return LinkLocalOutcome.DuplicateFound(duplicate, suggested)
                 }
-                duplicate != null && duplicateResolution == LinkDuplicateResolution.OVERWRITE -> {
-                    provider.replaceFileContent(
-                        accountId = accountId,
-                        fileId = duplicate.id,
-                        mimeType = mimeType,
-                        sourceFile = localSourceFile
-                    )
-                }
-                duplicate != null && duplicateResolution == LinkDuplicateResolution.KEEP_BOTH -> {
-                    val uniqueName = generateUniqueName(
-                        baseName = localSourceFile.name,
-                        isFolder = false,
-                        existingLowerNames = existingFileNamesLower
-                    )
-                    provider.uploadNewFile(
-                        accountId = accountId,
-                        parentFolderId = parentFolderId,
-                        fileName = uniqueName,
-                        mimeType = mimeType,
-                        sourceFile = localSourceFile
-                    )
-                }
-                else -> {
-                    provider.uploadNewFile(
-                        accountId = accountId,
-                        parentFolderId = parentFolderId,
-                        fileName = localSourceFile.name,
-                        mimeType = mimeType,
-                        sourceFile = localSourceFile
-                    )
-                }
-            }
 
-            val effectivePathDisplay = if (sourcePathDisplay.endsWith(localSourceFile.name) && created.name != localSourceFile.name) {
-                sourcePathDisplay.removeSuffix(localSourceFile.name) + created.name
-            } else {
-                sourcePathDisplay
-            }
-            val cacheFile = cacheManager.localFileFor(accountId, created.id, created.name)
-            cacheFile.parentFile?.mkdirs()
-            withContext(Dispatchers.IO) { localSourceFile.copyTo(cacheFile, overwrite = true) }
-            val hash = withContext(Dispatchers.IO) { FileUtils.sha256(cacheFile) }
-            val now = System.currentTimeMillis()
-            val tracked = TrackedFileEntity(
-                localKey = TrackedFileEntity.keyOf(accountId, created.id),
-                accountId = accountId,
-                provider = account.provider,
-                remoteFileId = created.id,
-                parentRemoteId = created.parentId ?: parentFolderId,
-                remotePathDisplay = resolveSourcePathDisplay(
-                    explicitPath = effectivePathDisplay,
-                    itemPath = created.pathDisplay,
-                    existingPath = "",
-                    fileName = created.name
-                ),
-                fileName = created.name,
-                mimeType = mimeType,
-                localPath = cacheFile.absolutePath,
-                remoteEtag = created.eTag,
-                remoteRevisionId = created.headRevisionId,
-                remoteMd5 = created.md5Checksum,
-                remoteModifiedAt = created.modifiedTimeMillis,
-                lastSyncedSha256 = hash,
-                fileSizeBytes = cacheFile.length(),
-                syncStatus = SyncStatus.SYNCED,
-                lastOpenedAt = now,
-                lastSyncedAt = now
-            )
-            trackedFileDao.upsert(tracked)
-            withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(tracked.localKey, created.name, cacheFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
-            if (openAndDeleteLocal) {
-                val isSameFile = withContext(Dispatchers.IO) {
-                    runCatching { localSourceFile.canonicalPath == cacheFile.canonicalPath }.getOrDefault(false)
+                val upload = File.createTempFile("link-", ".tmp", context.cacheDir)
+                staged = upload
+                localSourceFile.copyTo(upload, overwrite = true)
+                val hash = FileUtils.sha256(upload)
+                if (hash.isBlank() || hash != FileUtils.sha256(localSourceFile)) {
+                    return LinkLocalOutcome.Error(context.appString(R.string.link_source_changed))
                 }
-                val deletedLocal = if (!isSameFile) {
-                    withContext(Dispatchers.IO) { runCatching { localSourceFile.delete() }.getOrDefault(false) }
+                val created = when {
+                    duplicate != null && duplicateResolution == LinkDuplicateResolution.OVERWRITE -> {
+                        ensureLinkDestinationSafe(accountId, duplicate)
+                        provider.replaceFileContent(
+                            accountId = accountId,
+                            fileId = duplicate.id,
+                            mimeType = mimeType,
+                            sourceFile = upload
+                        )
+                    }
+                    duplicate != null && duplicateResolution == LinkDuplicateResolution.KEEP_BOTH -> {
+                        val uniqueName = generateUniqueName(
+                            baseName = localSourceFile.name,
+                            isFolder = false,
+                            existingLowerNames = existingFileNamesLower
+                        )
+                        provider.uploadNewFile(
+                            accountId = accountId,
+                            parentFolderId = parentFolderId,
+                            fileName = uniqueName,
+                            mimeType = mimeType,
+                            sourceFile = upload
+                        )
+                    }
+                    else -> {
+                        provider.uploadNewFile(
+                            accountId = accountId,
+                            parentFolderId = parentFolderId,
+                            fileName = localSourceFile.name,
+                            mimeType = mimeType,
+                            sourceFile = upload
+                        )
+                    }
+                }
+
+                val effectivePathDisplay = if (sourcePathDisplay.endsWith(localSourceFile.name) && created.name != localSourceFile.name) {
+                    sourcePathDisplay.removeSuffix(localSourceFile.name) + created.name
                 } else {
-                    false
+                    sourcePathDisplay
                 }
-                val logMessage = if (deletedLocal) {
-                    context.appString(R.string.linked_local_deleted, account.provider.displayName)
-                } else {
-                    context.appString(R.string.linked_local, account.provider.displayName)
+                val cacheFile = cacheManager.localFileFor(accountId, created.id, created.name)
+                val previous = installLinkCopy(upload, cacheFile) {
+                    ensureLinkDestinationSafe(accountId, created)
                 }
-                logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, logMessage, true)
-                LinkLocalOutcome.Success(launchAndTrack(tracked, cacheFile))
-            } else {
-                logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL, context.appString(R.string.linked_local, account.provider.displayName), true)
-                LinkLocalOutcome.Success(OpenOutcome.OpenedInWps(tracked, "LINKED"))
+                val now = System.currentTimeMillis()
+                val tracked = TrackedFileEntity(
+                    localKey = TrackedFileEntity.keyOf(accountId, created.id),
+                    accountId = accountId,
+                    provider = account.provider,
+                    remoteFileId = created.id,
+                    parentRemoteId = created.parentId ?: parentFolderId,
+                    remotePathDisplay = resolveSourcePathDisplay(
+                        explicitPath = effectivePathDisplay,
+                        itemPath = created.pathDisplay,
+                        existingPath = "",
+                        fileName = created.name
+                    ),
+                    fileName = created.name,
+                    mimeType = mimeType,
+                    localPath = cacheFile.absolutePath,
+                    remoteEtag = created.eTag,
+                    remoteRevisionId = created.headRevisionId,
+                    remoteMd5 = created.md5Checksum,
+                    remoteModifiedAt = created.modifiedTimeMillis,
+                    lastSyncedSha256 = hash,
+                    fileSizeBytes = upload.length(),
+                    isPinned = previous?.isPinned == true,
+                    syncStatus = SyncStatus.SYNCED,
+                    lastOpenedAt = now,
+                    lastSyncedAt = now
+                )
+                trackedFileDao.upsert(tracked)
+                withContext(Dispatchers.IO) { snapshotManager.captureSnapshot(tracked.localKey, created.name, cacheFile, SnapshotReason.DOWNLOADED, knownHash = hash) }
+                val outcome = if (openAndDeleteLocal) launchAndTrack(tracked, cacheFile)
+                    else OpenOutcome.OpenedInWps(tracked, "LINKED")
+                val deletedLocal = openAndDeleteLocal && outcome !is OpenOutcome.Error &&
+                    deleteUnchangedOriginal(localSourceFile, cacheFile, hash)
+                val message = if (deletedLocal) R.string.linked_local_deleted else R.string.linked_local
+                logAction(accountId, created.id, created.name, SyncAction.LINK_LOCAL,
+                    context.appString(message, account.provider.displayName), true)
+                LinkLocalOutcome.Success(outcome, deletedLocal)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                logAction(accountId, null, localSourceFile.name, SyncAction.ERROR, context.appString(R.string.link_failed, e.message.orEmpty()), false)
+                LinkLocalOutcome.Error(context.appString(R.string.cloud_link_failed, e.message.orEmpty()), e)
+            } finally {
+                staged?.delete()
             }
-        } catch (e: Exception) {
-            logAction(accountId, null, localSourceFile.name, SyncAction.ERROR, context.appString(R.string.link_failed, e.message.orEmpty()), false)
-            LinkLocalOutcome.Error(context.appString(R.string.cloud_link_failed, e.message.orEmpty()), e)
         }
+    }
+
+    private suspend fun ensureLinkDestinationSafe(accountId: String, item: CloudItem): TrackedFileEntity? {
+        val key = TrackedFileEntity.keyOf(accountId, item.id)
+        val existing = trackedFileDao.getByKey(key)
+        val destination = cacheManager.localFileFor(accountId, item.id, item.name)
+        val busy = context.appString(R.string.link_destination_busy)
+        check(key != activeTrackedFileKey.value && existing?.isActiveSyncState != true) { busy }
+        if (existing != null) {
+            check(isCleanLinkDestination(File(existing.localPath), existing.lastSyncedSha256)) { busy }
+        }
+        if (destination.exists()) {
+            check(existing != null && destination.canonicalPath == File(existing.localPath).canonicalPath) { busy }
+        }
+        return existing
     }
 
     suspend fun handleLocalFileSaved(file: File) {
@@ -1015,6 +1036,10 @@ class SyncCoordinator(
         data object InfoOnly : PreparedPreview
     }
 
+    private val previewLoader = PreviewLoader(
+        context, trackedFileDao, cacheManager, providerByType, ::runScheduledCleanup
+    )
+
     suspend fun prepareQuickPreview(
         accountId: String,
         provider: CloudProviderType,
@@ -1023,169 +1048,9 @@ class SyncCoordinator(
         requestedKind: th.gigabeat.wpscloudbridge.util.PreviewKind,
         sourcePathDisplay: String = "",
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
-    ): PreparedPreview {
-        val helper = th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
-        if (requestedKind == th.gigabeat.wpscloudbridge.util.PreviewKind.INFO_CARD || item.isFolder) {
-            return PreparedPreview.InfoOnly
-        }
-
-        if (requestedKind == th.gigabeat.wpscloudbridge.util.PreviewKind.VIDEO ||
-            requestedKind == th.gigabeat.wpscloudbridge.util.PreviewKind.AUDIO
-        ) {
-            if (provider == CloudProviderType.LOCAL_STORAGE) {
-                val file = File(item.id)
-                if (!file.exists() || !file.isFile) {
-                    throw java.io.IOException(context.appString(R.string.local_not_found, item.name))
-                }
-                return PreparedPreview.LocalFile(file, requestedKind)
-            }
-            val localTracked = tracked ?: trackedFileDao.getByKey(TrackedFileEntity.keyOf(accountId, item.id))
-            if (localTracked != null) {
-                val cached = File(localTracked.localPath)
-                if (cached.isFile && (isRemoteUnchanged(localTracked, item) || localTracked.syncStatus != SyncStatus.SYNCED)) {
-                    return PreparedPreview.LocalFile(cached, requestedKind)
-                }
-            }
-            val streamSpec = runCatching { providerByType(provider).getDirectStreamSpec(accountId, item.id) }.getOrNull()
-            if (streamSpec != null) {
-                return PreparedPreview.MediaStream(streamSpec.url, streamSpec.headers, requestedKind)
-            }
-            val downloaded = prepareLocalFileForPreview(accountId, provider, item, tracked, sourcePathDisplay, onProgress)
-            return PreparedPreview.LocalFile(downloaded, requestedKind)
-        }
-
-        if (requestedKind == th.gigabeat.wpscloudbridge.util.PreviewKind.OFFICE) {
-            val previewDir = File(context.cacheDir, "quick_preview").apply { mkdirs() }
-            val keyHash = TrackedFileEntity.keyOf(accountId, item.id).hashCode().toUInt().toString(16)
-            val stamp = item.modifiedTimeMillis.coerceAtLeast(0L)
-            val pdfDest = File(previewDir, "${keyHash}_${stamp}.pdf")
-
-            if (item.isGoogleNativeDoc && provider == CloudProviderType.GOOGLE_DRIVE) {
-                if (helper.isPdfFile(pdfDest)) {
-                    return PreparedPreview.LocalFile(
-                        file = pdfDest,
-                        resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.PDF,
-                        isCloudConvertedPdf = true
-                    )
-                }
-                providerByType(provider).exportGoogleDocToOffice(
-                    accountId = accountId,
-                    fileId = item.id,
-                    targetMimeType = "application/pdf",
-                    destFile = pdfDest,
-                    onProgress = onProgress
-                )
-                if (helper.isPdfFile(pdfDest)) {
-                    return PreparedPreview.LocalFile(
-                        file = pdfDest,
-                        resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.PDF,
-                        isCloudConvertedPdf = true
-                    )
-                }
-                return PreparedPreview.InfoOnly
-            }
-
-            if (provider == CloudProviderType.ONEDRIVE) {
-                val localTracked = tracked ?: trackedFileDao.getByKey(TrackedFileEntity.keyOf(accountId, item.id))
-                val isLocallyModified = localTracked != null && localTracked.syncStatus != SyncStatus.SYNCED
-                if (!isLocallyModified) {
-                    if (helper.isPdfFile(pdfDest)) {
-                        return PreparedPreview.LocalFile(
-                            file = pdfDest,
-                            resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.PDF,
-                            isCloudConvertedPdf = true
-                        )
-                    }
-                    val converted = runCatching {
-                        providerByType(provider).downloadPreviewPdf(accountId, item.id, pdfDest, onProgress)
-                    }.getOrDefault(false)
-                    if (converted && helper.isPdfFile(pdfDest)) {
-                        return PreparedPreview.LocalFile(
-                            file = pdfDest,
-                            resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.PDF,
-                            isCloudConvertedPdf = true
-                        )
-                    }
-                }
-            }
-
-            // Hybrid offline/local fallback: pure-Kotlin OOXML parser for .docx / .xlsx / .pptx
-            if (helper.isOoxmlFile(item.name)) {
-                val file = prepareLocalFileForPreview(accountId, provider, item, tracked, sourcePathDisplay, onProgress)
-                return PreparedPreview.LocalFile(
-                    file = file,
-                    resolvedKind = th.gigabeat.wpscloudbridge.util.PreviewKind.OFFICE,
-                    isCloudConvertedPdf = false
-                )
-            }
-            return PreparedPreview.InfoOnly
-        }
-
-        val file = prepareLocalFileForPreview(accountId, provider, item, tracked, sourcePathDisplay, onProgress)
-        return PreparedPreview.LocalFile(file, requestedKind)
-    }
-
-    suspend fun prepareLocalFileForPreview(
-        accountId: String,
-        provider: CloudProviderType,
-        item: CloudItem,
-        tracked: TrackedFileEntity?,
-        sourcePathDisplay: String = "",
-        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> }
-    ): File {
-        if (provider == CloudProviderType.LOCAL_STORAGE) {
-            val file = File(item.id)
-            if (!file.exists() || !file.isFile) {
-                throw java.io.IOException(context.appString(R.string.local_not_found, item.name))
-            }
-            return file
-        }
-        val localKey = TrackedFileEntity.keyOf(accountId, item.id)
-        val localTracked = tracked ?: trackedFileDao.getByKey(localKey)
-        if (localTracked != null) {
-            val cached = File(localTracked.localPath)
-            if (cached.isFile && (isRemoteUnchanged(localTracked, item) || localTracked.syncStatus != SyncStatus.SYNCED)) {
-                trackedFileDao.touchOpened(localTracked.localKey)
-                return cached
-            }
-        }
-        val destFile = cacheManager.localFileFor(accountId, item.id, item.name)
-        destFile.parentFile?.mkdirs()
-        val meta = providerByType(provider).downloadFile(accountId, item.id, destFile, onProgress)
-        val hash = withContext(Dispatchers.IO) { FileUtils.sha256(destFile) }
-        val now = System.currentTimeMillis()
-        val resolvedSourcePath = resolveSourcePathDisplay(
-            explicitPath = sourcePathDisplay,
-            itemPath = meta.pathDisplay.ifBlank { item.pathDisplay },
-            existingPath = localTracked?.remotePathDisplay.orEmpty(),
-            fileName = meta.name
-        )
-        val entity = TrackedFileEntity(
-            localKey = localKey,
-            accountId = accountId,
-            provider = provider,
-            remoteFileId = meta.id,
-            parentRemoteId = meta.parentId ?: item.parentId ?: localTracked?.parentRemoteId,
-            remotePathDisplay = resolvedSourcePath,
-            fileName = meta.name,
-            mimeType = meta.mimeType.ifBlank { FileUtils.mimeTypeForFileName(meta.name) },
-            localPath = destFile.absolutePath,
-            remoteEtag = meta.eTag,
-            remoteRevisionId = meta.headRevisionId,
-            remoteMd5 = meta.md5Checksum,
-            remoteModifiedAt = meta.modifiedTimeMillis,
-            lastSyncedSha256 = hash,
-            fileSizeBytes = destFile.length(),
-            syncStatus = SyncStatus.SYNCED,
-            lastError = null,
-            isPinned = localTracked?.isPinned ?: false,
-            lastOpenedAt = now,
-            lastSyncedAt = now
-        )
-        trackedFileDao.upsert(entity)
-        runCatching { runScheduledCleanup() }
-        return destFile
-    }
+    ): PreparedPreview = previewLoader.prepareQuickPreview(
+        accountId, provider, item, tracked, requestedKind, sourcePathDisplay, onProgress
+    )
 
     private suspend fun openLocalStorageFile(
         item: CloudItem,
@@ -1305,29 +1170,6 @@ class SyncCoordinator(
                     }
                 }
             }
-        }
-    }
-
-    private fun resolveSourcePathDisplay(
-        explicitPath: String,
-        itemPath: String,
-        existingPath: String,
-        fileName: String
-    ): String {
-        val explicit = SourcePathFormatter.normalizeFolderPath(explicitPath, fileName)
-        if (explicit.isNotEmpty()) return explicit
-        val fromItem = SourcePathFormatter.normalizeFolderPath(itemPath, fileName)
-        if (fromItem.isNotEmpty()) return fromItem
-        return SourcePathFormatter.normalizeFolderPath(existingPath, fileName)
-    }
-
-    private fun isRemoteUnchanged(existing: TrackedFileEntity, remote: CloudItem): Boolean {
-        return when {
-            existing.remoteEtag != null && remote.eTag != null -> existing.remoteEtag == remote.eTag
-            existing.remoteRevisionId != null && remote.headRevisionId != null -> existing.remoteRevisionId == remote.headRevisionId
-            existing.remoteMd5 != null && remote.md5Checksum != null -> existing.remoteMd5 == remote.md5Checksum
-            existing.remoteModifiedAt > 0L && remote.modifiedTimeMillis > 0L -> existing.remoteModifiedAt == remote.modifiedTimeMillis
-            else -> false
         }
     }
 

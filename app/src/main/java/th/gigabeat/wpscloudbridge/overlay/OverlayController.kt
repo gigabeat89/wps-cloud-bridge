@@ -339,7 +339,7 @@ class OverlayController(
                                         )
                                     )
                                 } else {
-                                    val msgRes = if (openAndDeleteLocal) R.string.linked_file_deleted else R.string.linked_file
+                                    val msgRes = outcome.messageResource(openAndDeleteLocal)
                                     val accountLabel = th.gigabeat.wpscloudbridge.data.local.db.AccountLabels.resolveFor(account, lastAccounts)
                                     val msg = context.appString(msgRes, file.name, accountLabel)
                                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()

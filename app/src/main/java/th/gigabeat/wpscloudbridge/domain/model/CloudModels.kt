@@ -40,6 +40,9 @@ data class CloudItem(
     val isVault: Boolean = false,
     val accountId: String? = null
 ) {
+    val selectionKey: String
+        get() = if (accountId == null) id else "$accountId|$id"
+
     val extension: String
         get() = name.substringAfterLast('.', "").lowercase()
 

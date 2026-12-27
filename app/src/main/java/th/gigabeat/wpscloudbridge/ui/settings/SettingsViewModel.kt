@@ -194,7 +194,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                         onComplete(LinkLocalOutcome.Error(outcome.openOutcome.message, outcome.openOutcome.cause))
                     } else {
                         val accountLabel = AccountLabels.resolveFor(account, uiState.value.accounts)
-                        val msgRes = if (openAndDeleteLocal) R.string.linked_file_deleted else R.string.linked_file
+                        val msgRes = outcome.messageResource(openAndDeleteLocal)
                         _toastEvents.emit(container.appString(msgRes, file.name, accountLabel))
                         refreshLocalScanFiles()
                         onComplete(outcome)

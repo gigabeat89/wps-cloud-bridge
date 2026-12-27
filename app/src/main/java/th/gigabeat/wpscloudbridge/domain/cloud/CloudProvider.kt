@@ -13,6 +13,8 @@ data class CloudStreamSpec(
     val headers: Map<String, String> = emptyMap()
 )
 
+data class SearchPage(val items: List<CloudItem>, val truncated: Boolean = false)
+
 interface CloudProvider {
     val type: CloudProviderType
 
@@ -23,6 +25,9 @@ interface CloudProvider {
     suspend fun listSharedWithMe(accountId: String): List<CloudItem> = emptyList()
 
     suspend fun searchFiles(accountId: String, query: String, folderId: String? = null): List<CloudItem>
+
+    suspend fun searchWithStatus(accountId: String, query: String, folderId: String?): SearchPage =
+        SearchPage(searchFiles(accountId, query, folderId))
 
     suspend fun getMetadata(accountId: String, fileId: String): CloudItem
 

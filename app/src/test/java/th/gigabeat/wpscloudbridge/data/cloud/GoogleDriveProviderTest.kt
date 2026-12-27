@@ -744,4 +744,37 @@ class GoogleDriveProviderTest {
         remoteMd5 = remoteMd5,
         remoteModifiedAt = 1_700_000_000_000L
     )
+
+    @Test
+    fun folderSearchReadsIdOnlyPagesAndStopsWhenAllParentsFound() = runTest {
+        server.enqueue(MockResponse().setBody("""{"files":[{"id":"a","name":"a.pdf","mimeType":"application/pdf","parents":["child"]}]}"""))
+        server.enqueue(MockResponse().setBody("""{"files":[{"id":"other"}],"nextPageToken":"p2"}"""))
+        server.enqueue(MockResponse().setBody("""{"files":[{"id":"child"}]}"""))
+        val result = provider.searchWithStatus("account", "a", "parent")
+        assertEquals(listOf("a"), result.items.map { it.id })
+        assertFalse(result.truncated)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun folderSearchSkipsTraversalWhenAllMatchesAreDirectChildren() = runTest {
+        server.enqueue(MockResponse().setBody("""{"files":[{"id":"a","name":"a.pdf","mimeType":"application/pdf","parents":["parent"]}]}"""))
+        assertEquals("a", provider.searchFiles("account", "a", "parent").single().id)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun folderSearchReportsPartialResultsAtLimit() = runTest {
+        server.enqueue(MockResponse().setBody("""{"files":[
+            {"id":"a","name":"a.pdf","mimeType":"application/pdf","parents":["f1"]},
+            {"id":"b","name":"b.pdf","mimeType":"application/pdf","parents":["outside"]}
+        ]}"""))
+        val ids = (1..1000).joinToString(",") { """{"id":"f$it"}""" }
+        val moreIds = (1001..2000).joinToString(",") { """{"id":"f$it"}""" }
+        server.enqueue(MockResponse().setBody("""{"files":[$ids],"nextPageToken":"more"}"""))
+        server.enqueue(MockResponse().setBody("""{"files":[$moreIds]}"""))
+        val page = provider.searchWithStatus("account", "pdf", "parent")
+        assertTrue(page.truncated)
+        assertEquals(listOf("a"), page.items.map { it.id })
+    }
 }

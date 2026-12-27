@@ -491,20 +491,39 @@ internal fun PenDockAppearanceLanguageCard(
     val dropdownWidth = if (screenWidthDp < 400) 140.dp else 190.dp
 
     PenDockCard {
-        PenDockDropdownRow(
-            title = stringResource(R.string.theme),
-            options = listOf(null, false, true),
-            selected = darkTheme,
-            dropdownWidth = dropdownWidth,
-            onSelect = onTheme,
-            label = { mode ->
-                when (mode) {
-                    null -> stringResource(R.string.system)
-                    false -> stringResource(R.string.light)
-                    true -> stringResource(R.string.dark)
+        Text(stringResource(R.string.theme), style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf(null, false, true).forEach { mode ->
+                val active = darkTheme == mode
+                Surface(selected = active, onClick = { onTheme(mode) }, modifier = Modifier.weight(1f),
+                    color = if (active) c.primaryContainer else c.surfaceVariant,
+                    shape = RoundedCornerShape(15.dp),
+                    border = BorderStroke(if (active) 2.dp else 1.dp, if (active) c.primary else c.outlineVariant)) {
+                    Column(Modifier.padding(9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(Modifier.widthIn(max = 144.dp).fillMaxWidth().height(60.dp).clip(RoundedCornerShape(8.dp))) {
+                            val panels = if (mode == null) listOf(false, true) else listOf(mode)
+                            panels.forEach { dark ->
+                                val paper = if (dark) Color(0xFF202734) else Color.White
+                                val ink = if (dark) Color.White else Color(0xFF243450)
+                                Column(Modifier.weight(1f).fillMaxHeight().background(paper).padding(7.dp),
+                                    verticalArrangement = Arrangement.SpaceEvenly) {
+                                    Box(Modifier.fillMaxWidth(.54f).height(6.dp).background(Color(0xFF388BFF), RoundedCornerShape(3.dp)))
+                                    repeat(3) {
+                                        Box(Modifier.fillMaxWidth().height(4.dp).background(ink.copy(alpha = .21f), RoundedCornerShape(2.dp)))
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(stringResource(when (mode) {
+                            null -> R.string.system
+                            false -> R.string.light
+                            true -> R.string.dark
+                        }), style = MaterialTheme.typography.labelMedium, color = if (active) c.onPrimaryContainer else c.onSurface)
+                    }
                 }
             }
-        )
+        }
         HorizontalDivider(color = c.outlineVariant, thickness = 1.dp)
         PenDockDropdownRow(
             title = stringResource(R.string.language),

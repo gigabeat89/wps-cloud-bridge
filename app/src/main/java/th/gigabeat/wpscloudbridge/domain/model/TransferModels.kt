@@ -1,6 +1,6 @@
 package th.gigabeat.wpscloudbridge.domain.model
 
-import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
+import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import java.io.File
 import java.util.Locale
 
@@ -54,18 +54,15 @@ enum class GoogleNativeCrossCloudChoice {
 
 data class ClipboardItem(
     val item: CloudItem,
-    val sourceParentId: String?
+    val sourceParentId: String?,
+    val source: AccountEntity
 )
 
 data class FileClipboard(
     val mode: ClipboardMode,
-    val sourceAccountId: String,
-    val sourceProvider: CloudProviderType,
-    val sourceFolderId: String?,
     val items: List<ClipboardItem>
 ) {
-    val itemIds: Set<String>
-        get() = items.mapTo(mutableSetOf()) { it.item.id }
+    val sources = items.distinctBy { it.source.id }.map { it.source }
 }
 
 data class DuplicatePrompt(
@@ -110,7 +107,8 @@ data class TransferSummary(
     val clearIncomingShare: Boolean = false,
     val openAfterUpload: Boolean = false,
     val uploadedItems: List<CloudItem> = emptyList(),
-    val isLocalAccount: Boolean = false
+    val isLocalAccount: Boolean = false,
+    val mixedDeletion: Boolean = false
 )
 
 internal fun generateUniqueName(

@@ -23,6 +23,15 @@ data class DriveStorageQuotaDto(
 )
 
 @Serializable
+internal data class DriveFolderIds(
+    val nextPageToken: String? = null,
+    val files: List<DriveFolderId> = emptyList()
+)
+
+@Serializable
+internal data class DriveFolderId(val id: String)
+
+@Serializable
 data class DriveFileListResponse(
     val nextPageToken: String? = null,
     val files: List<DriveFileDto> = emptyList()

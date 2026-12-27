@@ -193,4 +193,21 @@ class BrowserEntriesTest {
         assertEquals(emptyList<PinnedFolder>(), decodePinnedFolders(""))
         assertEquals(emptyList<PinnedFolder>(), decodePinnedFolders("{not valid json"))
     }
+
+    @Test fun sameIdAcrossAccountsOnlySelectsTheIntendedOwner() {
+        val first = AccountEntity("a", CloudProviderType.ONEDRIVE, "a@example.com", "A")
+        val second = AccountEntity("b", CloudProviderType.GOOGLE_DRIVE, "b@example.com", "B")
+        val one = state.items.first().copy(accountId = first.id)
+        val two = one.copy(accountId = second.id)
+        val results = state.copy(
+            accounts = listOf(first, second),
+            selectedAccountId = first.id,
+            items = listOf(one, two),
+            selectedItemIds = setOf(two.selectionKey)
+        )
+        assertEquals(listOf(two), results.selectedItems)
+        assertEquals(second, results.ownerOf(two))
+        assertEquals(null, results.copy(accounts = listOf(first)).ownerOf(two))
+        assertEquals(first, results.ownerOf(state.items.first()))
+    }
 }

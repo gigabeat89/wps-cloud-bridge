@@ -82,7 +82,7 @@ data class FileDragPayload(
     val items: List<CloudItem>,
     val isMouseDrag: Boolean = false
 ) {
-    val itemIds: Set<String> = items.mapTo(mutableSetOf()) { it.id }
+    val itemIds: Set<String> = items.mapTo(mutableSetOf()) { it.selectionKey }
 }
 
 @Immutable
@@ -150,8 +150,9 @@ internal fun canDropOnTarget(
     if (target.folderId == SHARED_ROOT_BREADCRUMB_ID || target.folderId == TRASH_ROOT_BREADCRUMB_ID) {
         return false
     }
-    if (target.accountId == payload.sourceAccountId) {
-        val hasCycle = payload.items.any { item ->
+    val sameAccountItems = payload.items.filter { (it.accountId ?: payload.sourceAccountId) == target.accountId }
+    if (sameAccountItems.isNotEmpty()) {
+        val hasCycle = sameAccountItems.any { item ->
             item.isFolder && isSelfOrDescendantDestination(
                 folderId = item.id,
                 destFolderId = target.folderId,
@@ -160,7 +161,7 @@ internal fun canDropOnTarget(
         }
         if (hasCycle) return false
 
-        val allAlreadyInTarget = payload.items.all { item ->
+        val allAlreadyInTarget = sameAccountItems.size == payload.items.size && sameAccountItems.all { item ->
             val effectiveParent = item.parentId ?: payload.sourceFolderId
             effectiveParent == target.folderId ||
                 (payload.sourceIsDirectFolderListing && payload.sourceFolderId == target.folderId)

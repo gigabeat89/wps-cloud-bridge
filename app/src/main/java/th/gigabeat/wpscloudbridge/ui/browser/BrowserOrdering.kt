@@ -1,12 +1,21 @@
 package th.gigabeat.wpscloudbridge.ui.browser
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.*
@@ -68,7 +77,7 @@ internal fun OrderButton(state: BrowserUiState, folders: Boolean, compact: Boole
                 SortArrow(order.rules.first())
                 if (order.rules.size > 1) Text(" ${order.rules.size}")
             } else {
-                Row(Modifier.widthIn(max = 310.dp).horizontalScroll(rememberScrollState()),
+                Row(Modifier.widthIn(max = 264.dp).horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically) {
                     order.rules.forEachIndexed { index, rule ->
                         Text(if (index == 0) " " else "  ·  ")
@@ -125,24 +134,53 @@ private fun OrderDialog(
     AlertDialog(onDismissRequest = dismiss,
         title = { Text(if (folders) stringResource(R.string.sort_folders) else stringResource(R.string.sort_items)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.sort_hint), color = colors.onSurfaceVariant)
-                rules.forEachIndexed { index, rule ->
-                    key(rule.field) {
+            val gap = with(LocalDensity.current) { 10.dp.toPx() }
+            var target by remember { mutableIntStateOf(-1) }
+            LazyColumn(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item("hint") { Text(stringResource(R.string.sort_hint), color = colors.onSurfaceVariant) }
+                itemsIndexed(rules, key = { _, rule -> rule.field.name }) { index, rule ->
+                    var offset by remember { mutableFloatStateOf(0f) }
+                    var height by remember { mutableIntStateOf(0) }
+                    val moving = offset != 0f
+                    val stride = height + gap
+                    Box(Modifier.animateItem().zIndex(if (moving) 1f else 0f)
+                        .onSizeChanged { height = it.height }
+                        .graphicsLayer { translationY = offset }) {
                         fun replace(next: SortRule) {
                             rules = rules.toMutableList().apply { this[index] = next }
                         }
-                        BoxWithConstraints(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(16.dp))
+                        BoxWithConstraints(Modifier.fillMaxWidth().background(if (target == index || moving) colors.primaryContainer else colors.surfaceVariant, RoundedCornerShape(16.dp))
                             .padding(horizontal = 6.dp, vertical = 5.dp)) {
-                            val narrow = maxWidth < 405.dp
+                            val narrow = maxWidth < 444.dp
                             val directionButton = @Composable {
-                                TextButton({ replace(rule.copy(ascending = !rule.ascending)) }, Modifier.widthIn(min = 116.dp)) {
+                                FilledTonalButton({ replace(rule.copy(ascending = !rule.ascending)) }, Modifier.widthIn(min = 116.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.surface, contentColor = colors.primary),
+                                    contentPadding = PaddingValues(horizontal = 12.dp)) {
                                     SortArrow(rule)
                                     Text(" ${rule.direction}", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                             Column {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    if (rules.size > 1) Icon(Icons.Outlined.DragIndicator,
+                                        stringResource(R.string.reorder_sort),
+                                        Modifier.size(40.dp, 48.dp)
+                                            .pointerInput(index, rules.size, stride) {
+                                                detectVerticalDragGestures(
+                                                    onDragCancel = { offset = 0f; target = -1 },
+                                                    onDragEnd = {
+                                                        if (target in rules.indices && target != index) {
+                                                            rules = rules.toMutableList().apply { add(target, removeAt(index)) }
+                                                        }
+                                                        offset = 0f
+                                                        target = -1
+                                                    }
+                                                ) { change, dy ->
+                                                    change.consume()
+                                                    offset = (offset + dy).coerceIn(-index * stride, (rules.lastIndex - index) * stride)
+                                                    target = index + (offset / stride).roundToInt()
+                                                }
+                                            }.padding(horizontal = 8.dp), tint = colors.onSurfaceVariant)
                                     Box(Modifier.size(28.dp).background(colors.surface, CircleShape), contentAlignment = Alignment.Center) {
                                         Text("${index + 1}", color = colors.primary, style = MaterialTheme.typography.labelMedium)
                                     }
@@ -164,7 +202,15 @@ private fun OrderDialog(
                         }
                     }
                 }
-                if (unused.isNotEmpty()) FieldPicker(stringResource(R.string.add_field), state, unused, add = true) { rules = rules + SortRule(it) }
+                if (unused.isNotEmpty()) item("add") {
+                    FieldPicker(stringResource(R.string.add_field), state, unused, add = true) { rules = rules + SortRule(it) }
+                }
+                item("reset") {
+                    TextButton({ rules = FileOrder().rules }, enabled = rules != FileOrder().rules) {
+                        Icon(Icons.Outlined.RestartAlt, null, Modifier.size(20.dp))
+                        Text(stringResource(R.string.reset_sort))
+                    }
+                }
             }
         },
         dismissButton = { TextButton(dismiss) { Text(stringResource(R.string.cancel)) } },

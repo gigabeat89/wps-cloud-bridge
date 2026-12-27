@@ -227,7 +227,7 @@ fun CloudBrowserScreen(
                             focusedKey = target.key
                             keyboardFocusToken++
                             if (!state.isSelectionMode && cloud && !target.shortcut) {
-                                onFocusSelectionAnchor(target.item.id)
+                                onFocusSelectionAnchor(target.item.selectionKey)
                             }
                             return@rememberUpdatedState true
                         }
@@ -327,7 +327,7 @@ fun CloudBrowserScreen(
                 val targetEntry = when {
                     state.selectedItems.size == 1 -> {
                         val selected = state.selectedItems.first()
-                        BrowserEntry(selected, state.trackedByRemoteId[selected.id], shortcut = false)
+                        visibleEntries.firstOrNull { it.key == selected.selectionKey }
                     }
                     !state.isSelectionMode && focusedEntry != null -> focusedEntry
                     else -> null
@@ -452,7 +452,7 @@ fun CloudBrowserScreen(
                 focusedKey = nextEntry.key
                 keyboardFocusToken++
                 if (!state.isSelectionMode && cloud && !nextEntry.shortcut) {
-                    onFocusSelectionAnchor(nextEntry.item.id)
+                    onFocusSelectionAnchor(nextEntry.item.selectionKey)
                 } else if (state.isSelectionMode) {
                     onFocusSelectionAnchor(null)
                 }
@@ -536,7 +536,7 @@ fun CloudBrowserScreen(
                 focusManager.clearFocus()
                 latestOnRequestKeyFocus()
                 val prevFocus = latestFocusedKey
-                focusedKey = item.id
+                focusedKey = item.selectionKey
                 latestOnModifierSelectItem(item, prevFocus, ctrl, shift)
             }
         )
@@ -665,13 +665,15 @@ fun CloudBrowserScreen(
                         else -> 14.dp
                     })) {
                         if (state.isSelectionMode) {
-                            val visibleIds = state.filteredItems.map { it.id }
+                            val visibleIds = state.filteredItems.map { it.selectionKey }
                             val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in state.selectedItemIds }
-                            val canMakeOffline = !state.isLocalStorage && state.selectedItems.any { !it.isFolder && !it.isGoogleNativeDoc }
+                            val canMakeOffline = state.selectedItems.any {
+                                !it.isFolder && !it.isGoogleNativeDoc && state.ownerOf(it)?.provider?.isCloud == true
+                            }
                             SelectionActionBar(
                                 selectedCount = state.selectedItemIds.size,
                                 allSelected = allSelected,
-                                isLocal = state.isLocalStorage,
+                                isLocal = state.selectedItems.all { state.ownerOf(it)?.provider?.isCloud == false },
                                 isTrash = state.isTrashScope,
                                 allowMutate = !state.isAtSharedRoot,
                                 canMakeOffline = canMakeOffline && !state.isTrashScope,
@@ -723,7 +725,9 @@ fun CloudBrowserScreen(
                                 onCancel = onCancelTransfer
                             )
                         }
-                        if (state.isLoading || state.isWorking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Box(Modifier.fillMaxWidth().height(4.dp)) {
+                            if (state.isLoading || state.isWorking) LinearProgressIndicator(Modifier.fillMaxSize())
+                        }
                         if (state.isWorking) state.workingMessage?.let {
                             Text(it, Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.primary)
                         }
@@ -912,7 +916,8 @@ fun CloudBrowserScreen(
 
     if (trashTargets.isNotEmpty()) {
         val targets = trashTargets
-        val isLocal = state.isLocalStorage
+        val localCount = targets.count { state.ownerOf(it)?.provider?.isCloud == false }
+        val isLocal = localCount > 0
         AlertDialog(
             onDismissRequest = { trashTargets = emptyList() },
             icon = {
@@ -926,6 +931,7 @@ fun CloudBrowserScreen(
             text = {
                 Text(
                     when {
+                        isLocal && localCount < targets.size -> stringResource(R.string.mixed_delete_confirmation)
                         isLocal && targets.size == 1 -> stringResource(R.string.delete_local_confirmation, targets.first().name)
                         isLocal -> stringResource(R.string.delete_local_multi_confirmation, targets.size)
                         targets.size == 1 -> stringResource(R.string.trash_confirmation, targets.first().name)
@@ -1128,7 +1134,7 @@ fun CloudBrowserScreen(
         val previewKey = if (preview.isShortcut && preview.tracked != null) {
             preview.tracked.localKey
         } else {
-            preview.item.id
+            preview.item.selectionKey
         }
         val previewIndex = previewableEntries.indexOfFirst { it.key == previewKey }
         val prevEntry = previewableEntries.getOrNull(previewIndex - 1)

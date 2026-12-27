@@ -2,7 +2,10 @@ package th.gigabeat.wpscloudbridge.sync
 
 import android.content.Context
 import android.util.Log
-import th.gigabeat.wpscloudbridge.util.DiagLog
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -18,11 +21,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import th.gigabeat.wpscloudbridge.R
-import th.gigabeat.wpscloudbridge.util.FileUtils
 import th.gigabeat.wpscloudbridge.appString
 import th.gigabeat.wpscloudbridge.data.cloud.OneDriveTrashStore
-import th.gigabeat.wpscloudbridge.data.local.SettingsRepository
 import th.gigabeat.wpscloudbridge.data.local.LocalStorageProvider
+import th.gigabeat.wpscloudbridge.data.local.SettingsRepository
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileDao
@@ -45,10 +47,8 @@ import th.gigabeat.wpscloudbridge.domain.model.exportedOfficeName
 import th.gigabeat.wpscloudbridge.domain.model.generateUniqueName
 import th.gigabeat.wpscloudbridge.domain.model.isGoogleUnsupportedNative
 import th.gigabeat.wpscloudbridge.domain.model.isSelfOrDescendantDestination
-import java.io.File
-import java.util.Locale
-import java.util.UUID
-import kotlin.coroutines.coroutineContext
+import th.gigabeat.wpscloudbridge.util.DiagLog
+import th.gigabeat.wpscloudbridge.util.FileUtils
 
 class CloudTransferManager(
     private val context: Context,
@@ -79,13 +79,12 @@ class CloudTransferManager(
     ): Boolean {
         if (_state.value.isRunning || clipboard.items.isEmpty()) return false
         val op = if (clipboard.mode == ClipboardMode.MOVE) TransferOperation.MOVE else TransferOperation.COPY
-        val isCrossAccount = clipboard.sourceAccountId != destAccount.id
-        val involvesLocal = !clipboard.sourceProvider.isCloud || !destAccount.provider.isCloud
+        val isCrossAccount = clipboard.sources.any { it.id != destAccount.id }
+        val involvesLocal = clipboard.sources.any { !it.provider.isCloud } || !destAccount.provider.isCloud
 
         activeJob = scope.launch {
             val stats = MutableStats()
             var applyAllResolution: DuplicateResolution? = null
-            var clearClipboard = false
             val tempDir = File(context.cacheDir, "transfer_tmp/${UUID.randomUUID()}")
             try {
                 updateProgress(
@@ -100,7 +99,6 @@ class CloudTransferManager(
                     forceNotify = true
                 )
 
-                val sourceProvider = providerByType(clipboard.sourceProvider)
                 val destProvider = providerByType(destAccount.provider)
 
                 val duplicateResolver: suspend (String, Boolean, CloudItem, Int) -> DuplicateResolution = { name, isFolder, existing, remaining ->
@@ -120,127 +118,127 @@ class CloudTransferManager(
                     }
                 }
 
-                if (isCrossAccount) {
-                    val scanResult = scanTree(sourceProvider, clipboard.sourceAccountId, clipboard.items)
-                    val googleNativeChoice = if (scanResult.googleNativeNames.isNotEmpty()) {
-                        awaitGoogleNativeDecision(
-                            GoogleNativePrompt(
-                                mode = clipboard.mode,
-                                count = scanResult.googleNativeNames.size,
-                                sampleNames = scanResult.googleNativeNames.take(3),
-                                targetProviderName = if (destAccount.provider == CloudProviderType.LOCAL_STORAGE) {
-                            context.appString(R.string.local_storage)
-                        } else {
-                            destAccount.provider.displayName
-                        }
-                            )
-                        ) ?: throw CancellationException("User cancelled transfer")
-                    } else {
-                        GoogleNativeCrossCloudChoice.EXPORT_TO_OFFICE
-                    }
-
-                    val totalWork = scanResult.totalFiles.coerceAtLeast(clipboard.items.size)
-                    _state.update { it.copy(totalItems = totalWork, completedItems = 0) }
-                    tempDir.mkdirs()
-
-                    val destChildren = loadChildrenMap(destProvider, destAccount.id, destFolderId)
-                    for (node in scanResult.nodes) {
-                        coroutineContext.ensureActive()
-                        transferCrossAccountNode(
-                            node = node,
-                            mode = clipboard.mode,
-                            sourceProvider = sourceProvider,
-                            sourceAccountId = clipboard.sourceAccountId,
-                            destProvider = destProvider,
-                            destAccountId = destAccount.id,
-                            destFolderId = destFolderId,
-                            destChildren = destChildren,
-                            googleNativeChoice = googleNativeChoice,
-                            tempDir = tempDir,
-                            stats = stats,
-                            resolveDuplicate = duplicateResolver
-                        )
-                    }
-                    clearClipboard = clearClipboardOnComplete && clipboard.mode == ClipboardMode.MOVE && stats.failed == 0 && stats.skipped == 0
-                } else if (clipboard.mode == ClipboardMode.MOVE) {
-                    val destChildren = loadChildrenMap(destProvider, destAccount.id, destFolderId)
-                    val total = clipboard.items.size
-                    _state.update { it.copy(totalItems = total, completedItems = 0) }
-
-                    clipboard.items.forEachIndexed { index, clipItem ->
-                        coroutineContext.ensureActive()
-                        val item = clipItem.item
-                        val remaining = (total - index - 1).coerceAtLeast(0)
-                        updateProgress(
-                            _state.value.copy(
-                                currentItemName = item.name,
-                                phaseLabel = context.appString(R.string.transfer_moving),
-                                completedItems = index,
-                                totalItems = total,
-                                currentItemProgress = null
-                            ),
-                            forceNotify = true
-                        )
-                        try {
-                            if (item.isFolder && isSelfOrDescendantDestination(item.id, destFolderId, destBreadcrumbs)) {
-                                stats.failed++
-                                stats.recordError(context.appString(R.string.transfer_into_self_error, item.name))
-                            } else if ((item.parentId ?: clipItem.sourceParentId) == destFolderId) {
-                                stats.skipped++
-                            } else {
-                                moveSameAccountItem(
-                                    provider = destProvider,
-                                    accountId = destAccount.id,
-                                    item = item,
-                                    sourceParentId = item.parentId ?: clipItem.sourceParentId,
-                                    destFolderId = destFolderId,
-                                    destBreadcrumbs = destBreadcrumbs,
-                                    destChildren = destChildren,
-                                    remaining = remaining,
-                                    stats = stats,
-                                    resolveDuplicate = duplicateResolver
+                val destChildren = loadChildrenMap(destProvider, destAccount.id, destFolderId)
+                for (group in clipboard.items.groupBy { it.source.id }.values) {
+                    val source = group.first().source
+                    val sourceProvider = providerByType(source.provider)
+                    if (source.id != destAccount.id) {
+                        val scanResult = scanTree(sourceProvider, source.id, group)
+                        val googleNativeChoice = if (scanResult.googleNativeNames.isNotEmpty()) {
+                            awaitGoogleNativeDecision(
+                                GoogleNativePrompt(
+                                    mode = clipboard.mode,
+                                    count = scanResult.googleNativeNames.size,
+                                    sampleNames = scanResult.googleNativeNames.take(3),
+                                    targetProviderName = if (destAccount.provider == CloudProviderType.LOCAL_STORAGE) {
+                                        context.appString(R.string.local_storage)
+                                    } else {
+                                        destAccount.provider.displayName
+                                    }
                                 )
-                            }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (e: Exception) {
-                            stats.failed++
-                            stats.recordError(e.message ?: item.name)
-                        }
-                        _state.update { it.copy(completedItems = index + 1) }
-                    }
-                    clearClipboard = clearClipboardOnComplete && stats.failed == 0
-                } else {
-                    // Same-account COPY
-                    val validItems = mutableListOf<ClipboardItem>()
-                    for (clipItem in clipboard.items) {
-                        if (clipItem.item.isFolder && isSelfOrDescendantDestination(clipItem.item.id, destFolderId, destBreadcrumbs)) {
-                            stats.failed++
-                            stats.recordError(context.appString(R.string.transfer_into_self_error, clipItem.item.name))
+                            ) ?: throw CancellationException("User cancelled transfer")
                         } else {
-                            validItems += clipItem
+                            GoogleNativeCrossCloudChoice.EXPORT_TO_OFFICE
                         }
-                    }
-                    if (validItems.isNotEmpty()) {
-                        val scanResult = scanTree(sourceProvider, clipboard.sourceAccountId, validItems, localCopy = true)
-                        val totalWork = scanResult.totalFiles.coerceAtLeast(validItems.size)
-                        _state.update { it.copy(totalItems = totalWork, completedItems = 0) }
-                        val destChildren = loadChildrenMap(destProvider, destAccount.id, destFolderId)
+
+                        val totalWork = scanResult.totalFiles.coerceAtLeast(group.size)
+                        _state.update { it.copy(totalItems = it.totalItems + totalWork - group.size) }
+                        tempDir.mkdirs()
+
                         for (node in scanResult.nodes) {
                             coroutineContext.ensureActive()
-                            copySameAccountNode(
+                            transferCrossAccountNode(
                                 node = node,
-                                provider = destProvider,
-                                accountId = destAccount.id,
+                                mode = clipboard.mode,
+                                sourceProvider = sourceProvider,
+                                sourceAccountId = source.id,
+                                destProvider = destProvider,
+                                destAccountId = destAccount.id,
                                 destFolderId = destFolderId,
                                 destChildren = destChildren,
+                                googleNativeChoice = googleNativeChoice,
+                                tempDir = tempDir,
                                 stats = stats,
                                 resolveDuplicate = duplicateResolver
                             )
                         }
+                    } else if (clipboard.mode == ClipboardMode.MOVE) {
+                        val total = group.size
+                        val completedBefore = _state.value.completedItems
+
+                        group.forEachIndexed { index, clipItem ->
+                            coroutineContext.ensureActive()
+                            val item = clipItem.item
+                            val remaining = (total - index - 1).coerceAtLeast(0)
+                            updateProgress(
+                                _state.value.copy(
+                                    currentItemName = item.name,
+                                    phaseLabel = context.appString(R.string.transfer_moving),
+                                    completedItems = completedBefore + index,
+                                    currentItemProgress = null
+                                ),
+                                forceNotify = true
+                            )
+                            try {
+                                if (item.isFolder && isSelfOrDescendantDestination(item.id, destFolderId, destBreadcrumbs)) {
+                                    stats.failed++
+                                    stats.recordError(context.appString(R.string.transfer_into_self_error, item.name))
+                                } else if ((item.parentId ?: clipItem.sourceParentId) == destFolderId) {
+                                    stats.skipped++
+                                } else {
+                                    moveSameAccountItem(
+                                        provider = destProvider,
+                                        accountId = destAccount.id,
+                                        item = item,
+                                        sourceParentId = item.parentId ?: clipItem.sourceParentId,
+                                        destFolderId = destFolderId,
+                                        destBreadcrumbs = destBreadcrumbs,
+                                        destChildren = destChildren,
+                                        remaining = remaining,
+                                        stats = stats,
+                                        resolveDuplicate = duplicateResolver
+                                    )
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (e: Exception) {
+                                stats.failed++
+                                stats.recordError(e.message ?: item.name)
+                            }
+                            _state.update { it.copy(completedItems = completedBefore + index + 1) }
+                        }
+                    } else {
+                        // Same-account COPY
+                        val validItems = mutableListOf<ClipboardItem>()
+                        for (clipItem in group) {
+                            if (clipItem.item.isFolder && isSelfOrDescendantDestination(clipItem.item.id, destFolderId, destBreadcrumbs)) {
+                                stats.failed++
+                                stats.recordError(context.appString(R.string.transfer_into_self_error, clipItem.item.name))
+                            } else {
+                                validItems += clipItem
+                            }
+                        }
+                        if (validItems.isNotEmpty()) {
+                            val scanResult = scanTree(sourceProvider, source.id, validItems, localCopy = true)
+                            val totalWork = scanResult.totalFiles.coerceAtLeast(validItems.size)
+                            _state.update { it.copy(totalItems = it.totalItems + totalWork - group.size) }
+                            for (node in scanResult.nodes) {
+                                coroutineContext.ensureActive()
+                                copySameAccountNode(
+                                    node = node,
+                                    provider = destProvider,
+                                    accountId = destAccount.id,
+                                    destFolderId = destFolderId,
+                                    destChildren = destChildren,
+                                    stats = stats,
+                                    resolveDuplicate = duplicateResolver
+                                )
+                            }
+                        }
                     }
-                    clearClipboard = false
                 }
+                val clearClipboard = clearClipboardOnComplete && clipboard.mode == ClipboardMode.MOVE &&
+                    stats.failed == 0 && (!isCrossAccount || stats.skipped == 0)
 
                 _events.emit(
                     TransferSummary(
@@ -298,25 +296,29 @@ class CloudTransferManager(
         return true
     }
 
-    fun startDelete(account: AccountEntity, items: List<CloudItem>): Boolean {
+    fun startDelete(items: List<ClipboardItem>): Boolean {
         if (_state.value.isRunning || items.isEmpty()) return false
         activeJob = scope.launch {
             val stats = MutableStats()
-            val provider = providerByType(account.provider)
+            val destinationId = items.first().source.id
             val total = items.size
-            val isLocalAccount = !account.provider.isCloud
+            val isLocalAccount = items.all { !it.source.provider.isCloud }
+            val involvesLocal = items.any { !it.source.provider.isCloud }
             try {
                 updateProgress(
                     TransferState(
                         isRunning = true,
                         operation = TransferOperation.DELETE,
-                        involvesLocal = isLocalAccount,
+                        involvesLocal = involvesLocal,
                         phaseLabel = context.appString(if (isLocalAccount) R.string.deleting_local else R.string.trashing),
                         totalItems = total
                     ),
                     forceNotify = true
                 )
-                items.forEachIndexed { index, item ->
+                items.forEachIndexed { index, target ->
+                    val item = target.item
+                    val account = target.source
+                    val provider = providerByType(account.provider)
                     coroutineContext.ensureActive()
                     updateProgress(
                         _state.value.copy(
@@ -350,7 +352,8 @@ class CloudTransferManager(
                         failed = stats.failed,
                         cancelled = false,
                         firstError = stats.firstError,
-                        destAccountId = account.id,
+                        destAccountId = destinationId,
+                        mixedDeletion = involvesLocal && !isLocalAccount,
                         isLocalAccount = isLocalAccount
                     )
                 )
@@ -363,7 +366,8 @@ class CloudTransferManager(
                         failed = stats.failed,
                         cancelled = true,
                         firstError = stats.firstError,
-                        destAccountId = account.id,
+                        destAccountId = destinationId,
+                        mixedDeletion = involvesLocal && !isLocalAccount,
                         isLocalAccount = isLocalAccount
                     )
                 )
@@ -620,9 +624,6 @@ class CloudTransferManager(
         _state.update { it.copy(duplicatePrompt = prompt, isMinimized = false) }
         return deferred.await()
     }
-
-    private suspend fun CloudProvider.transferChildrenForCopy(accountId: String, id: String?) =
-        if (this is LocalStorageProvider) transferChildren(id) else listChildren(accountId, id)
 
     private suspend fun CloudProvider.finishFolderMove(accountId: String, id: String) {
         if (this is LocalStorageProvider) removeEmptySource(id)
@@ -1143,48 +1144,6 @@ class CloudTransferManager(
         }
     }
 
-    private suspend fun scanTree(
-        provider: CloudProvider,
-        accountId: String,
-        items: List<ClipboardItem>,
-        localCopy: Boolean = false
-    ): ScanResult {
-        val nodes = mutableListOf<TransferNode>()
-        val googleNativeNames = mutableListOf<String>()
-        var totalFiles = 0
-
-        suspend fun buildNode(item: CloudItem): TransferNode {
-            coroutineContext.ensureActive()
-            if (!item.isFolder) {
-                totalFiles++
-                if (item.isGoogleNativeDoc) {
-                    googleNativeNames += item.name
-                }
-                return TransferNode.FileNode(item)
-            }
-            val children = if (localCopy) provider.transferChildrenForCopy(accountId, item.id)
-                else provider.listChildren(accountId, item.id)
-            val childNodes = children.map { buildNode(it) }
-            val subtreeFiles = childNodes.sumOf { it.fileCount }
-            if (childNodes.isEmpty()) {
-                totalFiles++ // count empty folder as 1 unit of work
-            }
-            return TransferNode.FolderNode(item, childNodes, subtreeFiles)
-        }
-
-        for (clip in items) {
-            nodes += buildNode(clip.item)
-        }
-        return ScanResult(nodes, totalFiles, googleNativeNames)
-    }
-
-    private suspend fun loadChildrenMap(
-        provider: CloudProvider,
-        accountId: String,
-        folderId: String?
-    ): MutableMap<String, CloudItem> = provider.transferChildrenForCopy(accountId, folderId)
-        .associateByTo(mutableMapOf()) { it.name.lowercase(Locale.ROOT) }
-
     private suspend fun onSameAccountMoved(
         accountId: String,
         original: CloudItem,
@@ -1250,26 +1209,6 @@ class CloudTransferManager(
             .joinToString(" · ")
         TransferForegroundService.startOrUpdate(context, opTitle, detail, overallPercent)
     }
-
-    private sealed class TransferNode(val item: CloudItem) {
-        abstract val fileCount: Int
-
-        class FileNode(item: CloudItem) : TransferNode(item) {
-            override val fileCount: Int = 1
-        }
-
-        class FolderNode(
-            item: CloudItem,
-            val children: List<TransferNode>,
-            override val fileCount: Int
-        ) : TransferNode(item)
-    }
-
-    private data class ScanResult(
-        val nodes: List<TransferNode>,
-        val totalFiles: Int,
-        val googleNativeNames: List<String>
-    )
 
     private class MutableStats {
         var succeeded: Int = 0

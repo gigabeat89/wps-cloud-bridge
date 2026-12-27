@@ -4,12 +4,10 @@ import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,8 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import th.gigabeat.wpscloudbridge.AppContainer
 import th.gigabeat.wpscloudbridge.R
-import th.gigabeat.wpscloudbridge.data.local.LocalStorageProvider
 import th.gigabeat.wpscloudbridge.data.local.db.AccountEntity
+import th.gigabeat.wpscloudbridge.data.local.db.AccountLabels
 import th.gigabeat.wpscloudbridge.data.local.db.CloudProviderType
 import th.gigabeat.wpscloudbridge.data.local.db.SyncStatus
 import th.gigabeat.wpscloudbridge.data.local.db.TrackedFileEntity
@@ -37,321 +35,18 @@ import th.gigabeat.wpscloudbridge.domain.model.ConflictResolutionChoice
 import th.gigabeat.wpscloudbridge.domain.model.DuplicateResolution
 import th.gigabeat.wpscloudbridge.domain.model.FileClipboard
 import th.gigabeat.wpscloudbridge.domain.model.FileOrder
-import th.gigabeat.wpscloudbridge.domain.model.FileSortField
-import th.gigabeat.wpscloudbridge.domain.model.FolderStats
 import th.gigabeat.wpscloudbridge.domain.model.GoogleNativeCrossCloudChoice
 import th.gigabeat.wpscloudbridge.domain.model.IncomingShareBatch
 import th.gigabeat.wpscloudbridge.domain.model.NewDocumentType
 import th.gigabeat.wpscloudbridge.domain.model.PinnedFolder
-import th.gigabeat.wpscloudbridge.domain.model.SortRule
 import th.gigabeat.wpscloudbridge.domain.model.TransferOperation
-import th.gigabeat.wpscloudbridge.domain.model.TransferState
-import th.gigabeat.wpscloudbridge.domain.model.TransferSummary
 import th.gigabeat.wpscloudbridge.domain.model.isSelfOrDescendantDestination
-import th.gigabeat.wpscloudbridge.sync.LocalVersionSnapshot
 import th.gigabeat.wpscloudbridge.sync.SyncCoordinator
 import th.gigabeat.wpscloudbridge.util.DefaultOpenBehavior
 import th.gigabeat.wpscloudbridge.util.FileUtils
 import th.gigabeat.wpscloudbridge.util.IncomingShareParser
-import th.gigabeat.wpscloudbridge.util.PreviewKind
 import th.gigabeat.wpscloudbridge.util.QuickPreviewHelper
 import th.gigabeat.wpscloudbridge.util.SourcePathFormatter
-import java.io.File
-
-enum class CloudBrowseScope {
-    MY_FILES,
-    SHARED_WITH_ME,
-    TRASH
-}
-
-enum class SearchScope {
-    CURRENT_FOLDER,
-    CURRENT_ACCOUNT,
-    ALL_ACCOUNTS
-}
-
-internal const val SHARED_ROOT_BREADCRUMB_ID = "__shared_with_me_root__"
-internal const val TRASH_ROOT_BREADCRUMB_ID = "__trash_root__"
-
-enum class SidebarFilter {
-    CLOUD_FILES,
-    RECENT_OPENED,
-    PINNED_OFFLINE,
-    PENDING_SYNC
-}
-
-enum class FileTypeFilter(@get:androidx.annotation.StringRes val label: Int) {
-    ALL(R.string.all),
-    WORD(R.string.filter_word),
-    EXCEL(R.string.filter_excel),
-    PPT(R.string.filter_ppt),
-    PDF(R.string.filter_pdf),
-    GOOGLE_DOCS(R.string.filter_docs)
-}
-
-// Ordered from the most compact list to the largest icons. Names are stored in DataStore.
-enum class FileViewMode(
-    @get:androidx.annotation.StringRes val label: Int,
-    val iconScale: Float,
-    val folderCellDp: Int,
-    val folderWidthDp: Int
-) {
-    LIST(R.string.list_view, .8f, 136, 76),
-    DETAILS(R.string.details, 1f, 156, 94),
-    TILES(R.string.tiles, 1.22f, 164, 104),
-    GRID(R.string.icons, 1.48f, 178, 112),
-    GRID_LARGE(R.string.icons_large, 2.15f, 214, 136),
-    GRID_EXTRA_LARGE(R.string.icons_extra_large, 3f, 276, 172);
-
-    val isGrid get() = this == GRID || this == GRID_LARGE || this == GRID_EXTRA_LARGE
-}
-
-data class ConflictPrompt(
-    val trackedFile: TrackedFileEntity,
-    val remoteItem: CloudItem? = null
-)
-
-data class ItemPropertiesState(
-    val item: CloudItem,
-    val provider: CloudProviderType,
-    val accountEmail: String,
-    val locationDisplay: String,
-    val fullPathToCopy: String,
-    val tracked: TrackedFileEntity? = null,
-    val isPinnedFolder: Boolean = false,
-    val isLoadingMetadata: Boolean = false,
-    val isLoadingFolderStats: Boolean = false,
-    val folderStats: FolderStats? = null,
-    val localPermissions: String? = null,
-    val localAbsolutePath: String? = null,
-    val localCacheExists: Boolean = false,
-    val localCacheSizeBytes: Long = 0L,
-    val snapshotCount: Int = 0
-)
-
-data class QuickPreviewState(
-    val item: CloudItem,
-    val tracked: TrackedFileEntity? = null,
-    val isShortcut: Boolean = false,
-    val kind: PreviewKind,
-    val isLoading: Boolean = true,
-    val downloadProgress: Float? = null,
-    val localFile: File? = null,
-    val streamUrl: String? = null,
-    val streamHeaders: Map<String, String> = emptyMap(),
-    val isCloudConvertedPdf: Boolean = false,
-    val errorMessage: String? = null,
-    val canOpenInWps: Boolean = false
-)
-
-data class VersionHistoryState(
-    val tracked: TrackedFileEntity,
-    val snapshots: List<LocalVersionSnapshot>,
-    val isRestoring: Boolean = false
-)
-
-private data class ModalStates(
-    val conflictPrompt: ConflictPrompt? = null,
-    val propertiesState: ItemPropertiesState? = null,
-    val quickPreviewState: QuickPreviewState? = null,
-    val versionHistoryState: VersionHistoryState? = null,
-    val clearFileCachePrompt: TrackedFileEntity? = null,
-    val vaultBlockedPrompt: CloudItem? = null
-)
-
-data class BrowserUiState(
-    val accounts: List<AccountEntity> = emptyList(),
-    val refreshTokenExpiresAt: Map<String, Long> = emptyMap(),
-    val expiredAccountIds: Set<String> = emptySet(),
-    val selectedAccountId: String? = null,
-    val sidebarFilter: SidebarFilter = SidebarFilter.CLOUD_FILES,
-    val browseScope: CloudBrowseScope = CloudBrowseScope.MY_FILES,
-    val breadcrumbs: List<Breadcrumb> = listOf(Breadcrumb(null, "")),
-    val items: List<CloudItem> = emptyList(),
-    val trackedFiles: List<TrackedFileEntity> = emptyList(),
-    val trackedByRemoteId: Map<String, TrackedFileEntity> = emptyMap(),
-    val searchQuery: String = "",
-    val searchScope: SearchScope = SearchScope.CURRENT_ACCOUNT,
-    val resultsScope: SearchScope = SearchScope.CURRENT_ACCOUNT,
-    val searchResults: Boolean = false,
-    val canReturnToResults: Boolean = false,
-    val transferNotice: String? = null,
-    val retryCopy: Boolean = false,
-    val typeFilter: FileTypeFilter = FileTypeFilter.ALL,
-    val viewMode: FileViewMode = FileViewMode.DETAILS,
-    val groupFolders: Boolean = true,
-    val order: FileOrder = FileOrder(),
-    val folderOrder: FileOrder = FileOrder(),
-    val pinnedFolders: List<PinnedFolder> = emptyList(),
-    val shortcutsExpanded: Boolean = true,
-    val pinnedFoldersExpanded: Boolean = true,
-    val isLoading: Boolean = false,
-    val isWorking: Boolean = false,
-    val workingMessage: String? = null,
-    val errorMessage: String? = null,
-    val conflictPrompt: ConflictPrompt? = null,
-    val propertiesState: ItemPropertiesState? = null,
-    val quickPreviewState: QuickPreviewState? = null,
-    val versionHistoryState: VersionHistoryState? = null,
-    val clearFileCachePrompt: TrackedFileEntity? = null,
-    val vaultBlockedPrompt: CloudItem? = null,
-    val attentionCount: Int = 0,
-    val selectedItemIds: Set<String> = emptySet(),
-    val clipboard: FileClipboard? = null,
-    val incomingShare: IncomingShareBatch? = null,
-    val transferState: TransferState = TransferState(),
-    private val precomputedFilteredItems: List<CloudItem>? = null
-) {
-    val selectedAccount: AccountEntity?
-        get() = accounts.firstOrNull { it.id == selectedAccountId } ?: accounts.firstOrNull()
-
-    val isLocalStorage: Boolean
-        get() = selectedAccount?.provider == CloudProviderType.LOCAL_STORAGE
-
-    val hasCloudAccount: Boolean
-        get() = accounts.any { it.provider.isCloud }
-
-    val isSharedWithMeScope: Boolean
-        get() = sidebarFilter == SidebarFilter.CLOUD_FILES && !isLocalStorage && browseScope == CloudBrowseScope.SHARED_WITH_ME
-
-    val isTrashScope: Boolean
-        get() = sidebarFilter == SidebarFilter.CLOUD_FILES && !isLocalStorage && browseScope == CloudBrowseScope.TRASH
-
-    val isAtSharedRoot: Boolean
-        get() = isSharedWithMeScope && breadcrumbs.size <= 1
-
-    val canWriteInCurrentFolder: Boolean
-        get() = sidebarFilter == SidebarFilter.CLOUD_FILES && selectedAccount != null && !isAtSharedRoot && !isTrashScope && !searchResults
-
-    val isSelectionMode: Boolean
-        get() = sidebarFilter == SidebarFilter.CLOUD_FILES && selectedItemIds.isNotEmpty()
-
-    val selectedItems: List<CloudItem>
-        get() = items.filter { it.id in selectedItemIds }
-
-    val currentFolderId: String?
-        get() = breadcrumbs.lastOrNull()?.id?.takeUnless { it == SHARED_ROOT_BREADCRUMB_ID || it == TRASH_ROOT_BREADCRUMB_ID }
-
-    val offlineFiles: List<TrackedFileEntity>
-        get() = trackedFiles.filter { it.isPinned }
-
-    val syncedOfflineFiles: List<TrackedFileEntity>
-        get() = offlineFiles.filter { it.syncStatus == SyncStatus.SYNCED }
-
-    val unsyncedOfflineCount: Int
-        get() = offlineFiles.size - syncedOfflineFiles.size
-
-    val syncedOfflineBytes: Long
-        get() = syncedOfflineFiles.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
-
-    val offlineTotalBytes: Long
-        get() = offlineFiles.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
-
-    val providerAccountCounts: Map<CloudProviderType, Int>
-        get() = accounts.groupingBy { it.provider }.eachCount()
-
-    val pinnedFolderIdsForAccount: Set<String>
-        get() {
-            val accountId = selectedAccount?.id ?: selectedAccountId ?: return emptySet()
-            return pinnedFolders.asSequence()
-                .filter { it.accountId == accountId }
-                .map { it.folderId }
-                .toSet()
-        }
-
-    val isCurrentFolderPinned: Boolean
-        get() {
-            val folderId = currentFolderId ?: return false
-            return folderId in pinnedFolderIdsForAccount
-        }
-
-    val filteredItems: List<CloudItem>
-        get() = precomputedFilteredItems ?: computeFilteredItems(
-            items = items,
-            typeFilter = typeFilter,
-            groupFolders = groupFolders,
-            order = order,
-            folderOrder = folderOrder,
-            pinnedIds = pinnedFolderIdsForAccount
-        )
-}
-
-internal fun computeFilteredItems(
-    items: List<CloudItem>,
-    typeFilter: FileTypeFilter,
-    groupFolders: Boolean,
-    order: FileOrder,
-    folderOrder: FileOrder,
-    pinnedIds: Set<String>
-): List<CloudItem> {
-    val filtered = items.filter { typeFilter.matches(it) }
-    val main = order.comparator()
-    if (!groupFolders) {
-        return filtered.sortedWith { a, b ->
-            val aPinned = a.isFolder && a.id in pinnedIds
-            val bPinned = b.isFolder && b.id in pinnedIds
-            if (aPinned != bPinned) if (aPinned) -1 else 1 else main.compare(a, b)
-        }
-    }
-    val folders = folderOrder.comparator()
-    return filtered.sortedWith { a, b ->
-        when {
-            a.isFolder != b.isFolder -> if (a.isFolder) -1 else 1
-            a.isFolder -> {
-                val aPinned = a.id in pinnedIds
-                val bPinned = b.id in pinnedIds
-                if (aPinned != bPinned) if (aPinned) -1 else 1 else folders.compare(a, b)
-            }
-            else -> main.compare(a, b)
-        }
-    }
-}
-
-internal fun FileOrder.comparator(): Comparator<CloudItem> {
-    val order = rules.map { it.comparator() }.reduce { first, next -> first.then(next) }
-    // Break ties by name only after all explicitly selected levels have run.
-    if (rules.any { it.field == FileSortField.NAME }) return order
-    return order.then(SortRule(FileSortField.NAME, rules.last().ascending).comparator())
-}
-
-private fun SortRule.comparator(): Comparator<CloudItem> {
-    val primary: Comparator<CloudItem> = when (field) {
-        FileSortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-        FileSortField.MODIFIED -> compareBy { it.modifiedTimeMillis }
-        FileSortField.SIZE -> compareBy { it.sizeBytes }
-        FileSortField.TYPE -> compareBy<CloudItem> { it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) {
-            resolveFileTypeLabel(it.extension, it.mimeType, it.isFolder)
-        }
-    }
-    return if (ascending) primary else primary.reversed()
-}
-
-internal fun localBreadcrumbs(root: File, folder: File, home: Breadcrumb): List<Breadcrumb> {
-    val ancestors = generateSequence(folder) { it.parentFile }.takeWhile { it != root }.toList()
-    return listOf(home) + ancestors.asReversed().map { Breadcrumb(it.absolutePath, it.name) }
-}
-
-sealed class BrowserEvent {
-    data class Toast(val message: String) : BrowserEvent()
-    data class CopyShareLink(val url: String) : BrowserEvent()
-    data class ShareLocalFile(val filePath: String, val mimeType: String) : BrowserEvent()
-    data class LaunchAuthIntent(
-        val intent: Intent,
-        val stayOnCurrentScreen: Boolean = false
-    ) : BrowserEvent()
-    data class InvalidClientId(val provider: CloudProviderType, val message: String) : BrowserEvent()
-    data class SessionExpired(
-        val accountId: String,
-        val provider: CloudProviderType,
-        val accountLabel: String,
-        val email: String
-    ) : BrowserEvent()
-    data class MissingScope(
-        val provider: CloudProviderType,
-        val message: String
-    ) : BrowserEvent()
-    data class OpenExternalUrl(val url: String) : BrowserEvent()
-}
 
 class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -362,7 +57,14 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private val _breadcrumbs = MutableStateFlow(listOf(Breadcrumb(null, "")))
     private var listing: Job? = null
     private val _items = MutableStateFlow<List<CloudItem>>(emptyList())
-    private data class SearchOrigin(val query: String, val crumbs: List<Breadcrumb>, val openedId: String)
+    private data class SearchOrigin(
+        val query: String,
+        val crumbs: List<Breadcrumb>,
+        val openedId: String,
+        val accountId: String,
+        val scope: SearchScope,
+        val browseScope: CloudBrowseScope
+    )
     private val _origin = MutableStateFlow<SearchOrigin?>(null)
     private val _resultsQuery = MutableStateFlow("")
     private data class Notice(val text: String, val retry: FileClipboard?, val account: String?, val folder: String?)
@@ -379,10 +81,14 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     private val _workingMessage = MutableStateFlow<String?>(null)
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _modalStates = MutableStateFlow(ModalStates())
-    private var propertiesJob: Job? = null
-    private var previewJob: Job? = null
-    private val _selectedItemIds = MutableStateFlow<Set<String>>(emptySet())
-    private var selectionAnchor: SelectionAnchor? = null
+    private val search = BrowserSearch(container::providerFor)
+    private val selection = BrowserSelection(
+        enabled = { _sidebarFilter.value == SidebarFilter.CLOUD_FILES },
+        visibleItems = ::currentVisibleItems
+    )
+
+    private fun currentVisibleItems(): List<CloudItem> = uiState.value.filteredItems
+
     private val _clipboard = MutableStateFlow<FileClipboard?>(null)
     private val _incomingShare = MutableStateFlow<IncomingShareBatch?>(null)
 
@@ -425,7 +131,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private val transferFlow = combine(
-        _selectedItemIds,
+        selection.selectedIds,
         _clipboard,
         _incomingShare,
         container.transferManager.state
@@ -473,9 +179,9 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             groupFolders = settings.groupFolders,
             order = settings.order,
             folderOrder = settings.folderOrder,
-            pinnedIds = pinnedIdsForAccount
+            pinnedIds = pinnedIdsForAccount + activePinnedFolders.map { "${it.accountId}|${it.folderId}" }
         )
-        val itemIdsInFolder = resolvedItems.mapTo(mutableSetOf()) { it.id }
+        val itemIdsInFolder = resolvedItems.mapTo(mutableSetOf()) { it.selectionKey }
 
         ContentSnapshot(
             baseState = BrowserUiState(
@@ -521,7 +227,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             if (rawSelectedIds.isEmpty()) emptySet()
             else rawSelectedIds.filterTo(mutableSetOf()) { it in content.itemIdsInFolder }
         } else emptySet()
-        val activeClipboard = clipboard?.takeIf { it.sourceAccountId in content.validAccountIds }
+        val activeClipboard = clipboard?.takeIf { clip -> clip.sources.all { it.id in content.validAccountIds } }
 
         content.baseState.copy(
             selectedItemIds = validSelectedIds,
@@ -593,10 +299,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 if (_sidebarFilter.value == SidebarFilter.CLOUD_FILES) {
                     refresh()
                 }
-                val message = formatTransferSummary(summary)
+                val message = container.formatTransferSummary(summary)
                 if (summary.failed > 0 && !summary.cancelled) {
                     val retry = _clipboard.value?.takeIf {
-                        summary.operation == TransferOperation.COPY && summary.succeeded == 0 && !it.sourceProvider.isCloud &&
+                        summary.operation == TransferOperation.COPY && summary.succeeded == 0 && it.sources.singleOrNull()?.provider?.isCloud == false &&
                             it.mode == ClipboardMode.COPY && it.items.singleOrNull()?.item?.isFolder == false
                     }
                     _notice.value = Notice(message, retry, summary.destAccountId, summary.destFolderId)
@@ -616,7 +322,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun selectAccount(account: AccountEntity) {
-        clearSelectionInternal()
+        clearSelection()
         _selectedAccountId.value = account.id
         _sidebarFilter.value = SidebarFilter.CLOUD_FILES
         _browseScope.value = CloudBrowseScope.MY_FILES
@@ -638,7 +344,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             }
             return
         }
-        clearSelectionInternal()
+        clearSelection()
         _selectedAccountId.value = targetAccount.id
         _sidebarFilter.value = SidebarFilter.CLOUD_FILES
         _browseScope.value = scope
@@ -654,7 +360,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun selectSidebarFilter(filter: SidebarFilter) {
-        clearSelectionInternal()
+        clearSelection()
         if (_sidebarFilter.value != filter) {
             _origin.value = null
             _resultsQuery.value = ""
@@ -697,7 +403,8 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun resetSearchScope() {
-        _searchScope.value = defaultSearchScopeForCurrentLocation()
+        _searchScope.value = if (_resultsQuery.value.isNotEmpty()) _resultsScope.value
+            else defaultSearchScopeForCurrentLocation()
     }
 
     fun advanceSearchScope() {
@@ -710,8 +417,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun resolveAccountForItem(item: CloudItem): AccountEntity? =
-        item.accountId?.let { id -> uiState.value.accounts.firstOrNull { it.id == id } }
-            ?: uiState.value.selectedAccount
+        uiState.value.ownerOf(item)
 
     fun dismissVaultBlockedPrompt() {
         _modalStates.value = _modalStates.value.copy(vaultBlockedPrompt = null)
@@ -765,95 +471,73 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     fun navigateUp() {
         val origin = _origin.value
         if (origin != null && _breadcrumbs.value.lastOrNull()?.id == origin.openedId) {
-            _breadcrumbs.value = origin.crumbs
-            _searchQuery.value = origin.query
-            submitSearch()
+            restoreSearch(origin)
         } else {
             navigateToBreadcrumb(_breadcrumbs.value.lastIndex - 1)
         }
     }
 
+    private fun restoreSearch(origin: SearchOrigin) {
+        val account = uiState.value.accounts.firstOrNull { it.id == origin.accountId }
+        if (account == null) {
+            _origin.value = null
+            navigateToBreadcrumb(0)
+            return
+        }
+        _selectedAccountId.value = account.id
+        _browseScope.value = origin.browseScope
+        _breadcrumbs.value = origin.crumbs
+        _searchQuery.value = origin.query
+        _searchScope.value = origin.scope
+        // The combined UI state can still point at the folder we just left.
+        val folder = origin.crumbs.lastOrNull()?.id?.takeUnless {
+            it == SHARED_ROOT_BREADCRUMB_ID || it == TRASH_ROOT_BREADCRUMB_ID
+        }
+        runSearch(account, folder)
+    }
+
     fun submitSearch() {
         if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
-        val account = uiState.value.selectedAccount ?: return
-        clearSelectionInternal()
+        runSearch(uiState.value.selectedAccount ?: return, uiState.value.currentFolderId)
+    }
+
+    private fun runSearch(account: AccountEntity, currentFolderId: String?) {
+        clearSelection()
         val q = _searchQuery.value.trim()
         _origin.value = null
         _resultsQuery.value = q
         if (q.isBlank()) {
             _searchScope.value = defaultSearchScopeForCurrentLocation()
-            loadFolder(account, uiState.value.currentFolderId, resetCrumbs = false)
+            loadFolder(account, currentFolderId, resetCrumbs = false)
             return
         }
         val effectiveScope = when (val scope = _searchScope.value) {
-            SearchScope.CURRENT_FOLDER -> if (uiState.value.currentFolderId != null) SearchScope.CURRENT_FOLDER else SearchScope.CURRENT_ACCOUNT
+            SearchScope.CURRENT_FOLDER -> if (currentFolderId != null) SearchScope.CURRENT_FOLDER else SearchScope.CURRENT_ACCOUNT
             SearchScope.CURRENT_ACCOUNT, SearchScope.ALL_ACCOUNTS -> scope
         }
         _resultsScope.value = effectiveScope
         val accountsSnapshot = uiState.value.accounts
-        val currentFolderId = uiState.value.currentFolderId
         loadListing(container.appString(R.string.search_error)) {
-            when (effectiveScope) {
-                SearchScope.ALL_ACCOUNTS -> coroutineScope {
-                    accountsSnapshot.map { acct ->
-                        async {
-                            runCatching { searchSingleAccount(acct, q, folderId = null) }
-                                .getOrDefault(emptyList())
-                        }
-                    }.awaitAll().flatten()
+            if (effectiveScope != SearchScope.ALL_ACCOUNTS) {
+                val folder = currentFolderId.takeIf { effectiveScope == SearchScope.CURRENT_FOLDER }
+                val result = search.searchSingleAccount(account, q, folder)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (result.truncated) _errorMessage.value = container.appString(R.string.search_folder_limit)
+                result.items
+            } else {
+                val (items, failed) = searchAcrossAccounts(accountsSnapshot) {
+                    search.searchSingleAccount(it, q, null).items
                 }
-                SearchScope.CURRENT_ACCOUNT -> searchSingleAccount(account, q, folderId = null)
-                SearchScope.CURRENT_FOLDER -> searchSingleAccount(account, q, folderId = currentFolderId)
+                if (failed.isNotEmpty()) {
+                    val labels = AccountLabels.resolveAll(accountsSnapshot)
+                    val names = failed.joinToString(", ") { labels[it.id] ?: it.provider.displayName }
+                    _errorMessage.value = container.appString(R.string.search_failed_accounts, names)
+                }
+                items
             }
         }
     }
 
-    private suspend fun searchSingleAccount(
-        account: AccountEntity,
-        query: String,
-        folderId: String?
-    ): List<CloudItem> {
-        val provider = container.providerFor(account.provider)
-        val rawResults = provider.searchFiles(account.id, query, folderId = folderId)
-            .map { it.copy(accountId = account.id) }
-        if (account.provider != CloudProviderType.GOOGLE_DRIVE) return rawResults
-        // Resolve full Drive folder paths by walking parent chains (cached & bounded for responsiveness).
-        val folderCache = mutableMapOf<String, Pair<String, String?>>()
-        suspend fun resolveDriveFolderPath(startParentId: String?): String {
-            if (startParentId.isNullOrBlank()) return ""
-            val segments = mutableListOf<String>()
-            val seen = mutableSetOf<String>()
-            var currentId: String? = startParentId
-            while (!currentId.isNullOrBlank() && seen.add(currentId) && segments.size < 12) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val cached = folderCache[currentId]
-                val info = if (cached != null) {
-                    cached
-                } else if (folderCache.size < 25) {
-                    val meta = runCatching { provider.getMetadata(account.id, currentId) }.getOrNull()
-                    if (meta == null) break
-                    val pair = meta.name to meta.parentId
-                    folderCache[currentId] = pair
-                    pair
-                } else {
-                    break
-                }
-                if (info.second == null && info.first.equals("My Drive", ignoreCase = true)) break
-                segments.add(info.first)
-                currentId = info.second
-            }
-            return segments.asReversed().joinToString("/")
-        }
-        return rawResults.map { item ->
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (item.pathDisplay.isNotBlank() || item.parentId == null) item
-            else {
-                val parentPath = resolveDriveFolderPath(item.parentId)
-                val full = if (parentPath.isNotEmpty()) "/$parentPath/${item.name}" else "/${item.name}"
-                item.copy(pathDisplay = full)
-            }
-        }
-    }
 
     private val _knownVaultIds = mutableSetOf<String>()
 
@@ -869,19 +553,23 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         val account = resolveAccountForItem(folder) ?: return
+        val previousAccount = uiState.value.selectedAccount ?: return
+        val previousScope = _browseScope.value
         val switchedAccount = account.id != _selectedAccountId.value
         if (switchedAccount) {
             _selectedAccountId.value = account.id
             _browseScope.value = CloudBrowseScope.MY_FILES
         }
-        clearSelectionInternal()
+        clearSelection()
         val query = _resultsQuery.value
         _searchQuery.value = ""
         _resultsQuery.value = ""
         _searchScope.value = SearchScope.CURRENT_FOLDER
         val prevBreadcrumbs = _breadcrumbs.value
         if (query.isNotBlank() || switchedAccount) {
-            _origin.value = if (query.isNotBlank()) SearchOrigin(query, prevBreadcrumbs, folder.id) else null
+            _origin.value = if (query.isNotBlank()) {
+                SearchOrigin(query, prevBreadcrumbs, folder.id, previousAccount.id, _resultsScope.value, previousScope)
+            } else null
             _breadcrumbs.value = searchCrumbs(account, folder)
         } else {
             _breadcrumbs.value = prevBreadcrumbs + Breadcrumb(folder.id, folder.name)
@@ -894,9 +582,14 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 if (account.provider == CloudProviderType.ONEDRIVE && isOneDriveVaultError(error, folder.name)) {
                     _knownVaultIds.add(folder.id)
                     viewModelScope.launch { container.settingsRepository.recordKnownVaultItemId(folder.id) }
-                    _breadcrumbs.value = prevBreadcrumbs
                     _modalStates.value = _modalStates.value.copy(vaultBlockedPrompt = folder.copy(isVault = true))
-                    loadFolder(account, prevBreadcrumbs.lastOrNull()?.id?.takeUnless { it == SHARED_ROOT_BREADCRUMB_ID || it == TRASH_ROOT_BREADCRUMB_ID }, resetCrumbs = false)
+                    val origin = _origin.value
+                    if (origin != null && origin.openedId == folder.id) {
+                        restoreSearch(origin)
+                    } else {
+                        _breadcrumbs.value = prevBreadcrumbs
+                        navigateToBreadcrumb(prevBreadcrumbs.lastIndex)
+                    }
                     true
                 } else false
             }
@@ -929,7 +622,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         val account = uiState.value.selectedAccount ?: return
         val current = _breadcrumbs.value
         if (index < 0 || index >= current.size) return
-        clearSelectionInternal()
+        clearSelection()
         val sliced = current.take(index + 1)
         _origin.value?.let { origin -> if (sliced.none { it.id == origin.openedId }) _origin.value = null }
         _breadcrumbs.value = sliced
@@ -1171,10 +864,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     fun removeAccount(account: AccountEntity) {
         if (!account.provider.isCloud) return
         viewModelScope.launch {
-            if (_clipboard.value?.sourceAccountId == account.id) {
+            if (_clipboard.value?.sources?.any { it.id == account.id } == true) {
                 _clipboard.value = null
             }
-            clearSelectionInternal()
+            clearSelection()
             container.oauthManager.removeAccountToken(account.id)
             container.oneDriveTrashStore.clearAccount(account.id)
             container.database.trackedFileDao().deleteByAccount(account.id)
@@ -1184,97 +877,31 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    private fun clearSelectionInternal() {
-        _selectedItemIds.value = emptySet()
-        selectionAnchor = null
-    }
+    fun setSelectionAnchor(itemId: String?) = selection.setSelectionAnchor(itemId)
+    fun toggleSelectItem(item: CloudItem) = selection.toggleSelectItem(item)
+    fun handleModifierSelect(item: CloudItem, focusedId: String?, ctrl: Boolean, shift: Boolean) =
+        selection.handleModifierSelect(item, focusedId, ctrl, shift)
 
-    fun setSelectionAnchor(itemId: String?) {
-        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
-        if (itemId == null) {
-            selectionAnchor = null
-            return
+    fun handleKeyboardRangeExtend(item: CloudItem, previousFocusId: String?) =
+        selection.handleKeyboardRangeExtend(item, previousFocusId)
+
+    fun toggleSelectAllVisible() = selection.toggleSelectAllVisible()
+    fun clearSelection() = selection.clearSelection()
+
+    private fun clipboardItems(items: List<CloudItem>, fallbackParent: String?): List<ClipboardItem>? {
+        val state = uiState.value
+        return items.map { item ->
+            val source = state.ownerOf(item) ?: return null
+            ClipboardItem(item, item.parentId ?: fallbackParent, source)
         }
-        if (_selectedItemIds.value.isNotEmpty()) return
-        selectionAnchor = BrowserSelectionReducer.focusAnchor(itemId)
-    }
-
-    fun toggleSelectItem(item: CloudItem) {
-        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
-        val result = BrowserSelectionReducer.toggleDirect(_selectedItemIds.value, item.id)
-        _selectedItemIds.value = result.selectedIds
-        selectionAnchor = result.anchor
-    }
-
-    fun handleModifierSelect(
-        item: CloudItem,
-        focusedId: String?,
-        ctrl: Boolean,
-        shift: Boolean
-    ) {
-        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
-        val orderedIds = uiState.value.filteredItems.map { it.id }
-        val result = when {
-            shift -> BrowserSelectionReducer.rangeSelect(
-                orderedIds = orderedIds,
-                currentSelected = _selectedItemIds.value,
-                currentAnchor = selectionAnchor,
-                focusedId = focusedId,
-                targetId = item.id,
-                keepExisting = ctrl
-            )
-            ctrl -> BrowserSelectionReducer.ctrlToggle(
-                orderedIds = orderedIds,
-                currentSelected = _selectedItemIds.value,
-                focusedId = focusedId,
-                itemId = item.id
-            )
-            else -> BrowserSelectionReducer.toggleDirect(_selectedItemIds.value, item.id)
-        }
-        _selectedItemIds.value = result.selectedIds
-        selectionAnchor = result.anchor
-    }
-
-    fun handleKeyboardRangeExtend(item: CloudItem, previousFocusId: String?) {
-        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
-        val orderedIds = uiState.value.filteredItems.map { it.id }
-        val result = BrowserSelectionReducer.extendKeyboardRange(
-            orderedIds = orderedIds,
-            currentSelected = _selectedItemIds.value,
-            currentAnchor = selectionAnchor,
-            previousFocusId = previousFocusId,
-            targetId = item.id
-        )
-        _selectedItemIds.value = result.selectedIds
-        selectionAnchor = result.anchor
-    }
-
-    fun toggleSelectAllVisible() {
-        if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) return
-        val visibleIds = uiState.value.filteredItems.mapTo(mutableSetOf()) { it.id }
-        if (visibleIds.isEmpty()) return
-        val current = _selectedItemIds.value
-        _selectedItemIds.value = if (visibleIds.all { it in current }) emptySet() else visibleIds
-        selectionAnchor = null
-    }
-
-    fun clearSelection() {
-        clearSelectionInternal()
     }
 
     fun stageClipboard(mode: ClipboardMode, items: List<CloudItem>) {
-        val account = uiState.value.selectedAccount ?: return
         if (items.isEmpty()) return
-        val currentFolderId = uiState.value.currentFolderId
-        val clipItems = items.map { ClipboardItem(it, if (uiState.value.searchResults) it.parentId else it.parentId ?: currentFolderId) }
-        _clipboard.value = FileClipboard(
-            mode = mode,
-            sourceAccountId = account.id,
-            sourceProvider = account.provider,
-            sourceFolderId = currentFolderId,
-            items = clipItems
-        )
-        clearSelectionInternal()
+        val state = uiState.value
+        val clipItems = clipboardItems(items, state.currentFolderId.takeUnless { state.searchResults }) ?: return
+        _clipboard.value = FileClipboard(mode, clipItems)
+        clearSelection()
         viewModelScope.launch {
             val resId = if (mode == ClipboardMode.MOVE) R.string.cut_ready else R.string.copy_ready
             _events.emit(BrowserEvent.Toast(container.appString(resId, clipItems.size)))
@@ -1301,7 +928,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         dismissTransferNotice()
         val destFolderId = state.currentFolderId
         if (clipboard.mode == ClipboardMode.MOVE &&
-            clipboard.sourceAccountId == destAccount.id &&
+            clipboard.sources.singleOrNull()?.id == destAccount.id &&
             clipboard.items.all { (it.item.parentId ?: it.sourceParentId) == destFolderId }
         ) {
             viewModelScope.launch {
@@ -1340,15 +967,13 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             }
             return
         }
-        val clipItems = payload.items.map { ClipboardItem(it, it.parentId ?: payload.sourceFolderId) }
-        val dragClipboard = FileClipboard(
-            mode = ClipboardMode.MOVE,
-            sourceAccountId = payload.sourceAccountId,
-            sourceProvider = payload.sourceProvider,
-            sourceFolderId = payload.sourceFolderId,
-            items = clipItems
-        )
-        clearSelectionInternal()
+        val clips = payload.items.map { item ->
+            val ownerId = item.accountId ?: payload.sourceAccountId
+            val source = state.accounts.firstOrNull { it.id == ownerId } ?: return
+            ClipboardItem(item, item.parentId ?: payload.sourceFolderId, source)
+        }
+        val dragClipboard = FileClipboard(ClipboardMode.MOVE, clips)
+        clearSelection()
         container.transferManager.startPaste(
             clipboard = dragClipboard,
             destAccount = destAccount,
@@ -1370,7 +995,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
                 }
                 _incomingShare.value?.sessionDir?.deleteRecursively()
                 _incomingShare.value = batch
-                clearSelectionInternal()
+                clearSelection()
                 if (_sidebarFilter.value != SidebarFilter.CLOUD_FILES) {
                     _sidebarFilter.value = SidebarFilter.CLOUD_FILES
                 }
@@ -1407,6 +1032,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         current.sessionDir.deleteRecursively()
     }
 
+    private fun sourcePathFor(item: CloudItem): String =
+        if (item.accountId != null) SourcePathFormatter.normalizeFolderPath(item.pathDisplay, item.name)
+        else currentSourcePathDisplay()
+
     private fun currentSourcePathDisplay(): String =
         SourcePathFormatter.fromBreadcrumbs(_breadcrumbs.value, SHARED_ROOT_BREADCRUMB_ID)
 
@@ -1439,10 +1068,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun moveItemsToTrash(items: List<CloudItem>) {
-        val account = uiState.value.selectedAccount ?: return
         if (items.isEmpty()) return
-        clearSelectionInternal()
-        container.transferManager.startDelete(account, items)
+        val targets = clipboardItems(items, null) ?: return
+        clearSelection()
+        container.transferManager.startDelete(targets)
     }
 
     fun resolveGoogleNativeChoice(choice: GoogleNativeCrossCloudChoice?) {
@@ -1461,71 +1090,6 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         container.transferManager.cancel()
     }
 
-    private fun formatTransferSummary(summary: TransferSummary): String {
-        if (summary.cancelled) {
-            return container.appString(R.string.transfer_done_cancelled, summary.succeeded)
-        }
-        if (summary.succeeded == 0 && summary.failed == 0 && summary.skipped > 0) {
-            return container.appString(R.string.transfer_skipped_only, summary.skipped)
-        }
-        val base = if (summary.succeeded == 0 && summary.failed > 0) {
-            container.appString(when (summary.operation) {
-                TransferOperation.COPY -> R.string.transfer_failed_copy
-                TransferOperation.MOVE -> R.string.transfer_failed_move
-                TransferOperation.DELETE -> R.string.transfer_failed_delete
-                TransferOperation.UPLOAD -> R.string.transfer_failed_upload
-            })
-        } else when (summary.operation) {
-            TransferOperation.MOVE -> container.appString(R.string.transfer_done_moved, summary.succeeded)
-            TransferOperation.COPY -> container.appString(R.string.transfer_done_copied, summary.succeeded)
-            TransferOperation.DELETE -> container.appString(
-                if (summary.isLocalAccount) R.string.transfer_done_deleted_local else R.string.transfer_done_deleted,
-                summary.succeeded
-            )
-            TransferOperation.UPLOAD -> container.appString(
-                if (summary.isLocalAccount) R.string.transfer_done_saved_local else R.string.transfer_done_uploaded,
-                summary.succeeded
-            )
-        }
-        return if (summary.skipped > 0 || summary.failed > 0) {
-            val detail = container.appString(R.string.transfer_done_with_issues, base, summary.skipped, summary.failed)
-            if (summary.failed == 0) return detail
-            val error = summary.firstError.orEmpty()
-            val errorLower = error.lowercase(java.util.Locale.ROOT)
-            val reason = when {
-                error.startsWith("File not found") || error.startsWith("Item not found") ||
-                    errorLower.contains("http 404") || errorLower.contains("itemnotfound") -> R.string.transfer_missing_file
-                errorLower.contains("http 423") || errorLower.contains("resourcelocked") ||
-                    errorLower.contains("is locked") -> R.string.transfer_locked
-                errorLower.contains("http 403") || errorLower.contains("accessdenied") -> R.string.transfer_permission_denied
-                errorLower.contains("http 409") || errorLower.contains("namealreadyexists") -> R.string.transfer_already_exists
-                error.startsWith("Folder not empty") -> R.string.transfer_remaining
-                error.startsWith("Source changed") -> R.string.transfer_changed
-                else -> R.string.transfer_other
-            }
-            val extractedDetail = if (reason == R.string.transfer_other) {
-                extractReadableTransferError(error)
-            } else null
-            val name = error.substringAfter(": ", "").takeIf {
-                reason != R.string.transfer_other && !error.contains("HTTP ") && it.isNotBlank()
-            }
-            listOfNotNull(detail, name, extractedDetail ?: container.appString(reason)).joinToString(" · ")
-        } else base
-    }
-
-    private fun extractReadableTransferError(raw: String): String? {
-        if (raw.isBlank()) return null
-        val jsonMessage = Regex("\"message\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.getOrNull(1)
-        val httpCode = Regex("HTTP\\s+(\\d{3})").find(raw)?.groupValues?.getOrNull(1)
-        return when {
-            !jsonMessage.isNullOrBlank() && !httpCode.isNullOrBlank() -> "$jsonMessage (HTTP $httpCode)"
-            !jsonMessage.isNullOrBlank() -> jsonMessage
-            !httpCode.isNullOrBlank() -> "HTTP $httpCode"
-            raw.length <= 120 -> raw
-            else -> raw.take(120) + "…"
-        }
-    }
-
     fun onItemClick(item: CloudItem) {
         if (uiState.value.isTrashScope) {
             viewModelScope.launch {
@@ -1540,7 +1104,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         if (QuickPreviewHelper.defaultOpenBehavior(item) == DefaultOpenBehavior.QUICK_PREVIEW) {
             openQuickPreview(
                 item = item,
-                tracked = uiState.value.trackedByRemoteId[item.id],
+                tracked = null,
                 isShortcut = false
             )
             return
@@ -1550,7 +1114,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun openItemDirectly(item: CloudItem, target: SyncCoordinator.OpenTarget) {
         val account = resolveAccountForItem(item) ?: return
-        val sourcePath = currentSourcePathDisplay()
+        val sourcePath = sourcePathFor(item)
         val openInWps = target == SyncCoordinator.OpenTarget.DEFAULT && item.isSupportedOfficeOrPdf
         viewModelScope.launch {
             _isWorking.value = true
@@ -1624,8 +1188,8 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun exportGoogleDocToWps(item: CloudItem) {
-        val account = uiState.value.selectedAccount ?: return
-        val sourcePath = currentSourcePathDisplay()
+        val account = resolveAccountForItem(item) ?: return
+        val sourcePath = sourcePathFor(item)
         viewModelScope.launch {
             _isWorking.value = true
             _workingMessage.value = container.appString(R.string.exporting)
@@ -1692,7 +1256,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun renameItem(item: CloudItem, newName: String) {
-        val account = uiState.value.selectedAccount ?: return
+        val account = resolveAccountForItem(item) ?: return
         if (newName.isBlank()) return
         viewModelScope.launch {
             _isWorking.value = true
@@ -1715,7 +1279,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun moveToTrash(item: CloudItem) {
-        val account = uiState.value.selectedAccount ?: return
+        val account = resolveAccountForItem(item) ?: return
         val isLocal = !account.provider.isCloud
         viewModelScope.launch {
             _isWorking.value = true
@@ -1744,7 +1308,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun shareItemLink(item: CloudItem) {
-        val account = uiState.value.selectedAccount ?: return
+        val account = resolveAccountForItem(item) ?: return
         if (!account.provider.isCloud) {
             if (!item.isFolder) {
                 viewModelScope.launch {
@@ -1770,7 +1334,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     fun togglePinFolder(folder: CloudItem) {
         if (!folder.isFolder) return
-        val account = uiState.value.selectedAccount ?: return
+        val account = resolveAccountForItem(folder) ?: return
         val currentCrumbs = _breadcrumbs.value
         val baseCrumbs = if (currentCrumbs.isEmpty()) {
             listOf(Breadcrumb(null, providerLabel(account.provider)))
@@ -1832,7 +1396,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             }
             return
         }
-        _selectedItemIds.value = emptySet()
+        selection.clearIdsKeepingAnchor()
         _selectedAccountId.value = account.id
         _sidebarFilter.value = SidebarFilter.CLOUD_FILES
         _searchQuery.value = ""
@@ -1867,10 +1431,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     fun togglePin(item: CloudItem) {
         if (item.isFolder || item.isGoogleNativeDoc) return
-        val account = uiState.value.selectedAccount ?: return
+        val account = resolveAccountForItem(item) ?: return
         if (!account.provider.isCloud) return
         val localKey = TrackedFileEntity.keyOf(account.id, item.id)
-        val sourcePath = currentSourcePathDisplay()
+        val sourcePath = sourcePathFor(item)
         viewModelScope.launch {
             val existing = container.database.trackedFileDao().getByKey(localKey)
             if (existing?.isPinned == true) {
@@ -1897,12 +1461,10 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun makeItemsAvailableOffline(items: List<CloudItem>) {
-        val account = uiState.value.selectedAccount ?: return
-        if (!account.provider.isCloud) return
-        val files = items.filter { !it.isFolder && !it.isGoogleNativeDoc }
+        val state = uiState.value
+        val files = items.filter { !it.isFolder && !it.isGoogleNativeDoc && state.ownerOf(it)?.provider?.isCloud == true }
         if (files.isEmpty()) return
-        val sourcePath = currentSourcePathDisplay()
-        _selectedItemIds.value = emptySet()
+        selection.clearIdsKeepingAnchor()
         viewModelScope.launch {
             _isWorking.value = true
             var saved = 0
@@ -1910,13 +1472,14 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             var firstError: String? = null
             try {
                 files.forEachIndexed { idx, file ->
+                    val account = state.ownerOf(file) ?: return@forEachIndexed
                     _workingMessage.value = container.appString(
                         R.string.saving_offline_progress,
                         idx + 1,
                         files.size,
                         file.name
                     )
-                    when (val result = container.syncCoordinator.makeAvailableOffline(account.id, file, sourcePath)) {
+                    when (val result = container.syncCoordinator.makeAvailableOffline(account.id, file, sourcePathFor(file))) {
                         is SyncCoordinator.OfflineResult.Saved -> saved++
                         is SyncCoordinator.OfflineResult.Error -> {
                             failed++
@@ -2053,7 +1616,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
             }
             return
         }
-        _selectedItemIds.value = emptySet()
+        selection.clearIdsKeepingAnchor()
         _selectedAccountId.value = account.id
         _sidebarFilter.value = SidebarFilter.CLOUD_FILES
         _searchQuery.value = ""
@@ -2115,7 +1678,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     fun restoreFromTrash(items: List<CloudItem>) {
         val account = uiState.value.selectedAccount ?: return
         if (!account.provider.isCloud || items.isEmpty()) return
-        _selectedItemIds.value = emptySet()
+        selection.clearIdsKeepingAnchor()
         viewModelScope.launch {
             _isWorking.value = true
             var restored = 0
@@ -2150,7 +1713,7 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
     fun deletePermanentlyFromTrash(items: List<CloudItem>) {
         val account = uiState.value.selectedAccount ?: return
         if (!account.provider.isCloud || items.isEmpty()) return
-        _selectedItemIds.value = emptySet()
+        selection.clearIdsKeepingAnchor()
         viewModelScope.launch {
             _isWorking.value = true
             var deleted = 0
@@ -2199,127 +1762,18 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         _modalStates.value = _modalStates.value.copy(conflictPrompt = null)
     }
 
+    private val details = BrowserFileDetails(
+        container, viewModelScope, { uiState.value }, ::sourcePathFor, _modalStates
+    )
+
     fun openQuickPreview(
         item: CloudItem,
         tracked: TrackedFileEntity? = null,
         isShortcut: Boolean = false
-    ) {
-        val kind = QuickPreviewHelper.detectKind(item)
-        previewJob?.cancel()
-        val state = uiState.value
-        val account = if (isShortcut && tracked != null) {
-            state.accounts.firstOrNull { it.id == tracked.accountId }
-        } else {
-            resolveAccountForItem(item)
-        }
-        val provider = account?.provider ?: tracked?.provider ?: return
-        val accountId = account?.id ?: tracked?.accountId ?: return
-        val effectiveTracked = tracked ?: if (!item.isFolder && provider.isCloud) {
-            state.trackedFiles.firstOrNull { it.accountId == accountId && it.remoteFileId == item.id }
-        } else null
-        val canOpenInWps = !item.isFolder && item.isSupportedOfficeOrPdf
+    ) = details.openQuickPreview(item, tracked, isShortcut)
 
-        if (kind == PreviewKind.INFO_CARD || item.isFolder) {
-            _modalStates.value = _modalStates.value.copy(
-                quickPreviewState = QuickPreviewState(
-                    item = item,
-                    tracked = effectiveTracked,
-                    isShortcut = isShortcut,
-                    kind = PreviewKind.INFO_CARD,
-                    isLoading = false,
-                    canOpenInWps = canOpenInWps
-                )
-            )
-            return
-        }
-
-        _modalStates.value = _modalStates.value.copy(
-            quickPreviewState = QuickPreviewState(
-                item = item,
-                tracked = effectiveTracked,
-                isShortcut = isShortcut,
-                kind = kind,
-                isLoading = true,
-                canOpenInWps = canOpenInWps
-            )
-        )
-
-        val sourcePath = if (isShortcut) effectiveTracked?.remotePathDisplay.orEmpty() else currentSourcePathDisplay()
-        previewJob = viewModelScope.launch {
-            try {
-                val prepared = container.syncCoordinator.prepareQuickPreview(
-                    accountId = accountId,
-                    provider = provider,
-                    item = item,
-                    tracked = effectiveTracked,
-                    requestedKind = kind,
-                    sourcePathDisplay = sourcePath,
-                    onProgress = { read, total ->
-                        val frac = if (total > 0L) (read.toFloat() / total).coerceIn(0f, 1f) else null
-                        _modalStates.value = _modalStates.value.let { m ->
-                            m.copy(quickPreviewState = m.quickPreviewState?.copy(downloadProgress = frac))
-                        }
-                    }
-                )
-                ensureActive()
-                _modalStates.value = _modalStates.value.let { m ->
-                    val updated = when (prepared) {
-                        is SyncCoordinator.PreparedPreview.LocalFile -> m.quickPreviewState?.copy(
-                            isLoading = false,
-                            kind = prepared.resolvedKind,
-                            localFile = prepared.file,
-                            streamUrl = null,
-                            streamHeaders = emptyMap(),
-                            isCloudConvertedPdf = prepared.isCloudConvertedPdf,
-                            errorMessage = null
-                        )
-                        is SyncCoordinator.PreparedPreview.MediaStream -> m.quickPreviewState?.copy(
-                            isLoading = false,
-                            kind = prepared.resolvedKind,
-                            localFile = null,
-                            streamUrl = prepared.url,
-                            streamHeaders = prepared.headers,
-                            isCloudConvertedPdf = false,
-                            errorMessage = null
-                        )
-                        SyncCoordinator.PreparedPreview.InfoOnly -> m.quickPreviewState?.copy(
-                            isLoading = false,
-                            kind = PreviewKind.INFO_CARD,
-                            localFile = null,
-                            streamUrl = null,
-                            streamHeaders = emptyMap(),
-                            isCloudConvertedPdf = false,
-                            errorMessage = null
-                        )
-                    }
-                    m.copy(quickPreviewState = updated)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                ensureActive()
-                _modalStates.value = _modalStates.value.let { m ->
-                    m.copy(
-                        quickPreviewState = m.quickPreviewState?.copy(
-                            isLoading = false,
-                            errorMessage = e.message ?: container.appString(R.string.preview_failed)
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    fun retryQuickPreview() {
-        val current = _modalStates.value.quickPreviewState ?: return
-        openQuickPreview(current.item, current.tracked, current.isShortcut)
-    }
-
-    fun dismissQuickPreview() {
-        previewJob?.cancel()
-        previewJob = null
-        _modalStates.value = _modalStates.value.copy(quickPreviewState = null)
-    }
+    fun retryQuickPreview() = details.retryQuickPreview()
+    fun dismissQuickPreview() = details.dismissQuickPreview()
 
     fun openFromQuickPreview() {
         val current = _modalStates.value.quickPreviewState ?: return
@@ -2397,124 +1851,9 @@ class CloudBrowserViewModel(private val container: AppContainer) : ViewModel() {
         item: CloudItem,
         tracked: TrackedFileEntity? = null,
         isShortcut: Boolean = false
-    ) {
-        propertiesJob?.cancel()
-        val state = uiState.value
-        val account = if (isShortcut && tracked != null) {
-            state.accounts.firstOrNull { it.id == tracked.accountId }
-        } else {
-            resolveAccountForItem(item)
-        }
-        val provider = account?.provider ?: tracked?.provider ?: return
-        val accountId = account?.id ?: tracked?.accountId
-        val accountEmail = when {
-            provider == CloudProviderType.LOCAL_STORAGE -> container.appString(R.string.internal_storage)
-            !account?.email.isNullOrBlank() -> account!!.email
-            else -> ""
-        }
-        val effectiveTracked = tracked ?: if (!item.isFolder && accountId != null && provider.isCloud) {
-            state.trackedFiles.firstOrNull { it.accountId == accountId && it.remoteFileId == item.id }
-        } else null
+    ) = details.openProperties(item, tracked, isShortcut)
 
-        val isLocal = provider == CloudProviderType.LOCAL_STORAGE
-        val localAbsolutePath = if (isLocal) item.id else null
-        val localPermissions = if (isLocal) container.localStorageProvider.queryLocalPermissions(item.id) else null
-        val locationDisplay = when {
-            isLocal -> {
-                val relParent = item.pathDisplay.substringBeforeLast('/', "")
-                relParent.ifEmpty { "/" }
-            }
-            isShortcut && effectiveTracked != null -> {
-                SourcePathFormatter.normalizeFolderPath(effectiveTracked.remotePathDisplay, effectiveTracked.fileName)
-                    .ifEmpty { container.appString(R.string.my_files) }
-            }
-            else -> {
-                currentSourcePathDisplay()
-                    .ifBlank { SourcePathFormatter.normalizeFolderPath(item.pathDisplay, item.name) }
-                    .ifEmpty { container.appString(R.string.my_files) }
-            }
-        }
-        val fullPathToCopy = when {
-            isLocal -> item.id
-            locationDisplay == container.appString(R.string.my_files) -> item.name
-            else -> "$locationDisplay / ${item.name}"
-        }
-        val cacheFile = effectiveTracked?.localPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
-        val cacheExists = cacheFile?.exists() == true
-        val cacheSize = if (cacheExists) cacheFile!!.length() else 0L
-        val isPinnedFolder = item.isFolder && accountId != null &&
-            state.pinnedFolders.any { it.accountId == accountId && it.folderId == item.id }
-
-        val needsMetadataFetch = account != null && !state.isTrashScope
-        val needsFolderStats = item.isFolder && account != null && !state.isTrashScope &&
-            (provider == CloudProviderType.LOCAL_STORAGE || provider == CloudProviderType.GOOGLE_DRIVE)
-
-
-        _modalStates.value = _modalStates.value.copy(
-            propertiesState = ItemPropertiesState(
-                item = item,
-                provider = provider,
-                accountEmail = accountEmail,
-                locationDisplay = locationDisplay,
-                fullPathToCopy = fullPathToCopy,
-                tracked = effectiveTracked,
-                isPinnedFolder = isPinnedFolder,
-                isLoadingMetadata = needsMetadataFetch,
-                isLoadingFolderStats = needsFolderStats,
-                localPermissions = localPermissions,
-                localAbsolutePath = localAbsolutePath,
-                localCacheExists = cacheExists,
-                localCacheSizeBytes = cacheSize,
-                snapshotCount = 0
-            )
-        )
-
-        propertiesJob = viewModelScope.launch {
-            if (effectiveTracked != null) {
-                val count = withContext(Dispatchers.IO) { container.syncCoordinator.listSnapshots(effectiveTracked.localKey).size }
-                val modals = _modalStates.value
-                _modalStates.value = modals.copy(propertiesState = modals.propertiesState?.copy(snapshotCount = count))
-            }
-            if (account == null || (!needsMetadataFetch && !needsFolderStats)) return@launch
-            val cloudProvider = container.providerFor(provider)
-            if (needsMetadataFetch) {
-                val fresh = runCatching { cloudProvider.getMetadata(account.id, item.id) }.getOrNull()
-                ensureActive()
-                _modalStates.value = _modalStates.value.let { m ->
-                    m.copy(
-                        propertiesState = m.propertiesState?.let { current ->
-                            val merged = if (fresh != null) {
-                                fresh.copy(
-                                    pathDisplay = fresh.pathDisplay.ifBlank { current.item.pathDisplay },
-                                    sharedBy = fresh.sharedBy ?: current.item.sharedBy,
-                                    isSharedWithMe = fresh.isSharedWithMe || current.item.isSharedWithMe
-                                )
-                            } else current.item
-                            current.copy(item = merged, isLoadingMetadata = false)
-                        }
-                    )
-                }
-            }
-            if (needsFolderStats) {
-                val stats = runCatching { cloudProvider.computeFolderStats(account.id, item.id) }.getOrNull()
-                ensureActive()
-                _modalStates.value = _modalStates.value.let { m ->
-                    m.copy(
-                        propertiesState = m.propertiesState?.copy(
-                            folderStats = stats,
-                            isLoadingFolderStats = false
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    fun dismissProperties() {
-        propertiesJob?.cancel()
-        propertiesJob = null
-        _modalStates.value = _modalStates.value.copy(propertiesState = null)
-    }
+    fun dismissProperties() = details.dismissProperties()
 
     fun resolveConflict(choice: ConflictResolutionChoice) {
         val prompt = _modalStates.value.conflictPrompt ?: return
