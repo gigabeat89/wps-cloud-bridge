@@ -200,7 +200,7 @@ internal fun QuickPreviewDialog(
                         Row(verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (state.item.isFolder) {
-                                FolderArt(state.item.name, 36.dp)
+                                FolderArt(state.item.name, 36.dp, isVault = state.item.isVault)
                             } else {
                                 Paper(state.item.extension, state.item.mimeType)
                             }

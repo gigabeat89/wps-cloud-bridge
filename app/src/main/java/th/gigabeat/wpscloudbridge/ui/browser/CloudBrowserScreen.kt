@@ -14,6 +14,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -47,6 +53,8 @@ fun CloudBrowserScreen(
     onNavigateUp: () -> Unit,
     onDismissTransferNotice: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onAdvanceSearchScope: () -> Unit = {},
+    onResetSearchScope: () -> Unit = {},
     onSubmitSearch: () -> Unit,
     onSelectTypeFilter: (FileTypeFilter) -> Unit,
     onSelectViewMode: (FileViewMode) -> Unit,
@@ -84,6 +92,8 @@ fun CloudBrowserScreen(
     onSetTransferMinimized: (Boolean) -> Unit,
     onCancelTransfer: () -> Unit,
     onShareLink: (CloudItem) -> Unit,
+    onCopyPath: (CloudItem, TrackedFileEntity?, Boolean) -> Unit = { _, _, _ -> },
+    onDismissVaultBlockedPrompt: () -> Unit = {},
     onTogglePinItem: (CloudItem) -> Unit,
     onMakeItemsOffline: (List<CloudItem>) -> Unit = {},
     onTogglePinFolder: (CloudItem) -> Unit,
@@ -114,7 +124,6 @@ fun CloudBrowserScreen(
     onCopyText: (String, String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit
 ) {
-    var showAddAccountDialog by rememberSaveable { mutableStateOf(false) }
     var showShortcutsDialog by rememberSaveable { mutableStateOf(false) }
     var newType by rememberSaveable { mutableStateOf<NewDocumentType?>(null) }
     var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
@@ -142,6 +151,8 @@ fun CloudBrowserScreen(
     }
     var keyboardFocusToken by remember { mutableIntStateOf(0) }
     var isSearchFocused by remember { mutableStateOf(false) }
+    var searchBoxBounds by remember { mutableStateOf(Rect.Zero) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
     val searchFocusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
@@ -151,8 +162,7 @@ fun CloudBrowserScreen(
     val dragController = remember { FileDragDropController() }
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES
     val close = { if (drawer.isOpen) scope.launch { drawer.close() }; Unit }
-    val anyDialogOpen = showAddAccountDialog ||
-        showShortcutsDialog ||
+    val anyDialogOpen = showShortcutsDialog ||
         newType != null ||
         showCreateFolderDialog ||
         renameTarget != null ||
@@ -165,6 +175,7 @@ fun CloudBrowserScreen(
         state.quickPreviewState != null ||
         state.versionHistoryState != null ||
         state.clearFileCachePrompt != null ||
+        state.vaultBlockedPrompt != null ||
         state.transferState.googleNativePrompt != null ||
         state.transferState.duplicatePrompt != null ||
         (state.transferState.isRunning && !state.transferState.isMinimized)
@@ -470,6 +481,7 @@ fun CloudBrowserScreen(
     val latestOnOpenConflict by rememberUpdatedState(onOpenConflict)
     val latestOnClearFileCache by rememberUpdatedState(onClearFileCache)
     val latestOnShareLink by rememberUpdatedState(onShareLink)
+    val latestOnCopyPath by rememberUpdatedState(onCopyPath)
     val latestOnCutItems by rememberUpdatedState(onCutItems)
     val latestOnCopyItems by rememberUpdatedState(onCopyItems)
     val latestOnRestoreTrashItems by rememberUpdatedState(onRestoreTrashItems)
@@ -506,6 +518,7 @@ fun CloudBrowserScreen(
             conflict = { latestOnOpenConflict(it) },
             clearCache = { latestOnClearFileCache(it) },
             share = { latestOnShareLink(it) },
+            copyPath = { entry -> latestOnCopyPath(entry.item, entry.tracked, entry.shortcut) },
             rename = { renameTarget = it },
             cut = { latestOnCutItems(listOf(it)) },
             copy = { latestOnCopyItems(listOf(it)) },
@@ -546,7 +559,6 @@ fun CloudBrowserScreen(
             dropEnabled = dropEnabled,
             hasAllFilesAccess = hasAllFilesAccess,
             select = { close(); onSelectAccount(it) },
-            add = { close(); showAddAccountDialog = true },
             reauthenticate = { close(); onReauthenticateAccount(it) },
             rename = { renameAccountTarget = it },
             remove = { removeAccountTarget = it },
@@ -576,6 +588,22 @@ fun CloudBrowserScreen(
             Modifier
                 .fillMaxSize()
                 .imePadding()
+                .onGloballyPositioned { rootOrigin = it.positionInRoot() }
+                .pointerInput(isSearchFocused) {
+                    if (!isSearchFocused) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val down = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                            if (down != null) {
+                                val rootPos = rootOrigin + down.position
+                                if (!searchBoxBounds.contains(rootPos)) {
+                                    focusManager.clearFocus()
+                                }
+                            }
+                        }
+                    }
+                }
                 .fileDragRootHost(dragController, onDropItemsToDestination)
         ) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -622,7 +650,6 @@ fun CloudBrowserScreen(
                                     hasAllFilesAccess = hasAllFilesAccess,
                                     toggleSidebar = { pinned = true },
                                     select = { onSelectAccount(it) },
-                                    add = { showAddAccountDialog = true },
                                     navigate = { onSelectSidebarFilter(it) },
                                     openPinned = { onOpenPinnedFolder(it) },
                                     showKeyboardShortcuts = { showShortcutsDialog = true },
@@ -667,6 +694,7 @@ fun CloudBrowserScreen(
                                 allFiles = { onSelectSidebarFilter(SidebarFilter.CLOUD_FILES) },
                                 navigate = onNavigateBreadcrumb,
                                 up = onNavigateUp,
+                                exitSearch = { onSearchQueryChange(""); onSubmitSearch() },
                                 selectScope = onSelectBrowseScope,
                                 change = onSearchQueryChange,
                                 submit = onSubmitSearch,
@@ -676,7 +704,16 @@ fun CloudBrowserScreen(
                                 create = { newType = it },
                                 togglePinCurrent = onTogglePinCurrentFolder,
                                 searchFocusRequester = searchFocusRequester,
-                                onSearchFocusChanged = { isSearchFocused = it }
+                                isSearchFocused = isSearchFocused,
+                                onSearchFocusChanged = { focused ->
+                                    val wasFocused = isSearchFocused
+                                    isSearchFocused = focused
+                                    if (wasFocused && !focused) {
+                                        onResetSearchScope()
+                                    }
+                                },
+                                onAdvanceSearchScope = onAdvanceSearchScope,
+                                onSearchBoxBoundsChanged = { searchBoxBounds = it }
                             )
                         }
                         if (state.transferState.isRunning && state.transferState.isMinimized) {
@@ -832,16 +869,6 @@ fun CloudBrowserScreen(
     }
 
     // --- Dialogs ---
-
-    if (showAddAccountDialog) {
-        AddAccountProviderDialog(
-            onDismiss = { showAddAccountDialog = false },
-            onSelectProvider = { provider ->
-                showAddAccountDialog = false
-                onAddAccount(provider)
-            }
-        )
-    }
 
     newType?.let { type ->
         CreateNewFileDialog(
@@ -1167,6 +1194,26 @@ fun CloudBrowserScreen(
             dismissButton = {
                 TextButton(onClick = onDismissClearFileCachePrompt) {
                     Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    state.vaultBlockedPrompt?.let { vault ->
+        AlertDialog(
+            onDismissRequest = onDismissVaultBlockedPrompt,
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text(stringResource(R.string.vault_blocked_title)) },
+            text = { Text(stringResource(R.string.vault_blocked_message, vault.name)) },
+            confirmButton = {
+                Button(onClick = onDismissVaultBlockedPrompt) {
+                    Text(stringResource(R.string.close))
                 }
             }
         )

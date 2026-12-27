@@ -85,7 +85,7 @@ class SlideOverDrawerView(
     private val panel: LinearLayout
     private val contentContainer: LinearLayout
     private var conflictExpanded = drawerPrefs.getBoolean(PREF_CONFLICT_EXPANDED, true)
-    private var linkLocalExpanded = drawerPrefs.getBoolean(PREF_LINK_LOCAL_EXPANDED, true)
+    private var linkLocalExpanded = drawerPrefs.getBoolean(PREF_LINK_LOCAL_EXPANDED, false)
     private var recentExpanded = drawerPrefs.getBoolean(PREF_RECENT_EXPANDED, true)
     private var localVisibleLimit = PAGE_SIZE
     private var localScrollY = 0
@@ -93,7 +93,7 @@ class SlideOverDrawerView(
     private var recentVisibleLimit = PAGE_SIZE
     private var recentScrollY = 0
     private var pendingScrollMoreRecent = false
-    private var syncHistoryExpanded = drawerPrefs.getBoolean(PREF_SYNC_HISTORY_EXPANDED, true)
+    private var syncHistoryExpanded = drawerPrefs.getBoolean(PREF_SYNC_HISTORY_EXPANDED, false)
     private var latestLocalUnlinkedFiles: List<File> = emptyList()
     private var latestLocalHasMore: Boolean = false
     private var latestScanPathDisplay: String = "PCEngine/Documents/"
@@ -443,6 +443,117 @@ class SlideOverDrawerView(
             }
         }
 
+        // Quick switch recent files (starts at 5, expandable by +5 with More)
+        collapsibleSectionHeader(
+            text = context.getString(R.string.recent),
+            expanded = recentExpanded
+        ) {
+            toggleSection {
+                recentExpanded = !recentExpanded
+                drawerPrefs.edit().putBoolean(PREF_RECENT_EXPANDED, recentExpanded).apply()
+            }
+        }
+        if (recentExpanded) {
+            val recentCard = cardLayout()
+            if (sortedRecentFiles.isEmpty()) {
+                recentCard.addView(textLine(context.getString(R.string.no_recent), 12f, false, palette.secondary))
+            } else {
+                val visibleRecentFiles = sortedRecentFiles.take(recentVisibleLimit)
+                val hasMoreRecent = sortedRecentFiles.size > visibleRecentFiles.size
+                val isScrollableRecent = visibleRecentFiles.size > PAGE_SIZE
+                val recentList = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                }
+
+                visibleRecentFiles.forEachIndexed { index, item ->
+                    val isLastItem = index == visibleRecentFiles.lastIndex && !hasMoreRecent
+                    val row = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(8), dp(8), dp(8), dp(8))
+                        background = rippleRounded(
+                            if (item.syncStatus == SyncStatus.CONFLICT) palette.warningTint else palette.surface,
+                            dp(13).toFloat()
+                        )
+                        makeInteractive(this)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = if (isLastItem) 0 else dp(6) }
+                        setOnClickListener {
+                            onClose()
+                            onOpenTrackedFile(item)
+                        }
+                    }
+                    row.addView(textLine(item.fileName, 13f, true, palette.text))
+                    val fullPath = formatRecentCloudPath(item)
+                    val pathView = textLine(fullPath, 10.5f, false, palette.secondary).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(2), 0, dp(2))
+                    }
+                    row.addView(pathView)
+                    row.setOnHoverListener { anchor, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_HOVER_ENTER -> {
+                                if (isEllipsized(pathView)) {
+                                    showPathTooltip(anchor, fullPath)
+                                }
+                            }
+                            MotionEvent.ACTION_HOVER_EXIT -> hidePathTooltip()
+                        }
+                        false
+                    }
+                    row.setOnLongClickListener { anchor ->
+                        if (isEllipsized(pathView)) {
+                            showPathTooltip(anchor, fullPath, autoHideMs = 3500L)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    row.addView(
+                        textLine(
+                            "${item.provider.displayName} • ${context.getString(item.syncStatus.labelRes)}${if (item.isPinned) " • ${context.getString(R.string.pinned)}" else ""}",
+                            11f,
+                            false,
+                            palette.color(item.syncStatus)
+                        )
+                    )
+                    recentList.addView(row)
+                }
+
+                if (hasMoreRecent) {
+                    recentList.addView(
+                        buildLoadMoreButton(context.getString(R.string.show_more)) {
+                            hidePathTooltip(immediate = true)
+                            recentVisibleLimit += PAGE_SIZE
+                            pendingScrollMoreRecent = true
+                            render(activeFile, recentFiles, recentLogs, accounts, latestLocalUnlinkedFiles, latestLocalHasMore, latestScanPathDisplay)
+                        }
+                    )
+                }
+
+                if (isScrollableRecent) {
+                    val savedScrollY = recentScrollY
+                    val shouldNudge = pendingScrollMoreRecent
+                    pendingScrollMoreRecent = false
+                    val recentScroll = buildNestedScrollBox(
+                        savedScrollY = savedScrollY,
+                        shouldNudge = shouldNudge,
+                        onScrollYChanged = { recentScrollY = it },
+                        content = recentList
+                    )
+                    recentCard.addView(recentScroll)
+                } else {
+                    recentScrollY = 0
+                    pendingScrollMoreRecent = false
+                    recentCard.addView(recentList)
+                }
+            }
+            contentContainer.addView(recentCard)
+        }
+
         // Link local file section
         val localBadge = if (!linkLocalExpanded && latestLocalUnlinkedFiles.isNotEmpty()) {
             if (localHasMore) "${latestLocalUnlinkedFiles.size}+" else latestLocalUnlinkedFiles.size.toString()
@@ -629,117 +740,6 @@ class SlideOverDrawerView(
                 }
             }
             contentContainer.addView(linkCard)
-        }
-
-        // Quick switch recent files (starts at 5, expandable by +5 with More)
-        collapsibleSectionHeader(
-            text = context.getString(R.string.recent),
-            expanded = recentExpanded
-        ) {
-            toggleSection {
-                recentExpanded = !recentExpanded
-                drawerPrefs.edit().putBoolean(PREF_RECENT_EXPANDED, recentExpanded).apply()
-            }
-        }
-        if (recentExpanded) {
-            val recentCard = cardLayout()
-            if (sortedRecentFiles.isEmpty()) {
-                recentCard.addView(textLine(context.getString(R.string.no_recent), 12f, false, palette.secondary))
-            } else {
-                val visibleRecentFiles = sortedRecentFiles.take(recentVisibleLimit)
-                val hasMoreRecent = sortedRecentFiles.size > visibleRecentFiles.size
-                val isScrollableRecent = visibleRecentFiles.size > PAGE_SIZE
-                val recentList = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-                }
-
-                visibleRecentFiles.forEachIndexed { index, item ->
-                    val isLastItem = index == visibleRecentFiles.lastIndex && !hasMoreRecent
-                    val row = LinearLayout(context).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(8), dp(8), dp(8), dp(8))
-                        background = rippleRounded(
-                            if (item.syncStatus == SyncStatus.CONFLICT) palette.warningTint else palette.surface,
-                            dp(13).toFloat()
-                        )
-                        makeInteractive(this)
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = if (isLastItem) 0 else dp(6) }
-                        setOnClickListener {
-                            onClose()
-                            onOpenTrackedFile(item)
-                        }
-                    }
-                    row.addView(textLine(item.fileName, 13f, true, palette.text))
-                    val fullPath = formatRecentCloudPath(item)
-                    val pathView = textLine(fullPath, 10.5f, false, palette.secondary).apply {
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setPadding(0, dp(2), 0, dp(2))
-                    }
-                    row.addView(pathView)
-                    row.setOnHoverListener { anchor, event ->
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_HOVER_ENTER -> {
-                                if (isEllipsized(pathView)) {
-                                    showPathTooltip(anchor, fullPath)
-                                }
-                            }
-                            MotionEvent.ACTION_HOVER_EXIT -> hidePathTooltip()
-                        }
-                        false
-                    }
-                    row.setOnLongClickListener { anchor ->
-                        if (isEllipsized(pathView)) {
-                            showPathTooltip(anchor, fullPath, autoHideMs = 3500L)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    row.addView(
-                        textLine(
-                            "${item.provider.displayName} • ${context.getString(item.syncStatus.labelRes)}${if (item.isPinned) " • ${context.getString(R.string.pinned)}" else ""}",
-                            11f,
-                            false,
-                            palette.color(item.syncStatus)
-                        )
-                    )
-                    recentList.addView(row)
-                }
-
-                if (hasMoreRecent) {
-                    recentList.addView(
-                        buildLoadMoreButton(context.getString(R.string.show_more)) {
-                            hidePathTooltip(immediate = true)
-                            recentVisibleLimit += PAGE_SIZE
-                            pendingScrollMoreRecent = true
-                            render(activeFile, recentFiles, recentLogs, accounts, latestLocalUnlinkedFiles, latestLocalHasMore, latestScanPathDisplay)
-                        }
-                    )
-                }
-
-                if (isScrollableRecent) {
-                    val savedScrollY = recentScrollY
-                    val shouldNudge = pendingScrollMoreRecent
-                    pendingScrollMoreRecent = false
-                    val recentScroll = buildNestedScrollBox(
-                        savedScrollY = savedScrollY,
-                        shouldNudge = shouldNudge,
-                        onScrollYChanged = { recentScrollY = it },
-                        content = recentList
-                    )
-                    recentCard.addView(recentScroll)
-                } else {
-                    recentScrollY = 0
-                    pendingScrollMoreRecent = false
-                    recentCard.addView(recentList)
-                }
-            }
-            contentContainer.addView(recentCard)
         }
 
         // Sync history (box height matches Recently opened at max 5 files)
@@ -1853,8 +1853,8 @@ class SlideOverDrawerView(
         private const val PAGE_SIZE = 5
         private const val MAX_LOCAL_VISIBLE = 50
         private const val PREF_CONFLICT_EXPANDED = "conflict_expanded"
-        private const val PREF_LINK_LOCAL_EXPANDED = "link_local_expanded"
+        private const val PREF_LINK_LOCAL_EXPANDED = "link_local_expanded_v2"
         private const val PREF_RECENT_EXPANDED = "recent_expanded"
-        private const val PREF_SYNC_HISTORY_EXPANDED = "sync_history_expanded"
+        private const val PREF_SYNC_HISTORY_EXPANDED = "sync_history_expanded_v2"
     }
 }

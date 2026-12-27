@@ -213,13 +213,6 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun setDebounceSeconds(seconds: Float) {
-        viewModelScope.launch {
-            val ms = (seconds * 1000f).toLong().coerceIn(1000L, 5000L)
-            container.settingsRepository.setDebounceMillis(ms)
-        }
-    }
-
     fun setCacheMaxAgeDays(days: Int) {
         viewModelScope.launch {
             container.settingsRepository.setCacheMaxAgeDays(days)

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -25,7 +26,7 @@ object SettingsDataStore {
 }
 
 data class AppSettings(
-    val debounceMillis: Long = 2500L,
+    val debounceMillis: Long = 2000L,
     val cacheMaxAgeDays: Int = 7,
     val cacheMaxSizeMb: Int = 500,
     val pillYFraction: Int = 45, // 0..100 of screen height
@@ -41,7 +42,8 @@ data class AppSettings(
     val shortcutsExpanded: Boolean = true,
     val pinnedFoldersExpanded: Boolean = true,
     val localScanPath: String = "",
-    val localScanIncludeSubfolders: Boolean = false
+    val localScanIncludeSubfolders: Boolean = false,
+    val knownVaultItemIds: Set<String> = emptySet()
 )
 
 class SettingsRepository(private val context: Context) {
@@ -59,6 +61,7 @@ class SettingsRepository(private val context: Context) {
     private val pinnedFoldersExpandedKey = booleanPreferencesKey("sidebar_pinned_expanded")
     private val localScanPathKey = stringPreferencesKey("local_scan_path")
     private val localScanIncludeSubfoldersKey = booleanPreferencesKey("local_scan_include_subfolders")
+    private val knownVaultItemIdsKey = stringSetPreferencesKey("known_vault_item_ids")
 
     private val groupFoldersKey = booleanPreferencesKey("group_folders")
     private val fileSort = SortKeys("file")
@@ -78,7 +81,7 @@ class SettingsRepository(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         AppSettings(
-            debounceMillis = (prefs[debounceKey] ?: 2500L).coerceIn(1000L, 5000L),
+            debounceMillis = 2000L,
             cacheMaxAgeDays = (prefs[cacheDaysKey] ?: 7).coerceIn(1, 90),
             cacheMaxSizeMb = (prefs[cacheMbKey] ?: 500).coerceIn(100, 5000),
             pillYFraction = (prefs[pillYKey] ?: 45).coerceIn(10, 90),
@@ -94,7 +97,8 @@ class SettingsRepository(private val context: Context) {
             shortcutsExpanded = prefs[shortcutsExpandedKey] ?: true,
             pinnedFoldersExpanded = prefs[pinnedFoldersExpandedKey] ?: true,
             localScanPath = prefs[localScanPathKey].orEmpty(),
-            localScanIncludeSubfolders = prefs[localScanIncludeSubfoldersKey] ?: false
+            localScanIncludeSubfolders = prefs[localScanIncludeSubfoldersKey] ?: false,
+            knownVaultItemIds = prefs[knownVaultItemIdsKey].orEmpty()
         )
     }
 
@@ -120,6 +124,16 @@ class SettingsRepository(private val context: Context) {
     suspend fun setFloatingPillEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[floatingPillEnabledKey] = enabled }
         th.gigabeat.wpscloudbridge.overlay.FloatingPillTileService.requestUpdate(context)
+    }
+
+    suspend fun recordKnownVaultItemId(itemId: String) {
+        if (itemId.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[knownVaultItemIdsKey].orEmpty()
+            if (itemId !in current) {
+                prefs[knownVaultItemIdsKey] = current + itemId
+            }
+        }
     }
 
     suspend fun setOnboardingCompleted(done: Boolean) {

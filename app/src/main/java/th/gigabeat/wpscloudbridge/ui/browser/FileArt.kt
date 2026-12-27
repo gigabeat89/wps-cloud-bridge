@@ -5,9 +5,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Subject
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,8 +43,10 @@ private val ThumbShapeSmall = RoundedCornerShape(8.dp)
 private val ThumbShapeLarge = RoundedCornerShape(10.dp)
 
 @Composable
-internal fun FolderArt(name: String, width: Dp) {
-    val symbol = with(Icons.Outlined) {
+internal fun FolderArt(name: String, width: Dp, isVault: Boolean = false) {
+    val symbol = if (isVault) {
+        null
+    } else with(Icons.Outlined) {
         when (name.lowercase()) {
             "documents", "เอกสาร" -> Description
             "pictures", "photos", "รูปภาพ" -> Photo
@@ -64,7 +68,32 @@ internal fun FolderArt(name: String, width: Dp) {
             .background(Color(0xFF45B6FF), FolderShadowShape))
         Image(painterResource(R.drawable.ic_directory), null, Modifier.fillMaxSize())
         if (symbol != null) {
-            Icon(symbol, null, Modifier.size(width * .31f).offset(y = width * .1f), Color(0x990376B4))
+            Icon(
+                symbol,
+                null,
+                Modifier.size(width * .31f).offset(y = width * .1f),
+                Color(0x990376B4)
+            )
+        }
+        if (isVault) {
+            val badgeSize = (width * .42f).coerceAtLeast(15.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = width * .04f, y = width * .04f)
+                    .size(badgeSize)
+                    .shadow(2.dp, CircleShape)
+                    .background(Color.White, CircleShape)
+                    .border(1.dp, Color(0x33014F86), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = null,
+                    modifier = Modifier.size(badgeSize * .62f),
+                    tint = Color(0xFF0B57D0)
+                )
+            }
         }
     }
 }

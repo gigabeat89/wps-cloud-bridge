@@ -940,7 +940,7 @@ internal fun PropertiesDialog(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (item.isFolder) {
-                    FolderArt(item.name, 42.dp)
+                    FolderArt(item.name, 42.dp, isVault = item.isVault)
                 } else {
                     Paper(item.extension, item.mimeType)
                 }

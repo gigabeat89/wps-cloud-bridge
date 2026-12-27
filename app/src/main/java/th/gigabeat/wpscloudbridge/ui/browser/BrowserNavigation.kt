@@ -24,10 +24,15 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription as semanticsContentDescription
@@ -36,7 +41,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import th.gigabeat.wpscloudbridge.R
 import th.gigabeat.wpscloudbridge.data.local.db.*
 import th.gigabeat.wpscloudbridge.domain.model.*
@@ -57,7 +65,6 @@ internal fun BrowserSidebar(
     dropEnabled: Boolean = true,
     hasAllFilesAccess: Boolean = true,
     select: (AccountEntity) -> Unit,
-    add: () -> Unit,
     reauthenticate: (AccountEntity) -> Unit = {},
     rename: (AccountEntity) -> Unit = {},
     remove: (AccountEntity) -> Unit,
@@ -270,9 +277,10 @@ internal fun BrowserSidebar(
                     }
                 }
             }
-            Text(stringResource(R.string.accounts), Modifier.padding(start = 14.dp, top = 24.dp, bottom = 9.dp),
-                c.onSurfaceVariant, style = t.labelMedium)
-            cloudAccounts.forEach { account ->
+            if (cloudAccounts.isNotEmpty()) {
+                Text(stringResource(R.string.accounts), Modifier.padding(start = 14.dp, top = 24.dp, bottom = 9.dp),
+                    c.onSurfaceVariant, style = t.labelMedium)
+                cloudAccounts.forEach { account ->
                 key(account.id) {
                     val active = state.sidebarFilter == SidebarFilter.CLOUD_FILES && account.id == state.selectedAccountId
                     val accountLabel = resolvedLabels[account.id] ?: account.provider.localizedDisplayName()
@@ -355,8 +363,8 @@ internal fun BrowserSidebar(
                         }
                     }
                 }
+                }
             }
-            SideAction(stringResource(R.string.add_account), Icons.Outlined.AddCircleOutline, click = add)
             Spacer(Modifier.height(25.dp))
         }
         state.selectedAccount?.takeIf { it.quotaTotalBytes > 0 }?.let { account ->
@@ -407,7 +415,6 @@ internal fun BrowserIconRail(
     hasAllFilesAccess: Boolean = true,
     toggleSidebar: () -> Unit,
     select: (AccountEntity) -> Unit,
-    add: () -> Unit,
     navigate: (SidebarFilter) -> Unit,
     openPinned: (PinnedFolder) -> Unit,
     showKeyboardShortcuts: () -> Unit,
@@ -541,13 +548,6 @@ internal fun BrowserIconRail(
                     }
                 }
             }
-            RailIconItem(
-                active = false,
-                contentDescription = stringResource(R.string.add_account),
-                onClick = add
-            ) {
-                Icon(Icons.Outlined.AddCircleOutline, stringResource(R.string.add_account), Modifier.size(23.dp), c.primary)
-            }
         }
         HorizontalDivider(Modifier.width(44.dp))
         Column(
@@ -676,20 +676,44 @@ internal fun BrowserHeader(
     allFiles: () -> Unit,
     navigate: (Int) -> Unit,
     up: () -> Unit,
+    exitSearch: () -> Unit,
     selectScope: (CloudBrowseScope) -> Unit,
     change: (String) -> Unit, submit: () -> Unit, refresh: () -> Unit,
     view: (FileViewMode) -> Unit, folder: () -> Unit, create: (NewDocumentType) -> Unit,
     togglePinCurrent: () -> Unit,
     searchFocusRequester: FocusRequester,
-    onSearchFocusChanged: (Boolean) -> Unit
+    isSearchFocused: Boolean,
+    onSearchFocusChanged: (Boolean) -> Unit,
+    onAdvanceSearchScope: () -> Unit,
+    onSearchBoxBoundsChanged: (Rect) -> Unit
 ) {
     val c = MaterialTheme.colorScheme
     val cloud = state.sidebarFilter == SidebarFilter.CLOUD_FILES && state.selectedAccount != null
     val offlineFolder = state.sidebarFilter == SidebarFilter.PINNED_OFFLINE
     val showSearchAndSync = cloud || offlineFolder
     val nested = cloud && state.breadcrumbs.size > 1
-    val showScopeSwitcher = cloud && !state.isLocalStorage
+    val selectedAccountLabel = state.selectedAccount?.let { selected ->
+        if (selected.provider.isCloud) AccountLabels.resolveFor(selected, state.accounts)
+        else selected.provider.localizedDisplayName()
+    }.orEmpty()
+    val effectiveSearchScope = when (val scope = state.searchScope) {
+        SearchScope.CURRENT_FOLDER -> if (state.currentFolderId != null) SearchScope.CURRENT_FOLDER else SearchScope.CURRENT_ACCOUNT
+        SearchScope.CURRENT_ACCOUNT, SearchScope.ALL_ACCOUNTS -> scope
+    }
+    val showSearchScopeChip = cloud && !state.isTrashScope
+    val searchScopeChipLabel = when (effectiveSearchScope) {
+        SearchScope.CURRENT_FOLDER -> stringResource(
+            R.string.search_in_target,
+            state.breadcrumbs.lastOrNull()?.name?.takeIf { it.isNotBlank() } ?: selectedAccountLabel
+        )
+        SearchScope.CURRENT_ACCOUNT -> stringResource(R.string.search_in_target, selectedAccountLabel)
+        SearchScope.ALL_ACCOUNTS -> stringResource(R.string.search_all_storage)
+    }
+    val canDismissSearchScope = effectiveSearchScope != SearchScope.ALL_ACCOUNTS
+    val inSearchResults = cloud && state.searchResults
+    val showScopeSwitcher = cloud && !state.isLocalStorage && !inSearchResults
     val title = when {
+        inSearchResults -> stringResource(R.string.search_results_title)
         nested -> state.breadcrumbs.last().name
         state.isTrashScope -> stringResource(R.string.trash_bin)
         state.isSharedWithMeScope -> stringResource(R.string.shared_with_me)
@@ -714,7 +738,9 @@ internal fun BrowserHeader(
                 if (state.sidebarFilter != SidebarFilter.CLOUD_FILES) IconButton(allFiles) {
                     Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.all_files), tint = c.primary)
                 }
-                if (nested && (!narrow || state.canReturnToResults)) IconButton(up) {
+                if (inSearchResults) IconButton(exitSearch) {
+                    Icon(Icons.Outlined.ChevronLeft, stringResource(R.string.back), tint = c.primary)
+                } else if (nested && (!narrow || state.canReturnToResults)) IconButton(up) {
                     Icon(Icons.Outlined.ChevronLeft, stringResource(if (state.canReturnToResults) R.string.back_results else R.string.back), tint = c.primary)
                 }
                 if (offlineFolder) {
@@ -751,7 +777,7 @@ internal fun BrowserHeader(
                         )
                     }
                 }
-                if (nested) {
+                if (nested && !inSearchResults) {
                     val pinnedNow = state.isCurrentFolderPinned
                     IconButton(togglePinCurrent) {
                         Icon(
@@ -769,7 +795,13 @@ internal fun BrowserHeader(
                         submit = submit,
                         placeholder = stringResource(if (offlineFolder) R.string.search_offline_files else if (state.isLocalStorage) R.string.search_device else R.string.search_files),
                         focusRequester = searchFocusRequester,
+                        isFocused = isSearchFocused,
+                        showScopeChip = showSearchScopeChip,
+                        scopeChipLabel = searchScopeChipLabel,
+                        canDismissScope = canDismissSearchScope,
+                        onDismissScope = onAdvanceSearchScope,
                         onFocusChanged = onSearchFocusChanged,
+                        onBoundsChanged = onSearchBoxBoundsChanged,
                         modifier = Modifier.width((this@BoxWithConstraints.maxWidth * .27f).coerceAtMost(300.dp))
                     )
                     IconButton(refresh) {
@@ -853,7 +885,13 @@ internal fun BrowserHeader(
                             submit = submit,
                             placeholder = stringResource(if (offlineFolder) R.string.search_offline_files else if (state.isLocalStorage) R.string.search_device else R.string.search_files),
                             focusRequester = searchFocusRequester,
+                            isFocused = isSearchFocused,
+                            showScopeChip = showSearchScopeChip,
+                            scopeChipLabel = searchScopeChipLabel,
+                            canDismissScope = canDismissSearchScope,
+                            onDismissScope = onAdvanceSearchScope,
                             onFocusChanged = onSearchFocusChanged,
+                            onBoundsChanged = onSearchBoxBoundsChanged,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(refresh) {
@@ -867,10 +905,21 @@ internal fun BrowserHeader(
                     if (narrow) ViewSwitcher(state.viewMode, view)
                 }
             }
-            if (cloud && state.searchResults && state.isLocalStorage) {
-                Text(stringResource(R.string.search_results_in), color = c.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
-            } else if (nested) {
+            if (inSearchResults && state.resultsScope == SearchScope.ALL_ACCOUNTS) {
+                Text(
+                    text = stringResource(R.string.search_scope_everywhere),
+                    color = c.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            } else if (inSearchResults && state.resultsScope == SearchScope.CURRENT_ACCOUNT) {
+                Text(
+                    text = selectedAccountLabel,
+                    color = c.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            } else if (cloud && state.breadcrumbs.isNotEmpty()) {
                 val dragController = LocalFileDragDropController.current
                 val accountId = state.selectedAccountId
                 val scroll = rememberScrollState()
@@ -946,34 +995,115 @@ private fun SearchBox(
     submit: () -> Unit,
     placeholder: String,
     focusRequester: FocusRequester,
+    isFocused: Boolean,
+    showScopeChip: Boolean,
+    scopeChipLabel: String,
+    canDismissScope: Boolean,
+    onDismissScope: () -> Unit,
     onFocusChanged: (Boolean) -> Unit,
+    onBoundsChanged: (Rect) -> Unit,
     modifier: Modifier
 ) {
     val c = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
-    val search = { focus.clearFocus(); submit() }
-    BasicTextField(
-        value = query,
-        onValueChange = change,
+    val density = LocalDensity.current
+    val search = { submit(); focus.clearFocus() }
+    var boxHeightPx by remember { mutableIntStateOf(0) }
+    val chipGapPx = remember(density) { with(density) { 6.dp.roundToPx() } }
+
+    Box(
         modifier = modifier
-            .clip(RoundedCornerShape(15.dp))
-            .background(c.surfaceVariant)
-            .focusRequester(focusRequester)
-            .onFocusChanged { onFocusChanged(it.isFocused) },
-        singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.onSurface),
-        cursorBrush = SolidColor(c.primary),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { search() })
-    ) { field ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(search) { Icon(Icons.Outlined.Search, stringResource(R.string.search), tint = c.onSurfaceVariant) }
-            Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) Text(placeholder, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                field()
+            .onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }
+            .onSizeChanged { boxHeightPx = it.height }
+    ) {
+        BasicTextField(
+            value = query,
+            onValueChange = change,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(15.dp))
+                .background(c.surfaceVariant)
+                .focusRequester(focusRequester)
+                .onFocusChanged { onFocusChanged(it.isFocused) },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.onSurface),
+            cursorBrush = SolidColor(c.primary),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { search() })
+        ) { field ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(search) { Icon(Icons.Outlined.Search, stringResource(R.string.search), tint = c.onSurfaceVariant) }
+                Box(Modifier.weight(1f)) {
+                    if (query.isEmpty()) Text(placeholder, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    field()
+                }
+                if (query.isNotEmpty()) IconButton({ change(""); search() }) {
+                    Icon(Icons.Outlined.Cancel, stringResource(R.string.clear_search), tint = c.onSurfaceVariant)
+                }
             }
-            if (query.isNotEmpty()) IconButton({ change(""); search() }) {
-                Icon(Icons.Outlined.Cancel, stringResource(R.string.clear_search), tint = c.onSurfaceVariant)
+        }
+        if (isFocused && showScopeChip && boxHeightPx > 0) {
+            Popup(
+                alignment = Alignment.TopStart,
+                offset = IntOffset(0, boxHeightPx + chipGapPx),
+                properties = PopupProperties(focusable = false)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (canDismissScope) c.primaryContainer else c.surfaceVariant,
+                    border = BorderStroke(
+                        1.dp,
+                        if (canDismissScope) c.primary.copy(alpha = 0.28f) else c.outlineVariant
+                    ),
+                    shadowElevation = 3.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 280.dp)
+                            .padding(
+                                start = 12.dp,
+                                end = if (canDismissScope) 6.dp else 12.dp,
+                                top = 5.dp,
+                                bottom = 5.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!canDismissScope) {
+                            Icon(
+                                imageVector = Icons.Outlined.Public,
+                                contentDescription = null,
+                                tint = c.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = scopeChipLabel,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (canDismissScope) c.primary else c.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (canDismissScope) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onDismissScope),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.close),
+                                    tint = c.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

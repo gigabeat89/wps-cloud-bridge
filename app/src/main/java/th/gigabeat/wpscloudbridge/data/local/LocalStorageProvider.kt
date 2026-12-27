@@ -141,15 +141,16 @@ class LocalStorageProvider(
             toCloudItem(target)
         }
 
-    override suspend fun searchFiles(accountId: String, query: String): List<CloudItem> =
+    override suspend fun searchFiles(accountId: String, query: String, folderId: String?): List<CloudItem> =
         withContext(Dispatchers.IO) {
             val needle = query.trim().lowercase(Locale.ROOT)
             if (needle.isEmpty()) return@withContext emptyList()
-            if (!rootDir.exists() || !rootDir.isDirectory) return@withContext emptyList()
+            val startDir = folderId?.takeIf { it.isNotBlank() }?.let { resolveDir(it) } ?: rootDir
+            if (!startDir.exists() || !startDir.isDirectory) return@withContext emptyList()
 
             val results = mutableListOf<CloudItem>()
             val queue = ArrayDeque<Pair<File, Int>>()
-            queue.add(rootDir to 0)
+            queue.add(startDir to 0)
 
             while (queue.isNotEmpty() && results.size < MAX_SEARCH_RESULTS) {
                 coroutineContext.ensureActive()

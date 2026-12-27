@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +28,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -78,7 +80,6 @@ fun SettingsAndLogsScreen(
     onRenameAccount: (AccountEntity, String) -> Unit = { _, _ -> },
     onRemoveAccount: (AccountEntity) -> Unit = {},
     onReorderAccounts: (List<String>) -> Unit = {},
-    onDebounceSecondsChange: (Float) -> Unit,
     onCacheMaxAgeDaysChange: (Int) -> Unit,
     onCacheMaxSizeMbChange: (Int) -> Unit,
     onLocalScanPathChange: (String) -> Unit = {},
@@ -255,22 +256,6 @@ fun SettingsAndLogsScreen(
                                     onCheckedChange = onFloatingPillEnabledChange
                                 )
                             }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                    }
-                    if (show(SettingsSection.SYNC)) item(key = "auto_sync") {
-                        Group(stringResource(R.string.auto_sync), Icons.Outlined.CloudSync) {
-                            val delayOptions = listOf(1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f, 4.5f, 5.0f)
-                            val currentDelay = delayOptions.minByOrNull { kotlin.math.abs(it - (prefs.debounceMillis / 1000f)) } ?: 2.0f
-                            SettingDropdownRow(
-                                title = stringResource(R.string.save_delay),
-                                options = delayOptions,
-                                selected = currentDelay,
-                                onSelect = onDebounceSecondsChange,
-                                label = { sec -> stringResource(R.string.seconds, formatDebounceSeconds(sec)) }
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text(stringResource(R.string.save_hint), style = t.bodySmall, color = c.onSurfaceVariant)
                         }
                         Spacer(Modifier.height(14.dp))
                     }
@@ -1200,11 +1185,6 @@ private fun <T> SettingDropdownRow(
     }
 }
 
-private fun formatDebounceSeconds(seconds: Float): String {
-    val rounded = kotlin.math.round(seconds * 10f) / 10f
-    return if (rounded % 1f == 0f) rounded.toInt().toString() else String.format(Locale.US, "%.1f", rounded)
-}
-
 private fun formatCacheSizeOption(mb: Int): String = when {
     mb >= 1024 && mb % 1024 == 0 -> "${mb / 1024} GB"
     mb >= 1000 && mb % 1000 == 0 -> "${mb / 1000} GB"
@@ -1213,6 +1193,8 @@ private fun formatCacheSizeOption(mb: Int): String = when {
 
 @Composable
 private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit, copy: (String, String) -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    val guideUrl = stringResource(R.string.google_client_id_guide_url)
     var google by rememberSaveable(cfg.googleClientId) { mutableStateOf(if (cfg.isGoogleCustom) cfg.googleClientId else "") }
     var drive by rememberSaveable(cfg.oneDriveClientId) { mutableStateOf(if (cfg.isOneDriveCustom) cfg.oneDriveClientId else "") }
     val hideOneDrive = cfg.isOneDriveBuiltIn
@@ -1227,7 +1209,21 @@ private fun OAuthOptions(cfg: OAuthClientConfig, save: (String, String) -> Unit,
         if (!hideOneDrive) {
             OutlinedTextField(drive, { drive = it }, Modifier.fillMaxWidth(), label = { Text("OneDrive Client ID") }, singleLine = true)
         }
-        Button({ save(google, if (hideOneDrive) "" else drive) }) { Text(stringResource(R.string.save)) }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button({ save(google, if (hideOneDrive) "" else drive) }) { Text(stringResource(R.string.save)) }
+            TextButton(onClick = { runCatching { uriHandler.openUri(guideUrl) } }) {
+                Text(stringResource(R.string.google_client_id_guide_link))
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text(
             stringResource(if (hideOneDrive) R.string.registration_details_google_only else R.string.registration_details),

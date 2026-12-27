@@ -87,11 +87,58 @@ class GoogleDriveProvider(
             listFilesByQuery(accountId, "sharedWithMe = true and trashed = false", sharedWithMe = true)
         }
 
-    override suspend fun searchFiles(accountId: String, query: String): List<CloudItem> =
+    override suspend fun searchFiles(accountId: String, query: String, folderId: String?): List<CloudItem> =
         withContext(Dispatchers.IO) {
             val driveQuery = "name contains '${escapeDriveQuery(query)}' and trashed = false"
-            listFilesByQuery(accountId, driveQuery)
+            val results = listFilesByQuery(accountId, driveQuery)
+            val scopedRoot = folderId?.takeIf { it.isNotBlank() } ?: return@withContext results
+            val allowedFolderIds = collectDescendantFolderIds(accountId, scopedRoot)
+            results.filter { it.parentId != null && it.parentId in allowedFolderIds }
         }
+
+    private suspend fun collectDescendantFolderIds(accountId: String, rootFolderId: String): Set<String> {
+        val token = accessTokenProvider(accountId)
+        val visited = LinkedHashSet<String>()
+        visited.add(rootFolderId)
+        var frontier = listOf(rootFolderId)
+        val maxFolders = 2000
+        val batchSize = 20
+
+        while (frontier.isNotEmpty() && visited.size < maxFolders) {
+            coroutineContext.ensureActive()
+            val nextFrontier = mutableListOf<String>()
+            for (batch in frontier.chunked(batchSize)) {
+                coroutineContext.ensureActive()
+                val parentClause = batch.joinToString(" or ") { "'${escapeDriveQuery(it)}' in parents" }
+                val q = "($parentClause) and mimeType = '${CloudItem.GOOGLE_FOLDER_MIME}' and trashed = false"
+                var pageToken: String? = null
+                do {
+                    val urlBuilder = "${baseUrl.trimEnd('/')}/files".toHttpUrl().newBuilder()
+                        .addQueryParameter("q", q)
+                        .addQueryParameter("fields", "nextPageToken,files(id)")
+                        .addQueryParameter("pageSize", "1000")
+                        .addQueryParameter("supportsAllDrives", "true")
+                        .addQueryParameter("includeItemsFromAllDrives", "true")
+                    if (!pageToken.isNullOrBlank()) {
+                        urlBuilder.addQueryParameter("pageToken", pageToken)
+                    }
+                    val request = newAuthorizedRequest(token, urlBuilder.build()).get().build()
+                    val body = executeForBodyString(request, accountId)
+                    val page = json.decodeFromString<DriveFileListResponse>(body)
+                    for (folder in page.files) {
+                        if (folder.id.isNotBlank() && visited.add(folder.id)) {
+                            nextFrontier.add(folder.id)
+                            if (visited.size >= maxFolders) break
+                        }
+                    }
+                    pageToken = page.nextPageToken
+                } while (!pageToken.isNullOrBlank() && visited.size < maxFolders)
+                if (visited.size >= maxFolders) break
+            }
+            frontier = nextFrontier
+        }
+        return visited
+    }
 
     override suspend fun getMetadata(accountId: String, fileId: String): CloudItem =
         withContext(Dispatchers.IO) {

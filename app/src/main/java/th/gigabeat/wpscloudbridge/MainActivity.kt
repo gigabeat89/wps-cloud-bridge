@@ -158,6 +158,7 @@ class MainActivity : ComponentActivity() {
         init {
             isFocusable = true
             isFocusableInTouchMode = true
+            defaultFocusHighlightEnabled = false
             // FOCUS_BEFORE_DESCENDANTS ensures container.requestFocus() focuses this container
             // itself rather than delegating into ComposeView (which would focus the search box).
             descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
@@ -481,6 +482,8 @@ private fun WpsCloudBridgeRoot(
                 onNavigateUp = browserViewModel::navigateUp,
                 onDismissTransferNotice = browserViewModel::dismissTransferNotice,
                 onSearchQueryChange = browserViewModel::onSearchQueryChanged,
+                onAdvanceSearchScope = browserViewModel::advanceSearchScope,
+                onResetSearchScope = browserViewModel::resetSearchScope,
                 onSubmitSearch = browserViewModel::submitSearch,
                 onSelectTypeFilter = browserViewModel::setTypeFilter,
                 onSelectViewMode = browserViewModel::setViewMode,
@@ -518,6 +521,13 @@ private fun WpsCloudBridgeRoot(
                 onSetTransferMinimized = browserViewModel::setTransferMinimized,
                 onCancelTransfer = browserViewModel::cancelTransfer,
                 onShareLink = browserViewModel::shareItemLink,
+                onCopyPath = { item, tracked, isShortcut ->
+                    val path = browserViewModel.buildCopyPath(item, tracked, isShortcut)
+                    val label = activity.getString(R.string.path_label)
+                    copyToClipboard(activity, label, path)
+                    Toast.makeText(activity, activity.getString(R.string.copied, label), Toast.LENGTH_SHORT).show()
+                },
+                onDismissVaultBlockedPrompt = browserViewModel::dismissVaultBlockedPrompt,
                 onTogglePinItem = browserViewModel::togglePin,
                 onMakeItemsOffline = browserViewModel::makeItemsAvailableOffline,
                 onTogglePinFolder = browserViewModel::togglePinFolder,
@@ -578,7 +588,6 @@ private fun WpsCloudBridgeRoot(
                 onRenameAccount = settingsViewModel::renameAccount,
                 onRemoveAccount = browserViewModel::removeAccount,
                 onReorderAccounts = settingsViewModel::reorderAccounts,
-                onDebounceSecondsChange = settingsViewModel::setDebounceSeconds,
                 onCacheMaxAgeDaysChange = settingsViewModel::setCacheMaxAgeDays,
                 onCacheMaxSizeMbChange = settingsViewModel::setCacheMaxSizeMb,
                 onLocalScanPathChange = settingsViewModel::setLocalScanPath,

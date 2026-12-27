@@ -71,6 +71,7 @@ internal class FileActions(
     val conflict: (TrackedFileEntity) -> Unit,
     val clearCache: (TrackedFileEntity) -> Unit,
     val share: (CloudItem) -> Unit,
+    val copyPath: (BrowserEntry) -> Unit,
     val rename: (CloudItem) -> Unit,
     val cut: (CloudItem) -> Unit,
     val copy: (CloudItem) -> Unit,
@@ -94,7 +95,11 @@ internal data class BrowserEntry(
     val shortcut: Boolean = false,
     val pinned: Boolean = false
 ) {
-    val key get() = if (shortcut) tracked!!.localKey else item.id
+    val key get() = when {
+        shortcut -> tracked!!.localKey
+        item.accountId != null -> "${item.accountId}|${item.id}"
+        else -> item.id
+    }
     val isPinned get() = pinned || tracked?.isPinned == true
 }
 
@@ -128,8 +133,16 @@ private val BrowserEntry.summaryLabel: String
 internal fun BrowserUiState.browserEntries(): List<BrowserEntry> {
     if (sidebarFilter == SidebarFilter.CLOUD_FILES) {
         val pinnedIds = pinnedFolderIdsForAccount
-        return filteredItems.map {
-            BrowserEntry(it, trackedByRemoteId[it.id], pinned = it.isFolder && it.id in pinnedIds)
+        val trackedByAccountAndId = if (searchResults && resultsScope == SearchScope.ALL_ACCOUNTS) {
+            trackedFiles.associateBy { "${it.accountId}|${it.remoteFileId}" }
+        } else null
+        return filteredItems.map { item ->
+            val tracked = if (trackedByAccountAndId != null && item.accountId != null) {
+                trackedByAccountAndId["${item.accountId}|${item.id}"]
+            } else {
+                trackedByRemoteId[item.id]
+            }
+            BrowserEntry(item, tracked, pinned = item.isFolder && item.id in pinnedIds)
         }
     }
     val files = when (sidebarFilter) {
@@ -468,12 +481,20 @@ internal fun BrowserFiles(
                             val isDropHovered = folderDropTarget != null && dragController?.isTargetHovered(folderDropTarget.id) == true
                             val isBeingDragged = dragController?.isItemBeingDragged(entry.item.id) == true
                             val isArmed = dragController?.armedItemKey == entry.key
+                            val folderItemAccount = entry.item.accountId?.let { accountsById[it] } ?: state.selectedAccount
+                            val folderAccountPrefix = if (state.searchResults && state.resultsScope == SearchScope.ALL_ACCOUNTS && folderItemAccount != null) {
+                                if (folderItemAccount.provider.isCloud) {
+                                    resolvedAccountLabels[folderItemAccount.id] ?: folderItemAccount.provider.displayName
+                                } else {
+                                    folderItemAccount.provider.localizedDisplayName()
+                                }
+                            } else null
                             FolderCard(
                                 entry = entry,
                                 folderWidth = folderWidth,
                                 folderSortField = folderSortField,
-                                parentLabel = if (state.searchResults) entry.item.searchParent() else null,
-                                isLocal = isLocalBrowse,
+                                parentLabel = if (state.searchResults) entry.item.searchParent(folderAccountPrefix) else null,
+                                isLocal = folderItemAccount?.provider == CloudProviderType.LOCAL_STORAGE,
                                 isSharedRoot = isSharedRoot,
                                 isTrash = isTrash,
                                 focused = isFocused,
@@ -676,12 +697,20 @@ internal fun BrowserFiles(
                         val isBeingDragged = dragController?.isItemBeingDragged(entry.item.id) == true
                         val isArmed = dragController?.armedItemKey == entry.key
                         Box(Modifier.weight(1f)) {
-                            val isLocalEntry = isLocalBrowse && !entry.shortcut
-                            val entryAccountId = entry.tracked?.accountId ?: state.selectedAccountId
-                            val entryProvider = entry.tracked?.provider ?: state.selectedAccount?.provider
+                            val itemAccount = entry.item.accountId?.let { accountsById[it] } ?: state.selectedAccount
+                            val isLocalEntry = if (entry.shortcut) false else (itemAccount?.provider == CloudProviderType.LOCAL_STORAGE)
+                            val entryAccountId = entry.tracked?.accountId ?: entry.item.accountId ?: state.selectedAccountId
+                            val entryProvider = entry.tracked?.provider ?: itemAccount?.provider
+                            val itemAccountPrefix = if (state.searchResults && state.resultsScope == SearchScope.ALL_ACCOUNTS && itemAccount != null) {
+                                if (itemAccount.provider.isCloud) {
+                                    resolvedAccountLabels[itemAccount.id] ?: itemAccount.provider.displayName
+                                } else {
+                                    itemAccount.provider.localizedDisplayName()
+                                }
+                            } else null
                             val sourceLocation = if (entry.shortcut && entry.tracked != null) {
                                 formatTrackedSourceLocation(entry.tracked, accountsById, resolvedAccountLabels)
-                            } else if (state.searchResults) entry.item.searchParent() else null
+                            } else if (state.searchResults) entry.item.searchParent(itemAccountPrefix) else null
                             if (mode.isGrid) {
                                 GridFile(
                                     mode = mode,
@@ -853,9 +882,15 @@ private fun SortHeader(field: FileSortField, state: BrowserUiState, sort: (FileS
     }
 }
 
-private fun CloudItem.searchParent(): String {
-    val path = pathDisplay.substringBeforeLast('/', "")
-    return if (path.length > 32) "…/" + path.substringAfterLast('/') else path.ifBlank { "/" }
+private fun CloudItem.searchParent(accountPrefix: String? = null): String {
+    val rawParent = pathDisplay.substringBeforeLast('/', "").trim()
+    val cleanParent = rawParent.trim('/')
+    return when {
+        !accountPrefix.isNullOrBlank() && cleanParent.isNotEmpty() -> "$accountPrefix/$cleanParent"
+        !accountPrefix.isNullOrBlank() -> accountPrefix
+        cleanParent.isNotEmpty() -> "/$cleanParent"
+        else -> "/"
+    }
 }
 
 private fun BrowserEntry.openWith(actions: FileActions) {
@@ -997,7 +1032,7 @@ private fun FolderCard(
             Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            FolderArt(entry.item.name, folderWidth)
+            FolderArt(entry.item.name, folderWidth, isVault = entry.item.isVault)
             val nameModifier = Modifier
                 .padding(top = 6.dp)
                 .clip(NameShape8)
@@ -1183,7 +1218,7 @@ private fun FileRow(
                     modifier = Modifier.padding(end = 4.dp)
                 )
             }
-            if (item.isFolder) FolderArt(item.name, 40.dp * mode.iconScale)
+            if (item.isFolder) FolderArt(item.name, 40.dp * mode.iconScale, isVault = item.isVault)
             else FileVisual(
                 item = item,
                 tracked = tracked,
@@ -1500,7 +1535,7 @@ private fun GridFile(
             }
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (entry.item.isFolder) FolderArt(entry.item.name, 54.dp * mode.iconScale)
+            if (entry.item.isFolder) FolderArt(entry.item.name, 54.dp * mode.iconScale, isVault = entry.item.isVault)
             else FileVisual(
                 item = entry.item,
                 tracked = entry.tracked,
@@ -1699,6 +1734,13 @@ private fun FileMenuContent(
             actions.deletePermanently(file)
         }
         HorizontalDivider()
+        action(stringResource(R.string.copy_path), Icons.Outlined.FolderCopy) { actions.copyPath(entry) }
+        action(stringResource(R.string.properties), Icons.Outlined.Info) { actions.properties(entry) }
+        return
+    }
+    if (file.isVault) {
+        action(stringResource(R.string.copy_path), Icons.Outlined.FolderCopy) { actions.copyPath(entry) }
+        HorizontalDivider()
         action(stringResource(R.string.properties), Icons.Outlined.Info) { actions.properties(entry) }
         return
     }
@@ -1791,6 +1833,7 @@ private fun FileMenuContent(
             action(stringResource(R.string.move), Icons.Outlined.ContentCut) { actions.cut(file) }
         }
         action(stringResource(R.string.copy), Icons.Outlined.ContentCopy) { actions.copy(file) }
+        action(stringResource(R.string.copy_path), Icons.Outlined.FolderCopy) { actions.copyPath(entry) }
         if (isLocal) {
             if (!folder) {
                 action(stringResource(R.string.share_file), Icons.Outlined.Share) { actions.share(file) }
@@ -1830,5 +1873,8 @@ private fun FileMenuContent(
         )
     }
     HorizontalDivider()
+    if (entry.shortcut) {
+        action(stringResource(R.string.copy_path), Icons.Outlined.FolderCopy) { actions.copyPath(entry) }
+    }
     action(stringResource(R.string.properties), Icons.Outlined.Info) { actions.properties(entry) }
 }

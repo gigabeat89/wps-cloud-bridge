@@ -38,7 +38,7 @@ private class StubConflictProvider : CloudProvider {
 
     override suspend fun getAccountProfile(accountId: String) = CloudAccountProfile("a", "e@x", "U")
     override suspend fun listChildren(accountId: String, folderId: String?) = emptyList<CloudItem>()
-    override suspend fun searchFiles(accountId: String, query: String) = emptyList<CloudItem>()
+    override suspend fun searchFiles(accountId: String, query: String, folderId: String?) = emptyList<CloudItem>()
     override suspend fun getMetadata(accountId: String, fileId: String) =
         CloudItem(fileId, "budget.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", false, eTag = "etag-remote-2")
     override suspend fun downloadFile(accountId: String, fileId: String, destFile: File, onProgress: (Long, Long) -> Unit): CloudItem {

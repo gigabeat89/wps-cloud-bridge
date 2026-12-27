@@ -2,6 +2,7 @@ package th.gigabeat.wpscloudbridge.data.cloud
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 data class GraphUserDto(
@@ -47,6 +48,8 @@ data class GraphDriveItemDto(
     val deleted: GraphDeletedFacetDto? = null,
     val remoteItem: GraphRemoteItemDto? = null,
     val shared: GraphSharedFacetDto? = null,
+    val specialFolder: GraphSpecialFolderFacetDto? = null,
+    val vault: JsonElement? = null,
     val thumbnails: List<GraphThumbnailSetDto>? = null,
     @SerialName("@microsoft.graph.downloadUrl") val downloadUrl: String? = null
 )
@@ -66,7 +69,14 @@ data class GraphRemoteItemDto(
     val file: GraphFileFacetDto? = null,
     val parentReference: GraphParentReferenceDto? = null,
     val shared: GraphSharedFacetDto? = null,
+    val specialFolder: GraphSpecialFolderFacetDto? = null,
+    val vault: JsonElement? = null,
     val thumbnails: List<GraphThumbnailSetDto>? = null
+)
+
+@Serializable
+data class GraphSpecialFolderFacetDto(
+    val name: String? = null
 )
 
 @Serializable

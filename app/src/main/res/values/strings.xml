@@ -73,7 +73,7 @@
     <string name="show_more">More</string>
     <string name="open_in_settings">View all in Settings</string>
     <string name="no_recent">No files opened with WPS Cloud Bridge yet.</string>
-    <string name="sync_history">Sync history</string>
+    <string name="sync_history">Sync history log</string>
     <string name="no_activity">No activity yet</string>
     <string name="no_file_to_copy">Local file missing. Cannot create a copy.</string>
     <string name="copy_saved">Saved a separate copy of %1$s</string>
@@ -707,4 +707,15 @@
     <string name="floating_pill_tile_label">WPS Cloud Pill</string>
     <string name="tile_on">On</string>
     <string name="tile_off">Off</string>
+    <string name="search_in_this_path">Search in this path</string>
+    <string name="search_in_target">Search in %1$s</string>
+    <string name="search_all_storage">Search everywhere</string>
+    <string name="search_results_title">Search results</string>
+    <string name="search_scope_everywhere">Everywhere</string>
+    <string name="copy_path">Copy path</string>
+    <string name="path_label">Path</string>
+    <string name="vault_blocked_title">Personal Vault cannot be opened here</string>
+    <string name="vault_blocked_message">For security reasons, Microsoft OneDrive does not allow third-party apps to open Personal Vault. Please open “%1$s” in the official OneDrive app instead.</string>
+    <string name="google_client_id_guide_link">How to get a Google Client ID</string>
+    <string name="google_client_id_guide_url">https://github.com/gigabeat89/wps-cloud-bridge/blob/main/docs/google-client-id-guide/README.en.md</string>
 </resources>

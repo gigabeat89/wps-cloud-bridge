@@ -73,7 +73,7 @@
     <string name="show_more">เพิ่มเติม</string>
     <string name="open_in_settings">ดูทั้งหมดในตั้งค่า</string>
     <string name="no_recent">ยังไม่มีประวัติไฟล์ที่เปิดผ่าน WPS Cloud Bridge</string>
-    <string name="sync_history">ประวัติการซิงก์</string>
+    <string name="sync_history">ประวัติการซิงก์ (Log)</string>
     <string name="no_activity">ยังไม่มีกิจกรรม</string>
     <string name="no_file_to_copy">ไม่พบไฟล์ในเครื่องสำหรับสร้างสำเนา</string>
     <string name="copy_saved">บันทึกแยกเป็นสำเนาใหม่แทน %1$s</string>
@@ -707,4 +707,15 @@
     <string name="floating_pill_tile_label">WPS Cloud Pill</string>
     <string name="tile_on">เปิด</string>
     <string name="tile_off">ปิด</string>
+    <string name="search_in_this_path">ค้นหาในตำแหน่งนี้</string>
+    <string name="search_in_target">ค้นหาใน %1$s</string>
+    <string name="search_all_storage">ค้นหาทั้งหมด</string>
+    <string name="search_results_title">ผลการค้นหา</string>
+    <string name="search_scope_everywhere">ทุกพื้นที่จัดเก็บ</string>
+    <string name="copy_path">คัดลอกเส้นทาง</string>
+    <string name="path_label">เส้นทาง</string>
+    <string name="vault_blocked_title">ไม่สามารถเปิด Personal Vault ได้</string>
+    <string name="vault_blocked_message">เพื่อความปลอดภัย Microsoft OneDrive ไม่อนุญาตให้แอปภายนอกเปิดดู Personal Vault กรุณาเปิด “%1$s” ผ่านแอป OneDrive อย่างเป็นทางการแทน</string>
+    <string name="google_client_id_guide_link">วิธีสร้าง Google Client ID</string>
+    <string name="google_client_id_guide_url">https://github.com/gigabeat89/wps-cloud-bridge/blob/main/docs/google-client-id-guide/README.th.md</string>
 </resources>

@@ -22,7 +22,7 @@ interface CloudProvider {
 
     suspend fun listSharedWithMe(accountId: String): List<CloudItem> = emptyList()
 
-    suspend fun searchFiles(accountId: String, query: String): List<CloudItem>
+    suspend fun searchFiles(accountId: String, query: String, folderId: String? = null): List<CloudItem>
 
     suspend fun getMetadata(accountId: String, fileId: String): CloudItem
 

@@ -1205,7 +1205,7 @@ internal fun UniversalInfoCardBody(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 if (item.isFolder) {
-                    FolderArt(item.name, 88.dp)
+                    FolderArt(item.name, 88.dp, isVault = item.isVault)
                 } else {
                     Paper(item.extension, item.mimeType, factor = 1.65f)
                 }

@@ -25,6 +25,7 @@ import th.gigabeat.wpscloudbridge.util.FileUtils
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -76,7 +77,13 @@ class OneDriveProvider(
             } else {
                 "${itemBaseUrl(ref)}/children?$THUMBNAILS_EXPAND_QUERY"
             }
-            fetchPagedItems(initialUrl, token, accountId = accountId, forcedRemoteDriveId = ref?.driveId)
+            fetchPagedItems(
+                initialUrl,
+                token,
+                accountId = accountId,
+                forcedRemoteDriveId = ref?.driveId,
+                isRootListing = (ref == null)
+            )
         }
 
     override suspend fun listSharedWithMe(accountId: String): List<CloudItem> =
@@ -85,13 +92,24 @@ class OneDriveProvider(
             fetchPagedItems("$normalizedBaseUrl/me/drive/sharedWithMe", token, accountId = accountId, sharedWithMe = true)
         }
 
-    override suspend fun searchFiles(accountId: String, query: String): List<CloudItem> =
+    override suspend fun searchFiles(accountId: String, query: String, folderId: String?): List<CloudItem> =
         withContext(Dispatchers.IO) {
             val token = accessTokenProvider(accountId)
             val escaped = query.replace("'", "''")
             val encoded = encodePathSegment(escaped)
-            val initialUrl = "$normalizedBaseUrl/me/drive/root/search(q='$encoded')"
-            fetchPagedItems(initialUrl, token, accountId = accountId)
+            val ref = folderId?.takeIf { it.isNotBlank() }?.let { parseItemRef(it) }
+            val initialUrl = if (ref == null) {
+                "$normalizedBaseUrl/me/drive/root/search(q='$encoded')"
+            } else {
+                "${itemBaseUrl(ref)}/search(q='$encoded')"
+            }
+            fetchPagedItems(
+                initialUrl,
+                token,
+                accountId = accountId,
+                forcedRemoteDriveId = ref?.driveId,
+                isRootListing = (ref == null)
+            )
         }
 
     override suspend fun getMetadata(accountId: String, fileId: String): CloudItem =
@@ -808,7 +826,8 @@ class OneDriveProvider(
         token: String,
         accountId: String? = null,
         forcedRemoteDriveId: String? = null,
-        sharedWithMe: Boolean = false
+        sharedWithMe: Boolean = false,
+        isRootListing: Boolean = false
     ): List<CloudItem> {
         val items = mutableListOf<CloudItem>()
         val visited = mutableSetOf<String>()
@@ -822,7 +841,7 @@ class OneDriveProvider(
                     val remote = dto.remoteItem ?: continue
                     if (dto.deleted != null || remote.id.isBlank() || remote.parentReference?.driveId.isNullOrBlank()) continue
                 }
-                items += dto.toCloudItem(forcedRemoteDriveId, sharedWithMe)
+                items += dto.toCloudItem(forcedRemoteDriveId, sharedWithMe, isRootListing)
             }
             nextUrl = page.nextLink
         }
@@ -858,7 +877,8 @@ class OneDriveProvider(
 
     private fun GraphDriveItemDto.toCloudItem(
         forcedRemoteDriveId: String? = null,
-        sharedWithMe: Boolean = false
+        sharedWithMe: Boolean = false,
+        isRootListing: Boolean = false
     ): CloudItem {
         val remote = remoteItem
         val remoteDriveId = remote?.parentReference?.driveId?.takeIf { it.isNotBlank() }
@@ -892,6 +912,13 @@ class OneDriveProvider(
         val effectiveThumbnails = (remote?.thumbnails ?: thumbnails)?.firstOrNull()
         val resolvedThumbnailUrl = effectiveThumbnails?.medium?.url?.takeIf { it.isNotBlank() }
             ?: effectiveThumbnails?.small?.url?.takeIf { it.isNotBlank() }
+        val isRootChild = isRootListing ||
+            parentReference?.path?.trimEnd('/')?.endsWith("/root:", ignoreCase = true) == true ||
+            (parentReference?.path.isNullOrBlank() && forcedRemoteDriveId == null)
+        val isVaultItem = (remote?.specialFolder ?: specialFolder)?.name?.contains("vault", ignoreCase = true) == true ||
+            vault != null ||
+            remote?.vault != null ||
+            (isFolderItem && isRootChild && isKnownVaultFolderName(effectiveName))
         return CloudItem(
             id = effectiveId,
             name = effectiveName,
@@ -914,7 +941,8 @@ class OneDriveProvider(
             createdBy = createdByIdentity,
             lastModifiedBy = lastModifiedByIdentity,
             childCount = effectiveFolder?.childCount,
-            thumbnailUrl = resolvedThumbnailUrl
+            thumbnailUrl = resolvedThumbnailUrl,
+            isVault = isVaultItem
         )
     }
 
@@ -963,9 +991,23 @@ class OneDriveProvider(
 
     private fun buildPathDisplay(parentPath: String?, name: String): String {
         if (parentPath.isNullOrBlank()) return name
-        val stripped = parentPath.substringAfter("/drive/root:", missingDelimiterValue = parentPath)
-            .trimEnd('/')
-        return if (stripped.isEmpty()) "/$name" else "$stripped/$name"
+        val afterRoot = when {
+            parentPath.contains("root:", ignoreCase = true) ->
+                parentPath.substringAfter("root:", missingDelimiterValue = parentPath)
+            else -> parentPath
+        }.trimEnd('/')
+        val decodedParent = decodeGraphPath(afterRoot)
+        return if (decodedParent.isEmpty()) "/$name" else "$decodedParent/$name"
+    }
+
+    internal fun decodeGraphPath(rawPath: String): String {
+        if (rawPath.isEmpty()) return ""
+        return rawPath.split('/').joinToString("/") { segment ->
+            if (segment.isEmpty() || !segment.contains('%')) segment
+            else runCatching {
+                URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+            }.getOrDefault(segment)
+        }
     }
 
     internal fun encodePathSegment(segment: String): String =
@@ -992,6 +1034,20 @@ class OneDriveProvider(
 
         internal fun encodeRemoteItemId(driveId: String, itemId: String): String =
             "$REMOTE_ITEM_PREFIX$driveId$REMOTE_ITEM_SEP$itemId"
+
+        internal fun isKnownVaultFolderName(name: String): Boolean {
+            val normalized = name.trim().lowercase(Locale.ROOT)
+            return normalized == "personal vault" ||
+                normalized == "personalvault" ||
+                normalized == "vault" ||
+                normalized == "ที่เก็บส่วนตัว" ||
+                normalized == "ที่เก็บส่วนบุคคล" ||
+                normalized == "ที่เก็บข้อมูลส่วนบุคคล" ||
+                normalized.contains("personal vault") ||
+                normalized.contains("ที่เก็บนิรภัย") ||
+                normalized.contains("ห้องนิรภัย") ||
+                normalized.contains("ตู้นิรภัย")
+        }
     }
 }
 

@@ -121,7 +121,7 @@ class SyncCoordinator(
     private val fileUploadMutex = Mutex()
 
     @Volatile
-    private var currentDebounceMs: Long = 2500L
+    private var currentDebounceMs: Long = 2000L
 
     private val _activeTrackedFileKey = MutableStateFlow<String?>(null)
     val activeTrackedFileKey: StateFlow<String?> = _activeTrackedFileKey.asStateFlow()
