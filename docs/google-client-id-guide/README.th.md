@@ -60,13 +60,19 @@
 
 ---
 
-## ขั้นตอนที่ 7: อนุญาตสิทธิ์เข้าถึง Google Drive ตอนล็อกอิน
+## ขั้นตอนที่ 7: ยืนยันและอนุญาตสิทธิ์เข้าถึง Google Drive ตอนล็อกอิน
+
+![ขั้นตอนที่ 7A กด Advanced แล้วกด Go to WPS Cloud Bridge (unsafe)](./images/step7a-unverified-app.jpg)
+
+1. หาก Google แสดงหน้าเตือน **"Google hasn't verified this app"** (ปกติสำหรับ Client ID ที่สร้างใช้เอง) ให้กด **Advanced (ขั้นสูง)** แล้วกดลิงก์ **Go to WPS Cloud Bridge (unsafe)** *(7A)*
+
+![ขั้นตอนที่ 7B กดปุ่ม Continue เพื่อยืนยัน](./images/step7b-confirm-continue.jpg)
+
+2. หากขึ้นหน้ายืนยันการเข้าถึงบัญชี Google ให้กดปุ่ม **Continue (ดำเนินการต่อ)** *(7B)*
 
 ![ขั้นตอนที่ 7 ติ๊กช่องอนุญาตสิทธิ์ Google Drive แล้วกดดำเนินการต่อ](./images/step5-google-consent.jpg)
 
-1. หาก Google แสดงหน้าต่างเตือนว่า **"Google hasn't verified this app"** (ปกติสำหรับ Client ID ที่สร้างใช้เอง) ให้กด **Advanced (ขั้นสูง)** → **Go to WPS Cloud Bridge (unsafe)** (หรือปุ่ม **Continue**)
-2. ในหน้า **เลือกสิ่งที่ WPS Cloud Bridge เข้าถึงได้** ให้ **ติ๊กถูก** ที่ช่อง **ดู แก้ไข สร้าง และลบไฟล์ Google ไดรฟ์ทั้งหมด** *(7A)*
-3. กดปุ่ม **ดำเนินการต่อ (Continue)** เพื่อกลับเข้าสู่แอพและเริ่มใช้งานได้ทันที
+3. ในหน้า **Select what WPS Cloud Bridge can access** ให้ **ติ๊กถูก** ที่ช่อง **See, edit, create, and delete all of your Google Drive files** แล้วกดปุ่ม **Continue (ดำเนินการต่อ)** เพื่อกลับเข้าสู่แอพและเริ่มใช้งานได้ทันที
 
 ---
 

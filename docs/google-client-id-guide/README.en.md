@@ -60,13 +60,19 @@ This guide walks you through creating a free **Google OAuth Client ID (Android)*
 
 ---
 
-## Step 7: Grant Google Drive Permission on Sign-In
+## Step 7: Confirm and Grant Google Drive Permission on Sign-In
+
+![Step 7A Tap Advanced and Go to WPS Cloud Bridge (unsafe)](./images/step7a-unverified-app.jpg)
+
+1. If Google shows the **"Google hasn't verified this app"** warning (normal for a personal Client ID), tap **Advanced**, then tap **Go to WPS Cloud Bridge (unsafe)** *(7A)*.
+
+![Step 7B Tap Continue on the confirmation screen](./images/step7b-confirm-continue.jpg)
+
+2. On the Google Account confirmation screen, tap **Continue** *(7B)*.
 
 ![Step 7 Check the Google Drive access box and tap Continue](./images/step5-google-consent.jpg)
 
-1. If Google shows a **"Google hasn't verified this app"** screen (normal for a personal Client ID), tap **Advanced → Go to WPS Cloud Bridge (unsafe)** (or **Continue**).
-2. On the **Select what WPS Cloud Bridge can access** screen, **check the box** for **See, edit, create, and delete all of your Google Drive files** *(7A)*.
-3. Tap **Continue** to return to the app and start using Google Drive.
+3. On the **Select what WPS Cloud Bridge can access** screen, **check the box** for **See, edit, create, and delete all of your Google Drive files**, then tap **Continue** to return to the app and start using Google Drive.
 
 ---
 
