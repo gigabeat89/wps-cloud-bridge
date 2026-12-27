@@ -2,7 +2,7 @@
 
 [🇹🇭 เวอร์ชันภาษาไทย](./README.th.md)
 
-This guide walks you through creating a free **Google OAuth Client ID (Android)** to connect Google Drive with **WPS Cloud Bridge**.
+This guide walks you through creating a **Google OAuth Client ID (Android)** to connect Google Drive with **WPS Cloud Bridge**.
 
 ---
 

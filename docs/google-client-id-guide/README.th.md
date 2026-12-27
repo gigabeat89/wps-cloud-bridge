@@ -2,7 +2,7 @@
 
 [🇬🇧 English Version](./README.en.md)
 
-คู่มือนี้สรุปขั้นตอนการสร้าง **Google OAuth Client ID (Android)** เพื่อใช้เชื่อมต่อ Google Drive กับแอพ **WPS Cloud Bridge** โดยไม่เสียค่าใช้จ่าย
+คู่มือนี้สรุปขั้นตอนการสร้าง **Google OAuth Client ID (Android)** เพื่อใช้เชื่อมต่อ Google Drive กับแอพ **WPS Cloud Bridge**
 
 ---
 
