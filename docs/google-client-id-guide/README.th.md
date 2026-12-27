@@ -23,7 +23,7 @@
 
 1. ไปที่เมนู **Google Auth Platform** (หรือค้นหา `Google Auth Platform` ในช่องค้นหาด้านบน)
    - หากยังไม่เคยตั้งค่า กด **Get Started** → กรอกชื่อแอพ (เช่น `WPS Cloud Bridge`) และอีเมลติดต่อ → เลือก Audience เป็น **External** → กดสร้างให้เรียบร้อย
-2. ที่เมนูด้านซ้าย เลือก **Branding** แล้วกรอกข้อมูลให้ครบเพื่อให้กด Publish ได้:
+2. ที่เมนูด้านซ้าย เลือก **Branding** แล้วกรอกข้อมูลดังนี้:
    - **Application home page**: `https://github.com`
    - **Application privacy policy link**: `https://github.com`
    - **Authorized domains**: กด **+ Add domain** → ใส่ `github.com`
